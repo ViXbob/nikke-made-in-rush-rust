@@ -17,10 +17,10 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The default suite needs CUDA and runs with NIKKE closed. When all four
-[local recordings](docs/DEVELOPMENT.md#local-recordings) are available,
-run `cargo test --release --locked -- --include-ignored` for the gameplay
-and physics regressions.
+The default suite needs CUDA and runs with NIKKE closed. With the four
+manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
+from runs 10, 12 and 13, run `cargo test --release --locked -- --include-ignored`.
+For just the four manual recordings, append `--skip healing_during_`.
 
 ## Implementation
 
@@ -37,6 +37,10 @@ and physics regressions.
 
 ## Workflow
 
+- Before every commit, check for regressions on both recorded runs and
+  the latest live data. Require a verified live score above the previous
+  committed best (currently 307,555). Keep changes uncommitted if either
+  check fails. Only start live play when requested.
 - Test [automatic play](docs/PLAY.md) on both recordings first. Keep
   `src/control/` independent of manual key data and Windows input.
   Live input requires `play --send-input` and F8, a requested `--restart`

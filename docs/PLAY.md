@@ -53,13 +53,13 @@ proposal with the closest unused manual press of the same kind within
 
 | Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `real-01.rush` | 5,912 | 37 | 29 | 13 | 75 / 79 | 56 / 75 |
+| `real-01.rush` | 5,912 | 37 | 29 | 13 | 75 / 79 | 57 / 75 |
 | `real-02.rush` | 8,439 | 47 | 40 | 24 | 107 / 111 | 87 / 107 |
 
 The action columns count proposals. Of 234 recorded presses, the
 [Phase 3 classifier](PHYSICS.md#results) identified 197 and left 37
 unconfirmed. Of the 197, 182 matched a proposal. All 190 proposed
-presses had releases. Eight holds ended when the player disappeared.
+presses had releases. Seven holds ended when the player disappeared.
 Release timing is less consistent than press timing.
 
 For 24 jumps the controller saw a clear landing at takeoff. At the first
@@ -124,9 +124,12 @@ observed hook motion. A dash means the run had no transfer attempt.
 | Track the hook during brief occlusions | 164,040 | 30 | 20 / 21 | 1 / 1 |
 | Delay takeoff for long gaps with a gold arc | 68,670 | 17 | 9 / 10 | — |
 | Wait for a lower first shot on descent | 113,300 | 24 | 16 / 16 | — |
-| Recognize mixed arcs and small obstacles, retain motion through pose loss | **247,995** | 43 | 30 / 30 | 9 / 10 |
+| Recognize mixed arcs and small obstacles, retain motion through pose loss | 247,995 | 43 | 30 / 30 | 9 / 10 |
+| Wait for a transfer latch during a healing flash | 51,540 | 12 | 6 / 6 | — |
+| Distinguish healing from a laser and use moving coins under Ade | 191,940 | 35 | 22 / 22 | 3 / 3 |
+| Track the swing through chocolate healing after the hook leaves the screen | **307,555** | 49 | 35 / 35 | 12 / 12 |
 
-All 223 automatic presses in these runs had matching releases. The
+All 397 automatic presses in these runs had matching releases. The
 164,040 run transferred successfully, then missed a first grapple at
 anchor X = 684. The 68,670 run missed a first grapple at X = 609.
 The 113,300 run returned to a platform after the last grapple and then
@@ -147,6 +150,61 @@ controller released Space before it had three latch observations.
 The hook kept moving with the chandelier while Ade descended into the
 gap. This single attempt cannot establish whether a longer hold would
 have saved the run.
+
+The revised controller [replays that transfer](DEVELOPMENT.md#local-recordings)
+with the preceding run history. On the same frames it holds through
+6476 and 6477, confirms the latch on 6478 and releases on 6498 when
+the hook disappears. The footage after frame 6476 still follows the
+original early release.
+
+The 51,540 training run ended before any transfer. Control stopped at
+343 m after a chocolate pickup. A narrow laser detection near Ade
+overrode moving coins in the scroll estimate for four consecutive
+frames. The stationary guard stopped the session with Space already up.
+The result card showed 408 m. The run provides no live evidence about
+holding through a transfer. Both manual recordings show a similar
+false laser during the green healing effect.
+
+The CUDA detector now requires a saturated green core in each candidate
+laser. This removed 34 false boxes across the two manual runs and four in
+the 41-frame transfer clip. The remaining 2,253 manual laser boxes and all
+proposed key actions matched the previous replays. With the original six
+false boxes still present in the 51,540 run's annotations, the updated
+motion estimator measured 10 px per frame and avoided the stationary stop.
+
+The 191,940 run reached 1,452 m. A chocolate pickup restored HP from 56%
+to 66% at frame 5170. The effect appeared above the laser scan area.
+Both detector versions saw zero lasers in the new 105-frame clip.
+The controller held Space for 11 frames while the hook remained visible
+and Ade was obscured. At frame 5184 the hook reached the left edge and
+the controller released Space, clearing the swing history. The next
+chandelier reached transfer range while Ade's pose was missing. No
+transfer was attempted there. HP reached zero before the stationary stop.
+This run fell short of the previous best of 247,995.
+
+With the updated controller, replay of the same 105-frame clip keeps
+the swing through frame 5200. The policy releases at 5201 and proposes
+a transfer at 5219 as the next chandelier reaches X = 602. The recording
+still shows the earlier release, so it cannot confirm the new shot.
+On the first manual run the revised release moved from 201 ms early to
+65 ms late. All other releases and all presses in both runs matched
+the preceding version.
+
+The **307,555** run reached 2,320 m. At frame 4202 a chocolate pickup
+restored HP from 65% to 75% while Ade swung above a laser. The controller
+followed the visible hook through frame 4211, then used the healing
+crosses for 18 frames. It released Space at 4230. Ade reached the floor
+at 4255. The landing was clear, so the run did not exercise a transfer
+using the crosses alone. Both recorded HP clips matched the live HUD
+and detections on all 250 frames.
+
+Late in the run the detector saw a laser hit at 2,163 m. The last gap
+had another chandelier, but the controller never attempted that shot.
+Its center moved from X = 619 to 591 between observations. By then
+Ade had descended beyond the current timing window. The controller
+lost the pose over the gap and stopped after four stationary observations.
+The last frame reported 1,458 gold. The result card showed 1,450 gold,
+611 silver and 3,511 coin points. Use the result card for the final totals.
 
 ## Preview live
 
@@ -176,7 +234,7 @@ Space controls both jump and grapple. Use `--key J` with `--send-input`
 for a remapped shared binding. A single letter A–Z or Space is supported.
 The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
-Space. Omit both `--preview` and `--damage-clips` to skip pixel readback.
+Space. Omit `--preview`, `--damage-clips` and `--healing-clips` to skip pixel readback.
 
 ## Start from the event menu
 
@@ -228,8 +286,8 @@ stable result for two seconds before starting another attempt.
 `play --send-input` saves CSV files automatically under
 `recordings/play-<time>-<process>/`. The terminal prints the path.
 Choose a new directory with `--data DIR` or disable this export with
-`--no-data`. Read-only play collects data only with `--data` or
-`--damage-clips`.
+`--no-data`. Read-only play collects data only with `--data`,
+`--damage-clips` or `--healing-clips`.
 The following command observes the NIKKE window without sending input.
 
 ```powershell
@@ -252,7 +310,9 @@ The object schema matches [replay detections](REPLAY.md#object-data).
 Positions use the 960 × 740 image, including margins. `player` marks
 Ade's face and `feet` marks her feet. Coins are individual `gold` and
 `silver` boxes. Other detections include `floor`, `gap`, `laser`,
-`anchor`, `hook`, `fragment`, `shield`, `bubble` and `magnet`.
+`anchor`, `hook`, `fragment`, `shield`, `bubble`, `magnet`, `chocolate`,
+`obstacle` and `healing`. The last marks the group of moving crosses
+around Ade. The face and feet fields remain empty when obscured.
 Track IDs restart each attempt. A missing detection ends a track.
 
 - `frame` starts at zero after GPU warm-up. The live player samples
@@ -295,26 +355,29 @@ if ($shot) {
 
 ## Damage clips
 
-Add `--damage-clips` to any play command to save short, lossless
-recordings of the normalized NIKKE window. This enables annotations
+Use `--damage-clips` for sudden HP drops and `--healing-clips` for
+HP gains such as chocolate pickups. Either option saves short, lossless
+recordings of the normalized NIKKE window, enables annotations
 and conflicts with `--no-data`. The clips remain local and may contain
 account information. For a single automatic training attempt, use
 
 ```powershell
-.\target\release\rush.exe play --send-input --restart --damage-clips --seconds 240
+.\target\release\rush.exe play --send-input --restart --damage-clips --healing-clips --seconds 240
 ```
 
-After two HP readings within one percentage point, a drop of at least
-five points saves up to 600 ms before the drop and 1.5 seconds after it.
-Another drop during a clip extends the same file. The worker records
-the first 12 drops per attempt. At 60 FPS one complete isolated event
+After two valid HP readings within one percentage point, a change of at least
+five points in a selected direction saves up to 600 ms before the change
+and 1.5 seconds after it. Another selected change during a clip extends
+the same file. The worker records the first 12 events per attempt across
+both directions. At 60 FPS one complete isolated event
 can use about 360 MB before compression. Focus loss, a break in gameplay,
 or a capture gap over 100 ms closes the current clip and clears history.
 
-`clips.csv` lists one row per drop. `start_frame`, `end_frame` and
+`clips.csv` lists one row per event. Compare `hp_before` and `hp_after`
+to distinguish healing from damage in a shared file. `start_frame`, `end_frame` and
 `hit_frame` index `frames.csv` and include both endpoints. Use
 `hit_in_clip` as the zero-based index for `replay --frame`. If there
-were no drops, the index contains only the header.
+were no qualifying changes, the index contains only the header.
 
 ```powershell
 $run = 'recordings\observe-01\run-01'
@@ -337,11 +400,31 @@ If play stops with `no-takeoff`, Windows accepted the press but the
 controller saw no airborne pose within that interval.
 
 `Rope` lines show the face, anchor, flying hook, scroll speed and gauges
-until the attachment is confirmed or the key is released. A missing pose
-blocks every new press. During an existing hold, `tracking-hook` means
-three fresh frames still show a latched hook moving left. This can sustain
-the hold for at most 350 ms from latch confirmation and never beyond the
-planned release. Losing the hook as well as the player releases the key.
+until the attachment is confirmed or the key is released. During a swing
+the controller can also use the visible hook and the crosses that move
+with Ade during chocolate healing.
+
+- `settling-hook` keeps an existing transfer down while the hook reaches
+  the chandelier. The hook must be within two pixels of Y = 288 and
+  within 75 horizontal pixels of the lamp center. The controller allows
+  at most two incomplete poses within 80 ms of a complete one. On
+  successive hidden frames the hook and lamp must move together.
+- `tracking-hook` means three fresh frames confirm a hook moving left
+  on the lamp row. Hook tracking alone lasts at most 350 ms from latch
+  confirmation and ends by the planned release time.
+- `healing-swing` follows three fresh measurements of the healing crosses
+  after a confirmed hook moves out at the left edge. The crosses must be
+  rising at that point. This requires a calibrated swing, positive HP and
+  measured scroll speed. The planned release deadline stays in force.
+- `healing-transfer` is the only new press allowed without a full pose.
+  It requires a visible gap under Ade, three descending measurements
+  after the swing apex, and an approaching chandelier in the normal
+  transfer window. The controller can follow the crosses for up to 60 ms
+  while waiting for that shot to appear.
+
+If the hook and player disappear without a valid recovery signal, the
+key is released. The normal hook deadline still applies. After the pose returns, the
+controller uses observed face heights to judge the next descent.
 During damage flashes, fresh terrain and pickups can still supply scroll
 measurements. Ground jumps require three consecutive supported poses
 after the player reappears.

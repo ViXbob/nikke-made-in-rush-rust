@@ -204,6 +204,58 @@ fn orange_hp_is_left_aligned_and_distinct_from_rush() -> Result<()> {
 }
 
 #[test]
+fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![0; SIZE.bytes()];
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        pixels[4 * (y * 960 + x)..][..4].fill(255);
+    }
+    pixels[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
+    for (i, (x, y)) in [(263, 368), (309, 349), (286, 393)].into_iter().enumerate() {
+        for d in -7..=7 {
+            for (u, v) in [(x + d, y), (x, y + d)] {
+                pixels[4 * (960 * v + u) as usize..][..4].copy_from_slice(&[185, 254, 191, 255]);
+            }
+        }
+        let scene = gpu.detect(Input::Replay(&pixels), None)?;
+        assert!(scene.find(PLAYER).is_none() && scene.find(FEET).is_none());
+        assert_eq!(
+            scene.find(HEALING).map(|h| h.center()),
+            (i > 0).then_some((286, 371))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn laser_needs_a_saturated_core_even_during_chocolate_healing() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![0; SIZE.bytes()];
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        pixels[4 * (y * 960 + x)..][..4].fill(255);
+    }
+    pixels[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
+    // The two patches occupy the same place under Ade and have the
+    // same width. A few green sparkles alone cannot establish a beam.
+    for core_width in [3, 10] {
+        for y in 559..573 {
+            for x in 268..300 {
+                let color = if (279..279 + core_width).contains(&x) {
+                    [52, 168, 21, 255]
+                } else {
+                    [181, 254, 191, 255]
+                };
+                pixels[4 * (960 * y + x)..][..4].copy_from_slice(&color);
+            }
+        }
+        let scene = gpu.detect(Input::Replay(&pixels), None)?;
+        let beam = scene.find(LASER).map(|m| (m.left, m.right));
+        assert_eq!(beam, (core_width == 10).then_some((265, 303)));
+    }
+    Ok(())
+}
+
+#[test]
 fn obstacle_and_chocolate_require_both_parts_of_each_sprite() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![60; SIZE.bytes()];

@@ -8,7 +8,7 @@ screen and save the run for review.
 the RTX 4090. The [basic controller](PLAY.md) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
 opt-in. The [best automatic training score](PLAY.md#training-runs-with-automatic-restart)
-is **247,995 points**, within the Phase 4 target of 200,000–300,000.
+is **307,555 points**, above the Phase 4 target of 200,000–300,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -213,7 +213,7 @@ Preview the chosen actions before enabling input. On focus loss, stale
 capture, an unrecognized screen, or an emergency stop, release any held
 input and suspend control.
 
-**Milestone reached** — 247,995 points in one automatic training run
+**Milestone reached** — 307,555 points in one automatic training run
 against a target of 200,000–300,000. The [live results](PLAY.md#training-runs-with-automatic-restart)
 describe the last transfer and the limits of this single observation.
 

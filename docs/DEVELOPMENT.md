@@ -53,8 +53,11 @@ To check the [live annotations](PLAY.md#per-frame-annotations) without
 opening NIKKE, run the following test with both full manual runs available.
 It passes the recorded frames through CUDA, the controller and the live
 CSV writer, then checks every frame number, timestamp and object count.
-It also replays the [damage clip](PLAY.md#damage-clips) from frame 4428
-of the second run and compares the pixels at impact to the original.
+It checks the [HP clips](PLAY.md#damage-clips) for four heals and one
+hit, then compares the pixels at impact on frame 4428 of the second run
+to the original. The laser checks cover the healing effects in frames
+1441–1456 and 3143–3160 of the respective runs and a real beam partly
+obscured by Ade at frame 4436 of the second run.
 It sends no input and removes its temporary files on success.
 
 ```powershell
@@ -103,13 +106,38 @@ the file.
 
 ## Local recordings
 
-The ignored tests depend on the original four files in `recordings/`.
-They stay local and are excluded from Git. Run the full suite with all
-four present.
+The full suite uses the four recordings below and training runs 10, 12 and 13.
+All recordings stay local and are excluded from Git.
 
 ```powershell
 cargo test --release --locked -- --include-ignored
 ```
+
+The [transfer regression](../tests/unit/transfer.rs) uses `frames.csv`,
+`objects.csv` and `damage-006502.rush` under `recordings/live-10/run-01/`.
+The clip starts mid-swing, three frames before the transfer. The test
+reconstructs the preceding controller state from the live observations
+and runs CUDA on the 41 clip frames with their recorded timestamps and
+focus state. Recorded actions serve only as a comparison. The clip alone
+contains no manual Space samples.
+
+The swing recovery test uses `frames.csv`, `objects.csv` and
+`healing-005170.rush` under `recordings/live-12/run-01/`. It restores
+the first 5,135 observations, reruns CUDA on the last 105 frames, and
+checks the release and next shot. Neither fixture can predict whether
+a different input would have caught the next chandelier.
+
+The successful landing test uses `frames.csv`, `objects.csv` and
+`healing-004202.rush` under `recordings/live-13/run-01/`. It compares
+all 126 clip actions against the live decisions, including 18 holds using
+the healing crosses, the planned release and the return to the platform.
+
+```powershell
+cargo test --release --locked healing_during_ -- --ignored
+```
+
+With only the four manual recordings available, use
+`cargo test --release --locked -- --include-ignored --skip healing_during_`.
 
 The tests cover the jump spark over a platform, a two-sided gap, grapple
 and pickup positions, false anchors among coins, obscured terrain in the
@@ -125,8 +153,8 @@ transitions, suspension behavior and landing evidence.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `manual-run.rush` | 720 | 652 | 648 | 291 | 136 |
 | `space-validation.rush` | 240 | 240 | 240 | 0 | 177 |
-| `real-01.rush` | 5,912 | 5,116 | 5,075 | 1,902 | 1,106 |
-| `real-02.rush` | 8,439 | 7,427 | 7,389 | 3,442 | 1,147 |
+| `real-01.rush` | 5,912 | 5,116 | 5,075 | 1,902 | 1,090 |
+| `real-02.rush` | 8,439 | 7,427 | 7,389 | 3,442 | 1,129 |
 
 The CUDA detector found table or rabbit obstacles on 635 frames of run 1
 and 528 of run 2. Chocolate appeared on 68 and 62 frames respectively.

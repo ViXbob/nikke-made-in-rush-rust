@@ -23,7 +23,13 @@ fn packet(i: usize) -> Packet {
 fn clips_keep_timestamps_merge_hits_and_flush_a_short_tail() -> Result<()> {
     let dir = PathBuf::from(format!("recordings/test-clips-{}", std::process::id()));
     fs::create_dir(&dir)?;
-    let mut clips = Clips::new(&dir)?;
+    let mut clips = Clips::new(
+        &dir,
+        ClipOptions {
+            damage_clips: true,
+            ..Default::default()
+        },
+    )?;
     for i in 0..=182 {
         let hp = match i {
             0..=3 => 86,
@@ -63,6 +69,38 @@ fn clips_keep_timestamps_merge_hits_and_flush_a_short_tail() -> Result<()> {
         drop(replay);
         fs::remove_file(path)?;
     }
+    fs::remove_file(index)?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[test]
+fn healing_clips_ignore_unknown_hp_gauge_sweeps_and_damage() -> Result<()> {
+    let dir = PathBuf::from(format!("recordings/test-healing-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let mut clips = Clips::new(
+        &dir,
+        ClipOptions {
+            healing_clips: true,
+            ..Default::default()
+        },
+    )?;
+    for (i, hp) in [-1, -1, 20, 40, 98, 98, 88, 88, 98, 97]
+        .into_iter()
+        .enumerate()
+    {
+        clips.observe(i, hp, Some(packet(i)))?;
+    }
+    clips.finish()?;
+    let index = dir.join("clips.csv");
+    assert_eq!(
+        fs::read_to_string(&index)?
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>(),
+        ["healing-000008.rush,0,9,8,8,88,98"]
+    );
+    fs::remove_file(dir.join("healing-000008.rush"))?;
     fs::remove_file(index)?;
     fs::remove_dir(dir)?;
     Ok(())

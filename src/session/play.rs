@@ -35,9 +35,8 @@ pub struct PlayOptions {
     /// Save frame and object CSVs in a new directory. Automatic under recordings/ with --send-input.
     #[arg(long, value_name = "DIR")]
     data: Option<PathBuf>,
-    /// Save local gameplay clips around sudden HP drops alongside the CSVs.
-    #[arg(long, conflicts_with = "no_data")]
-    damage_clips: bool,
+    #[command(flatten)]
+    clips: damage::ClipOptions,
     /// Disable automatic annotation export.
     #[arg(long, requires = "send_input", conflicts_with = "data")]
     no_data: bool,
@@ -84,7 +83,8 @@ fn trace_response(action: Action, dt: u64, decision: &Decision, scene: &Scene) -
             scene.rush,
             decision.reason
         );
-        decision.reason == "attached" || decision.action == Action::Release
+        matches!(decision.reason, "attached" | "tracking-hook")
+            || decision.action == Action::Release
     }
 }
 
@@ -96,7 +96,7 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
     }
     let _console = keyboard::Console::install()?;
     let mut data =
-        (options.damage_clips || options.data.is_some() || (enabled && !options.no_data))
+        (options.clips.enabled() || options.data.is_some() || (enabled && !options.no_data))
             .then(|| annotations::Session::create(options.data.take()))
             .transpose()?;
     let automatic = options.restart || options.start;
@@ -134,10 +134,10 @@ fn play_once(
     let automatic = options.restart || options.start;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
-    let damage_clips = options.damage_clips;
+    let save_clips = options.clips.enabled();
     let (annotations, writer) = data
         .as_ref()
-        .map(|session| annotations::Writer::start(&session.attempt(attempt), damage_clips))
+        .map(|session| annotations::Writer::start(&session.attempt(attempt), options.clips))
         .transpose()?
         .unzip();
     let mut startup = if options.start {
@@ -224,7 +224,7 @@ fn play_once(
                 detector = Some(gpu);
                 return Ok(false);
             }
-            let mut pixels = (preview.is_some() || damage_clips).then(|| vec![0; size.bytes()]);
+            let mut pixels = (preview.is_some() || save_clips).then(|| vec![0; size.bytes()]);
             let scene = detector
                 .as_mut()
                 .unwrap()
@@ -292,7 +292,7 @@ fn play_once(
             // Keep startup, occlusion and terminal observations even on early returns.
             // Only enqueue after dispatch and after releasing the watchdog lock.
             if let Some(tx) = &annotations {
-                let packet = (damage_clips
+                let packet = (save_clips
                     && focused
                     && startup.is_none()
                     && scene.fragments >= 0
@@ -351,13 +351,17 @@ fn play_once(
             }
             if armed
                 && (decision.action == Action::Release && decision.state == State::Suspended
-                    || decision.reason == "tracking-hook")
+                    || matches!(
+                        decision.reason,
+                        "settling-hook" | "tracking-hook" | "healing-swing" | "healing-transfer"
+                    ))
             {
                 println!(
-                    "Occlusion  face {:?}  feet {:?}  hook {:?}  hp {}  rush {}",
+                    "Occlusion  face {:?}  feet {:?}  hook {:?}  healing_y {:?}  hp {}  rush {}",
                     decision.frame.face,
                     decision.frame.feet,
                     decision.frame.hook,
+                    decision.frame.healing_y,
                     scene.hp,
                     scene.rush
                 );

@@ -23,6 +23,7 @@ pub(crate) struct Frame {
     pub motion: Motion,
     pub face: Option<(i32, i32)>,
     pub feet: Option<(i32, i32)>,
+    pub healing_y: Option<i32>,
     pub anchor: Option<i32>,
     pub hook: Option<(i32, i32)>,
     pub support: Option<(i32, i32)>,
@@ -44,6 +45,8 @@ impl Frame {
             motion: scroll.update(if active { scene.objects() } else { &[] }, t),
             face: position(PLAYER),
             feet: position(FEET),
+            // The lowest healing cross sits 22 px below the group's center.
+            healing_y: position(HEALING).map(|(_, y)| y + 22),
             anchor: position(ANCHOR).map(|p| p.0),
             hook: position(HOOK),
             support: floor.map(|m| (m.left, m.right)),
@@ -66,6 +69,11 @@ impl Frame {
     }
     pub fn height(&self) -> Option<f64> {
         self.feet.map(|p| f64::from(p.1))
+    }
+
+    pub fn hook_in_range(&self) -> bool {
+        self.hook
+            .is_some_and(|(x, y)| x >= 330 && y.abs_diff(288) <= 2)
     }
 }
 
@@ -137,10 +145,7 @@ impl Trial {
 // A flying hook may cross the lamp row once even when the grab fails.
 // Require three observations on that row moving left together.
 pub(crate) fn attached(window: &[Frame]) -> bool {
-    window
-        .first()
-        .is_some_and(|f| f.hook.is_some_and(|(x, _)| x >= 330))
-        && tracking_hook(window)
+    window.first().is_some_and(Frame::hook_in_range) && tracking_hook(window)
 }
 
 // A confirmed hook continues moving left past the acquisition range.

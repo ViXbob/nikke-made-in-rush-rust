@@ -1,6 +1,7 @@
 //! Motion in the 960 x 740 analysis image. Positive speed is forward travel.
 use std::collections::VecDeque;
 
+use super::ROOT_X;
 use crate::vision::{Mark, kind::*};
 
 #[derive(Default)]
@@ -20,13 +21,16 @@ pub(crate) struct Motion {
 fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     let mut fixed = Vec::new();
     let mut pickups = Vec::new();
-    let mut bases = Vec::new();
+    let mut secondary = Vec::new();
     for &b in new {
         let out = match b.kind {
+            // A glow fixed to Ade can resemble a beam shorter than one
+            // coin spacing. Prefer scrolling pickups over its edges.
+            LASER if b.right - b.left < 38 && (b.left..b.right).contains(&ROOT_X) => &mut secondary,
             ANCHOR | FLOOR | LASER => &mut fixed,
             // Obstacle bases give us motion even on the first empty
             // platform. Their edges jitter more than the coin centers.
-            OBSTACLE => &mut bases,
+            OBSTACLE => &mut secondary,
             k if is_pickup(k) => &mut pickups,
             _ => continue,
         };
@@ -54,7 +58,7 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     }
     let mut shifts = if fixed.is_empty() { pickups } else { fixed };
     if shifts.is_empty() {
-        shifts = bases;
+        shifts = secondary;
     }
     shifts.sort_unstable();
     shifts.get(shifts.len() / 2).copied()

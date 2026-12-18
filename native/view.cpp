@@ -207,6 +207,10 @@ struct Viewer {
             case HOOK:
                 corners(l, t, r, b, gold, 7);
                 break;
+            case HEALING:
+                corners(l, t, r, b, mint, 7);
+                tag(l, t - 23, "HEALING", m.quality, mint);
+                break;
             case GOLD:
             case SILVER:
                 corners(l, t, r, b, k == GOLD ? gold : silver, 5, 1);

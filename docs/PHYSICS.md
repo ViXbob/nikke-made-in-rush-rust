@@ -114,8 +114,12 @@ unrecognized scenes and long gaps interrupt observation.
 
 The scroll estimate uses at least ten measured intervals in the last
 600 ms. It prioritizes platform and laser boundaries and chandelier
-centers. Pickups can move independently under magnet effects, so they
-serve as secondary evidence. Forecast speed uses observations available
+centers. A laser box covering Ade's X position and narrower than one
+coin spacing (38 px) may be a stationary pickup effect. The estimator
+uses its edges only when stronger landmarks and pickups are absent.
+The planner still treats every detected laser as a hazard. Pickups can
+move independently under magnet effects, so they normally serve as
+secondary evidence. Forecast speed uses observations available
 at the reference frame. The travel check sums the subsequent measured
 shifts without filling gaps. There were 62 complete horizontal comparisons
 out of 89 landings. These are image-based estimates of world displacement.

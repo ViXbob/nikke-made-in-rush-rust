@@ -1,5 +1,5 @@
 //! Local route choices in the calibrated 960 x 740 viewport.
-use crate::physics::ROOT_X;
+use crate::physics::{Frame, ROOT_X};
 use crate::vision::{Mark, Scene, kind::*};
 
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +41,24 @@ pub(super) fn next_anchor(scene: &Scene) -> Option<i32> {
         .map(|m| m.center().0)
         .filter(|&x| x > ROOT_X + 100)
         .min()
+}
+
+// A transfer on the healing marker alone requires a visible gap, a
+// descending marker and a second observation of the approaching lamp.
+pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {
+    let [a, b, f] = *recent;
+    let (Some(y0), Some(y1), Some(y2), Some(last), Some(x)) =
+        (a.healing_y, b.healing_y, f.healing_y, b.anchor, anchor)
+    else {
+        return false;
+    };
+    y0 < y1
+        && y1 < y2
+        && (1..=55).contains(&(last - x))
+        && scene
+            .objects()
+            .iter()
+            .any(|m| m.kind == GAP && (m.left..m.right).contains(&ROOT_X))
 }
 
 /// Is a hook fired on this descent aligned with the next chandelier?

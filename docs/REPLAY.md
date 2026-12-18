@@ -65,6 +65,7 @@ probability of correctness.
 | Blue cross and gold brackets | Chandelier center and visible grapple hook. These can differ during a swing. |
 | Gold and silver corners | Individual coins whose color and rim passed the checks. |
 | Violet brackets | Map fragment, shield pickup, magnet or chocolate. The shield bubble around Ade is tracked separately. |
+| Mint HEALING brackets | The group of green crosses during chocolate healing. At least two crosses must match. This observation is separate from the face and feet. |
 
 ## Read the CSV files
 

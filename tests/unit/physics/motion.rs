@@ -18,6 +18,23 @@ fn refuses_magnet_motion_when_an_anchor_is_visible() {
 }
 
 #[test]
+fn a_short_glow_under_ade_cannot_override_moving_coins() {
+    let glow = Mark {
+        right: 295,
+        ..mark(LASER, 268)
+    };
+    let old = [glow, mark(SILVER, 510), mark(SILVER, 548)];
+    let new = [glow, mark(SILVER, 500), mark(SILVER, 538)];
+    assert_eq!(shift(&old, &new), Some(10));
+    assert_eq!(shift(&new, &new), Some(0));
+    assert_eq!(shift(&[glow], &[glow]), Some(0));
+    // Full beams and short fragments away from Ade remain landmarks.
+    for beam in [Mark { right: 655, ..glow }, mark(LASER, 450)] {
+        assert_eq!(shift(&[beam, old[1]], &[beam, new[1]]), Some(0));
+    }
+}
+
+#[test]
 fn speed_uses_elapsed_time_and_expires() {
     let mut scroll = Scroll::default();
     for i in 0..=10 {

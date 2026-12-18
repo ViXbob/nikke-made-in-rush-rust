@@ -58,6 +58,7 @@ fn input_is_exclusive_to_play_and_decisions_require_a_sequence() {
         &["play", "--send-input", "--start", "--runs", "2"],
         &["play", "--no-data"],
         &["play", "--send-input", "--no-data", "--damage-clips"],
+        &["play", "--send-input", "--no-data", "--healing-clips"],
         &["play", "--send-input", "--data", "unused", "--no-data"],
         &["play", "--send-input", "--runs", "3"],
         &["play", "--send-input", "--restart", "--runs", "4"],

@@ -146,6 +146,24 @@ extern "C" __global__ void pickups(const uchar4* pixels, int w, int h, Scene* s,
     }
 }
 
+// The mint crosses on a chocolate heal move with Ade even while she
+// rotates. Sample both arms to reject green edges and isolated sparkles.
+__device__ bool mint(uchar4 p) {
+    return p.x >= 178 && p.x <= 196 && p.y >= 246 && p.z >= 182 && p.z <= 201;
+}
+
+__device__ int healing_cross(View v, int x, int y) {
+    if (!mint(v(x, y))) return 0;
+    if (mint(v(x - 7, y - 7)) && mint(v(x + 7, y - 7)) &&
+        mint(v(x - 7, y + 7)) && mint(v(x + 7, y + 7))) return 0;
+    int n = 1;
+    for (int d = 3; d <= 5; d += 2) {
+        n += mint(v(x - d, y)) + mint(v(x + d, y));
+        n += mint(v(x, y - d)) + mint(v(x, y + d));
+    }
+    return n;
+}
+
 // Three independent blocks evaluate the floor, the ceiling and Ade. All
 // threads in a block take the same branch around synchronization points.
 extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* s) {
@@ -171,12 +189,16 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             // Gaps require positive evidence for the exposed dark background.
             // A missing rim alone can be a shield or the Rush wipe.
             b[i] = lip.x > 6 && lip.x < 41 && lip.y < 29 && trim.x < 34 && base.x < 30 && base.y < 23;
-            int green = 0;
+            int green = 0, saturated = 0;
             for (int y = 559; y < 573; ++y) {
                 uchar4 p = v(x, y);
-                green += p.y > 111 && p.y > p.x + 43 && p.y > p.z + 55;
+                bool beam = p.y > 111 && p.y > p.x + 43 && p.y > p.z + 55;
+                green += beam;
+                saturated += beam && p.y >= p.z + 95;
             }
-            c[i] = green >= 5;
+            // Chocolate healing is pale green. Keep the pale edges of a
+            // beam, but require a saturated core somewhere in the same span.
+            c[i] = green < 5 ? 0 : saturated >= 3 ? 2 : 1;
             // Both kinds of small obstacle stand on a broad black foot.
             // A laser post ends above it. Coins do not reach this low.
             int dark = 0;
@@ -216,12 +238,12 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         }
         if (tid >= 3) return;
         int* mask = tid == 0 ? a : tid == 1 ? b : c;
-        int last = -99, start = -1, support = 0;
+        int last = -99, start = -1, support = 0, core = 0;
         for (int i = 0; i <= WIDTH; ++i) {
             bool hit = i < WIDTH && mask[i];
             if (start != -1 && (i == WIDTH || i - last > (tid == 0 ? 24 : 5))) {
                 int size = last - start + 1;
-                if (support >= 10 && support * 2 >= size) {
+                if (support >= 10 && support * 2 >= size && (tid != 2 || core >= 6)) {
                     int quality = 100 * support / size;
                     if (tid == 2)
                         add(s, LASER, start + LEFT - 3, 553, last + LEFT + 4, 587, quality);
@@ -229,12 +251,13 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
                         add(s, tid == 0 ? FLOOR : GAP, start + LEFT, 582, last + LEFT + 1, 600, quality);
                 }
                 start = -1;
-                support = 0;
+                support = core = 0;
             }
             if (hit) {
                 if (start < 0) start = i;
                 last = i;
                 ++support;
+                core += mask[i] == 2;
             }
         }
     } else if (blockIdx.x == 1) {
@@ -280,7 +303,7 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
     } else {
         // Face colors stay stable as Ade rotates. Accumulate a vertical
         // profile, then refine the dominant band with its pixel centroid.
-        __shared__ int hair[WIDTH], hx[WIDTH];
+        __shared__ int hair[WIDTH], hx[WIDTH], healing[WIDTH];
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
             int y = TOP + i, sx = 0, n = 0, cyan = 0, back = 0, sum = 0;
             for (int x = 214; x <= 356; ++x) {
@@ -304,6 +327,12 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             c[i] = cyan;
             hair[i] = back;
             hx[i] = sum;
+            // The three crosses retain their offsets while fading at
+            // different times. Y is the center of the lowest cross.
+            int l = healing_cross(v, 263, y - 25);
+            int m = healing_cross(v, 286, y);
+            int r = healing_cross(v, 309, y - 44);
+            healing[i] = (l >= 7) + (m >= 7) + (r >= 7) >= 2 ? l + m + r : 0;
         }
         __syncthreads();
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
@@ -316,10 +345,15 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         }
         __syncthreads();
         if (tid) return;
-        int peak = 0, back = 0;
+        int peak = 0, back = 0, glow = 0;
         for (int i = 1; i < BOTTOM - TOP; ++i) {
             if ((d[i] & 65535) > (d[peak] & 65535)) peak = i;
             if ((d[i] >> 16) > (d[back] >> 16)) back = i;
+            if (healing[i] > healing[glow]) glow = i;
+        }
+        if (healing[glow]) {
+            int y = TOP + glow;
+            add(s, HEALING, 253, y - 54, 320, y + 11, 100 * healing[glow] / 27);
         }
         int n = d[peak] & 65535;
         bool turned = n < 49 && (d[back] >> 16) > 245;

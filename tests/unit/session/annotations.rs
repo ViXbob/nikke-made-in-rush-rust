@@ -39,7 +39,7 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
     assert!(Session::create(Some(session.dir.clone())).is_err());
     let dir = session.attempt(1);
     assert_ne!(dir, session.attempt(2));
-    let (tx, writer) = Writer::start(&dir, false)?;
+    let (tx, writer) = Writer::start(&dir, ClipOptions::default())?;
     let mut controller = Controller::default();
     let mark = |kind, left, top| Mark {
         kind,
@@ -165,7 +165,13 @@ fn live_annotations_on_recordings() -> Result<()> {
     for (name, expected) in [("real-01", 5912), ("real-02", 8439)] {
         let mut replay = Replay::open(Path::new(&format!("recordings/{name}.rush")))?;
         let dir = PathBuf::from(format!("recordings/test-{name}-{}", std::process::id()));
-        let (tx, writer) = Writer::start(&dir, true)?;
+        let (tx, writer) = Writer::start(
+            &dir,
+            ClipOptions {
+                damage_clips: true,
+                healing_clips: true,
+            },
+        )?;
         let mut controller = Controller::default();
         let mut counts = Vec::new();
         let mut hit = None;
@@ -182,6 +188,22 @@ fn live_annotations_on_recordings() -> Result<()> {
                 }
                 ("real-01", 1398 | 3394) | ("real-02", 3111) => {
                     assert!(scene.find(kind::CHOCOLATE).is_some());
+                }
+                ("real-01", 1441..=1456) | ("real-02", 3143..=3160) => {
+                    assert!(
+                        scene.find(kind::LASER).is_none(),
+                        "healing flash at {name} frame {}",
+                        counts.len()
+                    );
+                }
+                ("real-02", 4436) => {
+                    // Ade splits a real beam into several visible fragments.
+                    assert!(
+                        scene
+                            .objects()
+                            .iter()
+                            .any(|m| m.kind == kind::LASER && (m.left, m.right) == (240, 272))
+                    );
                 }
                 ("real-02", 4428) => {
                     assert!(
@@ -233,9 +255,31 @@ fn live_annotations_on_recordings() -> Result<()> {
         assert_eq!(frames.lines().count(), expected + 1);
         let index = dir.join("clips.csv");
         let clips = fs::read_to_string(&index)?;
-        assert_eq!(clips.lines().count(), 1 + usize::from(hit.is_some()));
+        let mut rows_by_event = clips
+            .lines()
+            .skip(1)
+            .map(|s| s.split(',').collect::<Vec<_>>());
+        let expected_heals = if name == "real-01" {
+            ["1425", "3408"]
+        } else {
+            ["3129", "7509"]
+        };
+        let mut heals = Vec::new();
+        for row in rows_by_event
+            .clone()
+            .filter(|r| r[0].starts_with("healing-"))
+        {
+            assert!(row[6].parse::<i32>()? - row[5].parse::<i32>()? >= 5);
+            heals.push(row[3]);
+            fs::remove_file(dir.join(row[0]))?;
+        }
+        assert_eq!(heals, expected_heals);
+        assert_eq!(
+            clips.lines().count(),
+            1 + heals.len() + usize::from(hit.is_some())
+        );
         if let Some(hit) = hit {
-            let row: Vec<_> = clips.lines().nth(1).unwrap().split(',').collect();
+            let row = rows_by_event.find(|r| r[0].starts_with("damage-")).unwrap();
             assert_eq!(row[3], "4428");
             assert_eq!(&row[5..], &["71", "60"]);
             let path = dir.join(row[0]);

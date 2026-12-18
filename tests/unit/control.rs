@@ -289,6 +289,99 @@ fn transfer_waits_for_the_distant_lamp_and_rejects_late_shots() {
 }
 
 #[test]
+fn incomplete_transfer_needs_a_moving_hook_at_the_lamp() {
+    let prepare = |action: Option<Action>| {
+        let mut c = Controller::default();
+        c.flight.airborne = true;
+        c.flight.held = action.map(|a| (a, 0.0));
+        let visible = Scene::fixture(&[
+            mark(GAP, 209, 751, 591),
+            person(PLAYER, 450),
+            person(FEET, 478),
+        ]);
+        tick(&mut c, 6, &visible);
+        c
+    };
+    let hidden = |x: i32, y, lamp: i32| {
+        let mut marks = vec![mark(GAP, 209, 751, 591)];
+        if x > 0 {
+            marks.push(mark(HOOK, x - 4, x + 4, y));
+        }
+        if lamp > 0 {
+            marks.push(mark(ANCHOR, lamp - 4, lamp + 4, 288));
+        }
+        Scene::fixture(&marks)
+    };
+    let first = hidden(479, 288, 519);
+    let mut idle = prepare(None);
+    assert_eq!(tick(&mut idle, 7, &first).action, Action::Wait);
+    let mut grapple = prepare(Some(Action::Grapple));
+    assert_eq!(tick(&mut grapple, 7, &first).action, Action::Release);
+    for bad in [
+        hidden(0, 288, 507),
+        hidden(467, 288, 0),
+        hidden(467, 281, 507),
+        hidden(467, 288, 620),
+        hidden(467, 288, 519),
+        hidden(491, 288, 531),
+    ] {
+        let mut c = prepare(Some(Action::Transfer));
+        assert_eq!(tick(&mut c, 7, &first).reason, "settling-hook");
+        assert_eq!(tick(&mut c, 8, &bad).action, Action::Release);
+        assert_eq!(tick(&mut c, 9, &first).action, Action::Wait);
+    }
+    let mut stalled = prepare(Some(Action::Transfer));
+    for i in 7..=9 {
+        let d = tick(&mut stalled, i, &first);
+        assert_eq!(d.action, if i < 9 { Action::Hold } else { Action::Release });
+    }
+    let mut timeout = prepare(Some(Action::Transfer));
+    assert_eq!(
+        timeout.step(&first, 186_000, 186_000, true).action,
+        Action::Release
+    );
+    let mut late = prepare(Some(Action::Transfer));
+    assert_eq!(tick(&mut late, 11, &approach(400)).action, Action::Hold);
+    assert_eq!(tick(&mut late, 13, &first).action, Action::Release);
+    let mut lost_focus = prepare(Some(Action::Transfer));
+    assert_eq!(tick(&mut lost_focus, 7, &first).action, Action::Hold);
+    assert_eq!(
+        lost_focus.step(&first, 133_336, 133_336, false).action,
+        Action::Release
+    );
+}
+
+#[test]
+fn transfer_can_confirm_while_hidden_then_follow_normal_release_timing() {
+    let mut c = Controller::default();
+    c.flight.airborne = true;
+    c.flight.held = Some((Action::Transfer, 0.0));
+    for i in 6..=39 {
+        let mut marks = vec![mark(GAP, 209, 751, 591)];
+        if (7..=9).contains(&i) {
+            let x = 347 - (i - 7) * 12;
+            marks.extend([
+                mark(HOOK, x - 4, x + 4, 288),
+                mark(ANCHOR, x + 36, x + 44, 288),
+            ]);
+        } else {
+            marks.extend([person(PLAYER, 440), person(FEET, 476)]);
+        }
+        let d = tick(&mut c, i, &Scene::fixture(&marks));
+        match i {
+            7..=8 => assert_eq!(d.reason, "settling-hook"),
+            9 => {
+                assert_eq!(d.reason, "tracking-hook");
+                assert_eq!(c.flight.swing.as_ref().unwrap().highest, None);
+            }
+            10..=38 => assert_eq!(d.reason, "attached"),
+            39 => assert_eq!((d.action, d.reason), (Action::Release, "swing-release")),
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn only_a_continuously_visible_latch_can_sustain_a_hold_during_occlusion() {
     for stop in ["lost-hook", "focus", "timeout", "no-hold"] {
         let mut c = Controller::default();
@@ -320,6 +413,99 @@ fn only_a_continuously_visible_latch_can_sustain_a_hold_during_occlusion() {
             }
         }
     }
+}
+
+#[test]
+fn healing_recovery_requires_a_confirmed_swing_and_a_visible_exit() {
+    let scene = Scene::fixture(&[mark(GAP, 209, 751, 591)]);
+    let frame = |i, x: Option<i32>, y| {
+        let mut f = Frame {
+            t: f64::from(i) / 60.,
+            active: true,
+            hook: x.map(|x| (x, 288)),
+            healing_y: Some(y),
+            ..Default::default()
+        };
+        f.motion.speed = Some(740.);
+        f
+    };
+    let recent = [
+        frame(16, Some(231), 485),
+        frame(17, Some(224), 477),
+        frame(18, None, 468),
+    ];
+    let confirmed = || {
+        let mut flight = Flight {
+            held: Some((Action::Grapple, -0.115)),
+            ..Flight::default()
+        };
+        flight.latch(frame(0, Some(430), 530));
+        flight
+    };
+    let mut flight = confirmed();
+    assert_eq!(flight.healing_height(&scene, &recent), Some(468));
+    let mut dead = scene.clone();
+    dead.hp = 0;
+    assert_eq!(flight.healing_height(&dead, &recent), None);
+    let mut unheld = confirmed();
+    unheld.held = None;
+    assert_eq!(unheld.healing_height(&scene, &recent), None);
+    let mut unconfirmed = confirmed();
+    unconfirmed.swing = None;
+    assert_eq!(unconfirmed.healing_height(&scene, &recent), None);
+    for case in [
+        "mid-screen",
+        "falling",
+        "missing",
+        "stale",
+        "unmeasured",
+        "late",
+    ] {
+        let mut bad = recent;
+        match case {
+            "mid-screen" => {
+                bad[0].hook = Some((350, 288));
+                bad[1].hook = Some((338, 288));
+            }
+            "falling" => bad[2].healing_y = Some(490),
+            "missing" => bad[1].healing_y = None,
+            "stale" => bad[0].t -= 0.1,
+            "unmeasured" => bad[2].motion.speed = None,
+            _ => bad.iter_mut().for_each(|f| f.t += 1.1),
+        }
+        assert_eq!(confirmed().healing_height(&scene, &bad), None, "{case}");
+    }
+}
+
+#[test]
+fn healing_transfer_needs_a_gap_descent_and_an_approaching_chandelier() {
+    let gap = Scene::fixture(&[mark(GAP, 209, 751, 591), mark(ANCHOR, 597, 607, 287)]);
+    let floor = Scene::fixture(&[mark(FLOOR, 209, 751, 591)]);
+    let recent = [360, 375, 392].map(|y| Frame {
+        healing_y: Some(y),
+        anchor: Some(615),
+        ..Default::default()
+    });
+    assert!(route::healing_descent(&gap, &recent, Some(602)));
+    assert!(!route::healing_descent(&floor, &recent, Some(602)));
+    assert!(!route::healing_descent(&gap, &recent, None));
+    assert!(!route::healing_descent(&gap, &recent, Some(615)));
+    for y in [None, Some(375), Some(349)] {
+        let mut bad = recent;
+        bad[2].healing_y = y;
+        assert!(!route::healing_descent(&gap, &bad, Some(602)));
+    }
+    let mut shot = Flight {
+        airborne: true,
+        held: Some((Action::Transfer, 0.)),
+        ..Default::default()
+    };
+    let mut first = recent;
+    first[2].motion.speed = Some(740.);
+    first[2].t = 0.034;
+    assert_eq!(shot.healing_height(&gap, &first), Some(392));
+    first[2].t = 0.061;
+    assert_eq!(shot.healing_height(&gap, &first), None);
 }
 
 #[test]

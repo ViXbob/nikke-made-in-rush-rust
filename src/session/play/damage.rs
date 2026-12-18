@@ -6,6 +6,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use clap::Args;
 
 use crate::control::STALE_US;
 use crate::recording::{Packet, Recorder, create_output};
@@ -15,6 +16,22 @@ const BEFORE_US: u64 = 600_000;
 const AFTER_US: u64 = 1_500_000;
 const MAX_HISTORY: usize = 38;
 const MAX_HITS: usize = 12;
+
+#[derive(Args, Clone, Copy, Default)]
+pub(super) struct ClipOptions {
+    /// Save local gameplay clips around sudden HP drops alongside the CSVs.
+    #[arg(long, conflicts_with = "no_data")]
+    pub damage_clips: bool,
+    /// Save local gameplay clips around sudden HP gains alongside the CSVs.
+    #[arg(long, conflicts_with = "no_data")]
+    pub healing_clips: bool,
+}
+
+impl ClipOptions {
+    pub fn enabled(self) -> bool {
+        self.damage_clips || self.healing_clips
+    }
+}
 
 struct Clip {
     writer: Recorder<BufWriter<File>>,
@@ -26,6 +43,7 @@ struct Clip {
 }
 
 pub(super) struct Clips {
+    options: ClipOptions,
     dir: PathBuf,
     index: BufWriter<File>,
     history: VecDeque<Packet>,
@@ -35,8 +53,9 @@ pub(super) struct Clips {
 }
 
 impl Clips {
-    pub fn new(dir: &Path) -> Result<Self> {
+    pub fn new(dir: &Path, options: ClipOptions) -> Result<Self> {
         Ok(Self {
+            options,
             dir: dir.to_owned(),
             index: csv::create(
                 &dir.join("clips.csv"),
@@ -100,9 +119,13 @@ impl Clips {
         // exclude the sweeping gauge at startup and after a Rush wipe.
         let [older, before] = self.previous;
         self.previous = [before, hp];
-        if self.hits < MAX_HITS && hp >= 0 && before - hp >= 5 && older.abs_diff(before) <= 1 {
+        let damaged = self.options.damage_clips && before - hp >= 5;
+        let healed = self.options.healing_clips && hp - before >= 5;
+        let stable = older >= 0 && before >= 0 && older.abs_diff(before) <= 1;
+        if self.hits < MAX_HITS && stable && hp >= 0 && (damaged || healed) {
             if self.active.is_none() {
-                let file = format!("damage-{frame:06}.rush");
+                let event = if damaged { "damage" } else { "healing" };
+                let file = format!("{event}-{frame:06}.rush");
                 let out = BufWriter::new(create_output(&self.dir.join(&file))?);
                 let mut writer = Recorder::new(out, packet.format)?;
                 for p in &self.history {
@@ -133,7 +156,7 @@ impl Clips {
     pub fn finish(mut self) -> Result<()> {
         self.close()?;
         self.index.flush()?;
-        println!("Saved damage clips for {} HP drops.", self.hits);
+        println!("Saved clips for {} HP changes.", self.hits);
         Ok(())
     }
 }

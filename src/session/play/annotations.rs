@@ -1,4 +1,4 @@
-//! Live observations and optional damage clips. Disk I/O runs on the worker.
+//! Live observations and optional HP clips. Disk I/O runs on the worker.
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use super::damage::Clips;
+use super::damage::{ClipOptions, Clips};
 use super::restart::Button;
 use crate::control::Decision;
 use crate::physics::REFERENCE;
@@ -182,13 +182,16 @@ impl Frame {
 pub(super) struct Writer(JoinHandle<Result<()>>);
 
 impl Writer {
-    pub fn start(dir: &Path, damage_clips: bool) -> Result<(SyncSender<Frame>, Self)> {
+    pub fn start(dir: &Path, options: ClipOptions) -> Result<(SyncSender<Frame>, Self)> {
         let mut frames = csv::create(&dir.join("frames.csv"), HEADER)?;
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
-        let mut clips = damage_clips.then(|| Clips::new(dir)).transpose()?;
+        let mut clips = options
+            .enabled()
+            .then(|| Clips::new(dir, options))
+            .transpose()?;
         // Bound the backlog to one second when each frame contains pixels.
         // A disk stall must never delay a key release.
-        let (tx, rx) = mpsc::sync_channel::<Frame>(if damage_clips { 60 } else { 240 });
+        let (tx, rx) = mpsc::sync_channel::<Frame>(if clips.is_some() { 60 } else { 240 });
         let worker = thread::Builder::new()
             .name("annotations".into())
             .spawn(move || {

@@ -63,7 +63,8 @@ pub mod kind {
     pub const BUBBLE: i32 = 13;
     pub const OBSTACLE: i32 = 14;
     pub const CHOCOLATE: i32 = 15;
-    pub const KIND_COUNT: usize = CHOCOLATE as usize + 1;
+    pub const HEALING: i32 = 16;
+    pub const KIND_COUNT: usize = HEALING as usize + 1;
 
     pub fn is_pickup(kind: i32) -> bool {
         matches!(kind, GOLD | SILVER | FRAGMENT | SHIELD | MAGNET | CHOCOLATE)
@@ -86,6 +87,7 @@ pub mod kind {
             BUBBLE => "bubble",
             OBSTACLE => "obstacle",
             CHOCOLATE => "chocolate",
+            HEALING => "healing",
             _ => "unknown",
         }
     }
