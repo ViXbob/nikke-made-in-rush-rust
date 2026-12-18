@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn space_uses_the_same_scan_code_for_press_and_release() {
+    let scan = scan_code(VK_SPACE).unwrap();
+    assert_eq!(scan, 0x39);
+    let down = event(scan, true);
+    let up = event(scan, false);
+    assert_eq!((down.wVk, up.wVk), (0, 0));
+    assert_eq!((down.wScan, up.wScan), (scan, scan));
+    assert_eq!(down.dwFlags, KEYEVENTF_SCANCODE);
+    assert_eq!(up.dwFlags, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP);
+}
+
+#[test]
 fn supported_keys_cannot_overlap_the_arm_and_stop_keys() {
     assert_eq!(binding("Space"), Ok(VK_SPACE));
     assert_eq!(binding("j"), Ok(u16::from(b'J')));

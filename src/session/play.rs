@@ -9,7 +9,7 @@ use clap::Args;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
 
 use super::live::{Cadence, Stats};
-use crate::control::{Controller, State};
+use crate::control::{Action, Controller, State};
 use crate::physics::REFERENCE;
 use crate::tracking::Tracker;
 use crate::view::{self, Info, PreviewFrame};
@@ -41,6 +41,7 @@ pub fn run(options: PlayOptions) -> Result<()> {
     }
     let _console = keyboard::Console::install()?;
     let key = options.key.unwrap_or(VK_SPACE);
+    let scan = keyboard::scan_code(key)?;
     let guard = Arc::new(Mutex::new(Gate::new(enabled, move |down| {
         // Recheck foreground immediately before Windows dispatches a press.
         // Always permit cleanup of a hold that belongs to this session.
@@ -48,7 +49,7 @@ pub fn run(options: PlayOptions) -> Result<()> {
             !down || (capture::focused(window) && !keyboard::interrupted()),
             "input cancelled before dispatch"
         );
-        keyboard::send(key, down)
+        keyboard::send(scan, down)
     })));
     let output = Arc::clone(&guard);
     let mut controller = Controller::default();
@@ -59,6 +60,7 @@ pub fn run(options: PlayOptions) -> Result<()> {
     let mut index = 0;
     let mut first = None;
     let mut previous = None;
+    let mut jump_at = None;
     let mut source = None;
     let (preview, display) = options.preview.then(view::start).unzip();
     if enabled {
@@ -118,7 +120,7 @@ pub fn run(options: PlayOptions) -> Result<()> {
                 .detect(Input::Live(frame), pixels.as_deref_mut())?;
             let focused = capture::focused(window);
             let decision = controller.step(&scene, timestamp, observed, focused);
-            let (armed, newly_armed) = {
+            let (armed, newly_armed, stopped) = {
                 let mut gate = output.lock().unwrap();
                 if Instant::now() >= deadline {
                     gate.halt("time limit")?;
@@ -143,13 +145,38 @@ pub fn run(options: PlayOptions) -> Result<()> {
                 {
                     gate.halt(decision.reason)?;
                 }
-                if gate.stop.is_some() {
-                    return Ok(true);
-                }
-                (gate.armed(), !was_armed && gate.armed())
+                (
+                    gate.armed(),
+                    !was_armed && gate.armed(),
+                    gate.stop.is_some(),
+                )
             };
             if newly_armed {
-                println!("Input enabled. F12 stops and releases the key.");
+                println!("Input enabled. Scan code {scan:#04x}. F12 stops and releases the key.");
+            }
+            if armed && decision.action == Action::Jump {
+                jump_at = Some(observed);
+            }
+            // Keep the final sample even when the no-takeoff guard stopped play.
+            if let Some(start) = jump_at {
+                let dt = observed - start;
+                let pose = decision.frame;
+                println!(
+                    "Takeoff +{} ms  face_y {:?}  feet_y {:?}  {}",
+                    dt / 1000,
+                    pose.face.map(|p| p.1),
+                    pose.feet.map(|p| p.1),
+                    decision.reason
+                );
+                if dt >= 200_000 || stopped {
+                    jump_at = None;
+                }
+            }
+            if scene.total_score >= 0 {
+                println!("Result score {}", scene.total_score);
+            }
+            if stopped {
+                return Ok(true);
             }
             let elapsed = observed - *first.get_or_insert(observed);
             let status = (decision.state, decision.action, decision.reason);

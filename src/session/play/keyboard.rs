@@ -7,8 +7,8 @@ use anyhow::{Result, ensure};
 use windows_sys::Win32::{
     System::Console::SetConsoleCtrlHandler,
     UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-        VK_F8, VK_F12, VK_SPACE,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_F8, VK_F12, VK_SPACE,
     },
 };
 
@@ -68,15 +68,28 @@ pub(super) fn arm_key() -> bool {
     pressed(VK_F8)
 }
 
-pub(super) fn send(key: u16, down: bool) -> Result<()> {
+pub(super) fn scan_code(key: u16) -> Result<u16> {
+    // Space and the supported letters are non-extended keys. Resolve once so
+    // even a keyboard layout change cannot redirect the matching release.
+    // SAFETY: MapVirtualKeyW takes just the key and translation mode.
+    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) };
+    ensure!((1..=0xff).contains(&scan), "no scan code for key {key:#x}");
+    Ok(scan as u16)
+}
+
+fn event(scan: u16, down: bool) -> KEYBDINPUT {
+    KEYBDINPUT {
+        wScan: scan,
+        dwFlags: KEYEVENTF_SCANCODE | if down { 0 } else { KEYEVENTF_KEYUP },
+        ..Default::default()
+    }
+}
+
+pub(super) fn send(scan: u16, down: bool) -> Result<()> {
     let input = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: key,
-                dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
-                ..Default::default()
-            },
+            ki: event(scan, down),
         },
     };
     // SAFETY: one initialized keyboard event with the Win32 INPUT size.

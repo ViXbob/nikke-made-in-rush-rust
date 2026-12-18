@@ -7,7 +7,8 @@ screen and save the run for review.
 **Phase 4** uses one CUDA vision pipeline for live capture and replay on
 the RTX 4090. The [basic controller](PLAY.md) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
-opt-in. The automatic score milestone still needs a live run.
+opt-in. The [first completed live test](PLAY.md#live-results) scored
+162,120 points, below the Phase 4 target of 200,000–300,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
