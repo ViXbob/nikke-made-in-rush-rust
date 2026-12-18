@@ -9,13 +9,15 @@ capture and replay use the same kernels. Rust handles state tracking,
 physics, planning, and input. The first milestone is detecting a platform
 edge in a captured frame on the GPU.
 
-This is a development plan. The score milestones and latency budgets are
-targets. No gameplay or performance measurements have been collected yet.
+Phase 1 provides read-only capture and replay. The detector identifies
+the longest visible gold-and-red platform edge. Automated input and the
+700,000-point score are future milestones. See [README.md](README.md)
+for the commands and validation limits.
 
 ## 1. Gameplay and scoring
 
-Ade runs automatically. A tap triggers a jump. Holding while airborne fires a
-rope toward a chandelier, and the release timing changes the landing. HP
+Ade runs automatically. Tap **Space** to jump. Hold **Space** while airborne
+to fire the rope toward a chandelier. Release timing changes the landing. HP
 drains even during a clean run, so a high score depends on both survival
 and pickup selection.
 
@@ -29,7 +31,7 @@ and pickup selection.
 | Magnet and coins | Estimate which items can be collected without leaving a safe trajectory. |
 | Map fragments | Track progress toward four fragments and entry into Rush Mode. |
 | Rush Mode | Optimize pickup value and prepare for the return to normal movement. |
-| Upgrades and spy tools | Record HP, defense, recovery, and unlocked effects that change pickup range, rope behavior, or Rush duration. |
+| Upgrades and spy tools | Calibrate recovery, damage, pickup range, rope effects, and Rush duration with all upgrades active. |
 
 Use the [GameWith mechanics guide](https://gamewith.jp/nikke/article/show/517326)
 and a [664,720-point run](https://www.youtube.com/watch?v=YWbfN4np7yY) as
@@ -80,18 +82,20 @@ selected action in the debug view.
 
 The initial target is Windows with a GeForce RTX 4090, 24 GB of VRAM,
 compute capability 8.9, driver 621.24, and CUDA Toolkit 13.2. The available
-Rust toolchain is 1.99.0. Confirm the client and display settings before
-calibrating vision.
+Rust toolchain is 1.99.0. The observed Windows client area was 2760 × 2070
+at 192 DPI (200% scaling). Detect the actual frame size on each launch.
+The game is configured for 60 FPS. Use frame timestamps to measure actual
+delivery intervals.
 
 | Component | Proposed implementation |
 | --- | --- |
 | Orchestration, state, physics, and planning | Rust with `glam` for geometry |
 | Window capture | `windows-capture` and Direct3D 11 |
-| GPU vision | CUDA 13.2 kernels built with `nvcc -arch=sm_89`, `cudarc` with `cuda-13020`, and a small D3D11 interop wrapper |
-| Scheduling | `crossbeam-channel` with bounded buffering and a newest-frame policy |
-| Input | Windows API with focus checks and a stop hotkey |
+| GPU vision | `cudarc` with `cuda-13020` and NVRTC at build time for `compute_89`, embedded PTX, and a D3D11 interop wrapper built with MSVC |
+| Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
+| Input | Observe Space while NIKKE has focus. Add a configurable jump and grapple binding and a stop hotkey in the control phase. |
 | Debugging and configuration | `egui`, `tracing`, `serde`, and TOML |
-| Optional recording | NVENC for compressed recordings |
+| Recording | Lossless LZ4 blocks of normalized RGBA pixels, plus frame timestamps and focused Space samples |
 
 ### GPU data flow
 
@@ -101,17 +105,18 @@ calibrating vision.
    be reused directly, copy it into a registered texture on the GPU.
    [NVIDIA's D3D11 interop documentation](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__D3D11.html)
    warns that registration on every frame can be expensive.
-3. Map the texture, run segmentation, terrain detection, and template
-   matching, then unmap it before D3D11 reuses it.
-4. Return compact detections to Rust, including coordinates, classes, and
-   confidence. Keep full frames on the GPU during normal operation.
+3. Map the texture, copy BGRA pixels to a device buffer, and unmap before
+   D3D11 reuses the texture. Normalize to RGBA on the GPU. Feed these
+   same pixels into the terrain detector during capture and replay.
+4. Return the detected span, height, and supporting pixel count to Rust.
+   Only read back pixels for recordings, snapshots, and verification.
 
 At startup, verify that a test frame reaches CUDA and produces a valid
 result. If CUDA or D3D11 interop fails, report the failing operation,
 release any held input, and suspend control.
 
 Build references include the [`cudarc` feature list](https://docs.rs/crate/cudarc/latest/features)
-and the [CUDA 13.2 compiler guide](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-compiler-driver-nvcc/index.html).
+and the [NVRTC API](https://docs.rs/cudarc/latest/cudarc/nvrtc/).
 
 ## 4. Development phases
 
@@ -122,8 +127,8 @@ and the [CUDA 13.2 compiler guide](https://docs.nvidia.com/cuda/archive/13.2.0/c
 - Connect D3D11 capture to CUDA immediately. Run a kernel that locates a
   platform edge and return its coordinates to Rust. Check the result on
   a captured frame before adding more detectors.
-- Capture at 60 FPS where supported. Record frame timestamps, window size,
-  and the timing of manual presses and releases during calibration.
+- Target 60 FPS. Record frame timestamps, window size, and manual Space
+  presses and releases during calibration while the game has focus.
 - Gather examples of gaps, hazards, chained grapples, pickups, Rush Mode,
   and failures. Keep some complete runs separate for validation.
 - Upload recorded frames in the same texture format used by live capture
@@ -147,6 +152,8 @@ and offline replay.
 
 ### Phase 3 — Physics and latency calibration
 
+Measure the timing of Space presses and releases in manual jumps and
+grapples, including whether the rope requires a second press after takeoff.
 Measure scrolling speed, jump velocity, gravity, jump duration, grapple
 range, release behavior, collision boundaries, and the delay between input
 and visible movement. Use elapsed time for predictions so dropped frames do
@@ -307,12 +314,23 @@ after the event. Prioritize accurate landings and reliable timing.
 
 ## 9. Calibration checklist
 
-- [ ] Confirm the native Windows client or emulator and the available controls.
-- [ ] Record the game window resolution, display scaling, and actual frame rate.
-- [ ] Capture a complete run, ideally at 60 FPS, including grapples and Rush Mode.
-- [ ] Record current HP, defense, recovery, and unlocked spy tools.
-- [ ] Confirm that the same CUDA detector locates a labeled platform edge
-      in live capture and replay.
+- [x] Locate the Windows `nikke` window and confirm keyboard controls.
+      Both jump and grapple use Space.
+- [x] Record the initial client size (2760 × 2070), display scaling (200%),
+      and configured frame rate (60 FPS).
+- [x] Confirm max HP, defense, and recovery upgrades and all four spy tools unlocked.
+- [x] Measure a 12-second manual clip with jumps, grapples, and Rush Mode.
+      Capture processed 720 frames at 59.99 FPS, with zero recording drops.
+      The original detector took 3.589 ms at p99 from callback entry to
+      result including pixel readback. This excludes Windows delivery time.
+- [x] Check the revised lower-rim detector against 15 manually reviewed
+      frames from that recording, including coin occlusions and gaps.
+- [ ] Verify manual key timing. Windows reported no Space presses during
+      the clip despite visible jumps. Use the focus timer for recording.
+- [ ] Capture a separate complete run to validate the detector.
+- [x] Confirm that the same CUDA detector locates the starting platform
+      in live capture and replay. All 120 frames of the two-second paused
+      test matched at 960 × 740, with the top edge at row 582.
 
 ## 10. Future milestone — CPU fallback
 

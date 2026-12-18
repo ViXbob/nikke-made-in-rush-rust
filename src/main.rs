@@ -1,0 +1,76 @@
+mod capture;
+mod recording;
+mod session;
+mod vision;
+
+use std::{path::PathBuf, time::Duration};
+
+use anyhow::{Result, ensure};
+use clap::{Parser, Subcommand};
+use vision::{Detector, Input, Size};
+use windows_capture::encoder::ImageFormat;
+
+#[derive(Parser)]
+#[command(about = "Read-only NIKKE capture and CUDA replay")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Save one original NIKKE window frame for calibration.
+    Snapshot { output: PathBuf },
+    /// Compare the live CUDA result and a second pass over the same pixels.
+    Check,
+    /// Run live GPU detection with optional recording.
+    Capture(session::CaptureOptions),
+    /// Run the same GPU detector on a recording without opening the game.
+    Replay(session::ReplayOptions),
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Capture(options) => session::live(options),
+        Command::Replay(options) => session::replay(options),
+        Command::Check => capture::run(capture::game_window()?, Duration::from_secs(15), |frame| {
+            let size = Size::normalized(frame.width(), frame.height())?;
+            let mut rgba = vec![0; size.bytes()];
+            let mut live = Detector::new(size, Some(frame))?;
+            let edge = live.detect(Input::Live(frame), Some(&mut rgba))?;
+            let replay = Detector::new(size, None)?.detect(Input::Replay(&rgba), None)?;
+            ensure!(
+                edge == replay,
+                "live and replay disagree: {edge:?} vs {replay:?}"
+            );
+            println!(
+                "{}x{} -> {}x{} live and replay: {edge:?}",
+                frame.width(),
+                frame.height(),
+                size.width,
+                size.height
+            );
+            Ok(true)
+        }),
+        Command::Snapshot { output } => {
+            ensure!(!output.exists(), "{} already exists", output.display());
+            if let Some(dir) = output.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            capture::run(
+                capture::game_window()?,
+                Duration::from_secs(10),
+                move |frame| {
+                    frame.save_as_image(&output, ImageFormat::Png)?;
+                    println!(
+                        "Saved {}x{} to {}",
+                        frame.width(),
+                        frame.height(),
+                        output.display()
+                    );
+                    Ok(true)
+                },
+            )
+        }
+    }
+}
