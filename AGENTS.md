@@ -1,0 +1,50 @@
+# MADE IN RUSH
+
+The [project plan](docs/PLAN.md) targets 700,000 points in one run.
+Phase 3 is read-only. It captures the NIKKE window, detects objects on
+CUDA and predicts landings. Automated input and a CPU vision fallback
+are future work.
+
+## Build and test
+
+Run from the repository root in a standard PowerShell. Use x64 MSVC Rust,
+Visual Studio C++ tools and CUDA Toolkit 13.2. See the [README](README.md)
+for `CUDA_PATH` and `PATH` setup. The tested GPU is an RTX 4090.
+
+```powershell
+cargo build --release --locked
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+```
+
+The default suite needs CUDA and runs with NIKKE closed. When all four
+[local recordings](docs/DEVELOPMENT.md#local-recordings) are available,
+run `cargo test --release --locked -- --include-ignored` for the gameplay
+and physics regressions.
+
+## Implementation
+
+- Keep CLI parsing in `src/main.rs`, capture and replay workflows in
+  `src/session/`, and motion fitting and prediction in `src/physics/`.
+- Live capture and replay share the same CUDA kernels. Keep object IDs
+  and struct layouts in `kernels/terrain.h` and `src/vision.rs` in sync.
+- Preserve the NVRTC build in `build.rs`. It embeds PTX for `compute_89`
+  and uses MSVC for `native/`. Running `nvcc` previously triggered
+  repeated `cudafe++.exe` errors on this machine.
+- The game targets 60 FPS. Use timestamps to account for dropped frames.
+  Space events share a clock with `observed_us`. The [physics model](docs/PHYSICS.md)
+  uses 960 × 740 reference pixels and positive scroll speed.
+
+## Workflow
+
+- Prefer [replay](docs/REPLAY.md) for debugging. For [live capture](docs/CAPTURE.md),
+  observe Space only while NIKKE has focus. Jump and grapple both use Space.
+  The recorder needs matching Windows privileges to read it.
+- Keep recordings, screenshots and exports local under the Git-ignored
+  `recordings/` directory. They may show account information.
+- Put all tests under `tests/`. Load private tests from `tests/unit/`
+  with `#[cfg(test)]` and `#[path]`. Register integration modules in
+  `tests/integration/main.rs`.
+- Use `git mv` for file moves. When committing a reorganization, commit
+  pure renames first and content changes separately.
