@@ -150,6 +150,11 @@ impl Controller {
         };
         self.recent.rotate_left(1);
         self.recent[2] = frame;
+        // Two lamps can be visible at once. During descent, measure the
+        // one ahead of Ade, even while the old lamp is still leaving.
+        if frame.hook.is_none() {
+            self.recent[2].anchor = out.anchor;
+        }
         let stop = if scene.total_score >= 0 {
             out.state = State::GameOver;
             Some("result")
@@ -215,8 +220,8 @@ impl Flight {
         held >= 0.260 || (held >= 0.210 && !settling)
     }
 
-    // A healing flash may cover Ade at the instant the new hook arrives.
-    // Only an existing transfer can wait for its first three observations.
+    // A healing flash or a low catch can hide Ade as the hook settles.
+    // This can extend a dispatched hold only. It never initiates a shot.
     fn occluded_hold(&mut self, recent: &[Frame; 3], rush: bool) -> Option<&'static str> {
         let (action @ (Action::Grapple | Action::Transfer), start) = self.held? else {
             return None;
@@ -224,7 +229,7 @@ impl Flight {
         let [_, b, f] = *recent;
         let held = f.t - start;
         if self.swing.is_none() {
-            if action != Action::Transfer || !self.airborne || Self::hook_timeout(held, recent) {
+            if !self.airborne || Self::hook_timeout(held, recent) {
                 return None;
             }
             let (x, y) = f.hook?;
@@ -234,10 +239,18 @@ impl Flight {
                 return None;
             }
             let visible = |p: &Frame| p.face.is_some() && p.feet.is_some();
-            if !visible(&b) {
-                // While hidden, the hook and lamp must move left together.
+            if action == Action::Grapple || !visible(&b) {
+                // On a first shot the last visible pose must already
+                // show the hook settling. Reject a single fly-by, even
+                // if the projectile happens to cross the lamp row.
                 let dx = b.hook?.0 - x;
-                if !(-2..=55).contains(&dx) || (b.anchor? - lamp).abs_diff(dx) > 5 {
+                let shift = b.anchor? - lamp;
+                if !(-2..=55).contains(&dx) || shift.abs_diff(dx) > 5 {
+                    return None;
+                }
+                if action == Action::Grapple
+                    && (!b.hook_in_range() || b.t < start || (visible(&b) && (dx < 5 || shift < 5)))
+                {
                     return None;
                 }
             }

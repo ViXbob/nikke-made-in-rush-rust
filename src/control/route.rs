@@ -63,7 +63,11 @@ pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option
 
 /// Is a hook fired on this descent aligned with the next chandelier?
 pub(super) fn transfer_ready(anchor: i32, face: i32, speed: f64) -> bool {
-    if !(400..=610).contains(&anchor) || !(290..=425).contains(&face) {
+    (400..=610).contains(&anchor) && transfer_aligned(anchor, face, speed)
+}
+
+pub(super) fn transfer_aligned(anchor: i32, face: i32, speed: f64) -> bool {
+    if !(290..=425).contains(&face) {
         return false;
     }
     // In the two clips the flying hook advances ~38 px and rises ~27 px
@@ -98,6 +102,33 @@ pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64) -> bool
         && (397..=reach).contains(&x)
 }
 
+fn pickup_at(marks: &[Mark], x: i32, y: i32) -> Option<&Mark> {
+    marks.iter().find(|m| {
+        let (u, v) = m.center();
+        is_pickup(m.kind) && u.abs_diff(x) <= 10 && v.abs_diff(y) <= 10
+    })
+}
+
+// A wide arc over a clipped gap can have three pickups across the
+// crest. Require both slopes and reject stacked rows in a coin grid.
+fn wide_gap_arc(marks: &[Mark], lip: i32) -> bool {
+    marks.iter().filter(|m| is_pickup(m.kind)).any(|m| {
+        let (x, y) = m.center();
+        let has = |dx, dy| pickup_at(marks, x + dx, y + dy).is_some();
+        (403..=435).contains(&y)
+            && x >= lip + 2 * 38
+            && has(-76, 76)
+            && has(-38, 38)
+            && has(38, 0)
+            && has(76, 0)
+            && has(114, 38)
+            && !has(-38, 0)
+            && !has(114, 0)
+            && !has(38, 38)
+            && !has(38, -38)
+    })
+}
+
 fn arc_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
     // Any collectible can replace a coin, including the highest one.
     // A coin grid also has diagonal neighbors, but no isolated peak.
@@ -109,12 +140,7 @@ fn arc_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
             if !(403..=435).contains(&y) || !(left..=right).contains(&x) {
                 return None;
             }
-            let at = |dx, dy| {
-                marks.iter().find(|side| {
-                    let (u, v) = side.center();
-                    is_pickup(side.kind) && u.abs_diff(x + dx) <= 10 && v.abs_diff(y + dy) <= 10
-                })
-            };
+            let at = |dx, dy| pickup_at(marks, x + dx, y + dy);
             let a = at(-38, 38)?;
             let b = at(38, 38)?;
             if at(-38, 0).is_some() || at(38, 0).is_some() {
@@ -192,7 +218,8 @@ pub(super) fn takeoff_at(
             && m.right >= 746
             && anchor.is_none()
             && lead > 0.100
-            && arc_crest(scene.objects(), m.left, m.right).is_some_and(|x| x - m.left >= 2 * 38)
+            && (arc_crest(scene.objects(), m.left, m.right).is_some_and(|x| x - m.left >= 2 * 38)
+                || wide_gap_arc(scene.objects(), m.left))
         {
             return None;
         }

@@ -143,6 +143,23 @@ impl Restart {
     }
 }
 
+/// Scrolling can stop before the score appears. Only a verified training
+/// card can pass a score back to the batch loop after input has stopped.
+pub(super) fn result_after_stop(
+    automatic: bool,
+    reason: &str,
+    verify: impl FnOnce() -> Result<Option<i32>>,
+) -> Result<Option<i32>> {
+    if !automatic || !matches!(reason, "unknown-screen" | "result screen" | "stationary") {
+        return Ok(None);
+    }
+    let score = verify()?;
+    if score.is_none() {
+        println!("No stable training result. Ending the session.");
+    }
+    Ok(score)
+}
+
 /// A result transition often hides the HUD before rendering the score.
 /// Only read frames here. The next attempt independently verifies the same
 /// training card and never refocuses a window that lost foreground.

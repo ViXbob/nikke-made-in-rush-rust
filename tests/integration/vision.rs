@@ -234,6 +234,14 @@ fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<(
         pixels[4 * (y * 960 + x)..][..4].fill(255);
     }
     pixels[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
+    pixels[4 * (108 * 960 + 334)..][..146 * 4]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([0, 132, 254, 255]);
+    // Use a neutral background so no incidental black pixels count as ink.
+    for row in &mut pixels.as_chunks_mut::<{ 960 * 4 }>().0[320..490] {
+        row[214 * 4..357 * 4].fill(90);
+    }
     for (i, (x, y)) in [(263, 368), (309, 349), (286, 393)].into_iter().enumerate() {
         for d in -7..=7 {
             for (u, v) in [(x + d, y), (x, y + d)] {
@@ -247,6 +255,25 @@ fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<(
             (i > 0).then_some((286, 371))
         );
     }
+    // A compact patch of tinted skin alone is still insufficient.
+    for row in &mut pixels.as_chunks_mut::<{ 960 * 4 }>().0[409..420] {
+        row[292 * 4..303 * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([220, 240, 200, 255]);
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    assert_eq!(scene.hp, 50);
+    assert!(scene.find(PLAYER).is_none() && scene.find(FEET).is_none());
+    for row in &mut pixels.as_chunks_mut::<{ 960 * 4 }>().0[411..469] {
+        row[269 * 4..284 * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([50, 76, 54, 255]);
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    point(&scene, PLAYER, 297, 414, 0);
+    point(&scene, FEET, 276, 468, 0);
     Ok(())
 }
 

@@ -33,6 +33,64 @@ fn start_requires_five_title_frames_and_never_clicks_twice() {
 }
 
 #[test]
+fn menu_batch_requires_the_previous_training_result_for_every_repeat() {
+    use super::super::PlayOptions;
+    use clap::{Args, FromArgMatches};
+    let args = PlayOptions::augment_args(clap::Command::new("play"))
+        .try_get_matches_from([
+            "play",
+            "--send-input",
+            "--start",
+            "--runs",
+            "3",
+            "--stop-score",
+            "400000",
+        ])
+        .unwrap();
+    let options = PlayOptions::from_arg_matches(&args).unwrap();
+    assert_eq!((options.runs, options.stop_score), (Some(3), Some(400_000)));
+    assert!(options.startup(None).unwrap().from_menu);
+    let card = result();
+    let mut title = Scene::fixture(&[]);
+    title.fragments = -1;
+    title.menu = menu::TITLE;
+    let next = || options.startup(Some(card.total_score)).unwrap();
+    assert!(
+        next()
+            .advance(&title, State::Suspended, Action::Wait, 1)
+            .is_err()
+    );
+    let mut changed = card.clone();
+    changed.total_score += 1;
+    assert!(
+        next()
+            .advance(&changed, State::GameOver, Action::Wait, 1)
+            .is_err()
+    );
+    let mut unverified = card.clone();
+    unverified.training_restart = 0;
+    assert!(
+        next()
+            .advance(&unverified, State::GameOver, Action::Wait, 1)
+            .is_err()
+    );
+    let mut repeat = next();
+    for i in 1..=5 {
+        let step = repeat
+            .advance(&card, State::GameOver, Action::Wait, i * 16_667)
+            .unwrap();
+        assert_eq!(
+            step,
+            if i == 5 {
+                Step::Click(Button::Restart)
+            } else {
+                Step::Wait
+            }
+        );
+    }
+}
+
+#[test]
 fn settings_needs_five_stable_frames_before_one_click_and_grounded_arming() {
     let mut title = Scene::fixture(&[]);
     title.fragments = -1;
@@ -77,6 +135,57 @@ fn settings_needs_five_stable_frames_before_one_click_and_grounded_arming() {
                 .unwrap(),
             Step::Arm
         );
+    }
+}
+
+#[test]
+fn stationary_returns_only_a_verified_score_and_rechecks_it_before_restart() {
+    assert_eq!(
+        result_after_stop(true, "stationary", || Ok(None)).unwrap(),
+        None
+    );
+    let verified = result_after_stop(true, "stationary", || Ok(Some(83_330))).unwrap();
+    assert_eq!(verified, Some(83_330));
+    let mut card = result();
+    assert!(
+        Restart::new(verified)
+            .advance(&card, State::GameOver, Action::Wait, 1)
+            .is_err()
+    );
+    card.total_score = 83_330;
+    let mut next = Restart::new(verified);
+    for i in 1..=5 {
+        let step = next
+            .advance(&card, State::GameOver, Action::Wait, i * 16_667)
+            .unwrap();
+        assert_eq!(
+            step,
+            if i < 5 {
+                Step::Wait
+            } else {
+                Step::Click(Button::Restart)
+            }
+        );
+    }
+}
+
+#[test]
+fn safety_stops_and_manual_sessions_never_request_a_followup_score() {
+    for (automatic, reason) in [
+        (true, "emergency stop"),
+        (true, "focus lost"),
+        (true, "capture stalled"),
+        (true, "time limit"),
+        (true, "stale"),
+        (true, "no-takeoff"),
+        (false, "stationary"),
+        (false, "result screen"),
+    ] {
+        let score = result_after_stop(automatic, reason, || {
+            panic!("unexpected check for {reason}")
+        })
+        .unwrap();
+        assert_eq!(score, None);
     }
 }
 

@@ -15,6 +15,8 @@ use crate::session::csv;
 const BEFORE_US: u64 = 600_000;
 const AFTER_US: u64 = 1_500_000;
 const MAX_HISTORY: usize = 38;
+const ENDING_US: u64 = 2_000_000;
+const MAX_ENDING: usize = 122;
 const MAX_HITS: usize = 12;
 
 #[derive(Args, Clone, Copy, Default)]
@@ -25,11 +27,14 @@ pub(super) struct ClipOptions {
     /// Save local gameplay clips around sudden HP gains alongside the CSVs.
     #[arg(long, conflicts_with = "no_data")]
     pub healing_clips: bool,
+    /// Save the last two seconds of continuous gameplay even without an HP change.
+    #[arg(long, conflicts_with = "no_data")]
+    pub ending_clip: bool,
 }
 
 impl ClipOptions {
     pub fn enabled(self) -> bool {
-        self.damage_clips || self.healing_clips
+        self.damage_clips || self.healing_clips || self.ending_clip
     }
 }
 
@@ -46,7 +51,7 @@ pub(super) struct Clips {
     options: ClipOptions,
     dir: PathBuf,
     index: BufWriter<File>,
-    history: VecDeque<Packet>,
+    history: VecDeque<(usize, Packet)>,
     previous: [i32; 2],
     active: Option<Clip>,
     hits: usize,
@@ -86,31 +91,38 @@ impl Clips {
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<()> {
-        self.history.clear();
-        self.previous = [-1; 2];
-        self.close()
-    }
-
     pub fn observe(&mut self, frame: usize, hp: i32, packet: Option<Packet>) -> Result<()> {
         let Some(packet) = packet else {
-            return self.reset();
+            // A result screen can be the last callback. Preserve only
+            // preceding gameplay and never bridge a break on resumption.
+            if !self.options.ending_clip {
+                self.history.clear();
+            }
+            self.previous = [-1; 2];
+            return self.close();
         };
         let now = packet.sample.timestamp_us;
-        if let Some(last) = self.history.back() {
+        if let Some((index, last)) = self.history.back() {
             let dt = now.saturating_sub(last.sample.timestamp_us);
-            if dt == 0 || dt > STALE_US {
-                self.reset()?;
+            if index + 1 != frame || dt == 0 || dt > STALE_US {
+                self.history.clear();
+                self.previous = [-1; 2];
+                self.close()?;
             }
         }
         if self.active.as_ref().is_some_and(|clip| now > clip.until) {
             self.close()?;
         }
-        while self.history.len() >= MAX_HISTORY
+        let (limit, duration) = if self.options.ending_clip {
+            (MAX_ENDING, ENDING_US)
+        } else {
+            (MAX_HISTORY, BEFORE_US)
+        };
+        while self.history.len() >= limit
             || self
                 .history
                 .front()
-                .is_some_and(|p| now.saturating_sub(p.sample.timestamp_us) > BEFORE_US)
+                .is_some_and(|(_, p)| now.saturating_sub(p.sample.timestamp_us) > duration)
         {
             self.history.pop_front();
         }
@@ -128,13 +140,18 @@ impl Clips {
                 let file = format!("{event}-{frame:06}.rush");
                 let out = BufWriter::new(create_output(&self.dir.join(&file))?);
                 let mut writer = Recorder::new(out, packet.format)?;
-                for p in &self.history {
+                let mut start = frame;
+                for (i, p) in &self.history {
+                    if frame - i >= MAX_HISTORY || now - p.sample.timestamp_us > BEFORE_US {
+                        continue;
+                    }
+                    start = start.min(*i);
                     writer.append(p)?;
                 }
                 self.active = Some(Clip {
                     writer,
                     file,
-                    start: frame - self.history.len(),
+                    start,
                     end: frame,
                     until: now,
                     hits: Vec::new(),
@@ -149,7 +166,7 @@ impl Clips {
             clip.writer.append(&packet)?;
             clip.end = frame;
         }
-        self.history.push_back(packet);
+        self.history.push_back((frame, packet));
         Ok(())
     }
 
@@ -157,6 +174,22 @@ impl Clips {
         self.close()?;
         self.index.flush()?;
         println!("Saved clips for {} HP changes.", self.hits);
+        if self.options.ending_clip
+            && let Some((start, first)) = self.history.front()
+        {
+            let path = self.dir.join(format!("ending-{start:06}.rush"));
+            let out = BufWriter::new(create_output(&path)?);
+            let mut writer = Recorder::new(out, first.format)?;
+            for (_, p) in &self.history {
+                writer.append(p)?;
+            }
+            writer.finish()?;
+            println!(
+                "Saved {} final gameplay frames to {}",
+                self.history.len(),
+                path.display()
+            );
+        }
         Ok(())
     }
 }

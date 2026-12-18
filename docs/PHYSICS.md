@@ -105,7 +105,10 @@ latency and physical display latency remain unmeasured.
 
 A landing requires airborne evidence followed by three supported frames
 with the lower contact near the platform. The first of the three supplies
-the contact time. A hook must move left while staying near Y = 288 for
+the contact time. Calibration excludes standing poses under healing
+crosses because the first visible foot can arrive several frames after
+touchdown. Live control can still use those poses to plan the next jump.
+A hook must move left while staying near Y = 288 for
 three observations. The last supplies the prediction time and hook X.
 A new confirmed attachment ends the preceding flight. Lost focus,
 unrecognized scenes and long gaps interrupt observation.
@@ -117,6 +120,10 @@ The scroll estimate uses at least ten measured intervals in the last
 centers. A laser box covering Ade's X position and narrower than one
 coin spacing (38 px) may be a stationary pickup effect. The estimator
 uses its edges only when stronger landmarks and pickups are absent.
+Damage can also split a long beam around Ade. The two inner edges
+then track her outline, so the estimator prefers the beam's outer
+edges, terrain and moving pickups. If only the split is visible,
+repeated positions can still trigger the stationary safeguard.
 The planner still treats every detected laser as a hazard. Pickups can
 move independently under magnet effects, so they normally serve as
 secondary evidence. Forecast speed uses observations available

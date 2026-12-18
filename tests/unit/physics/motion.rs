@@ -35,6 +35,30 @@ fn a_short_glow_under_ade_cannot_override_moving_coins() {
 }
 
 #[test]
+fn split_laser_tracks_the_world_and_still_detects_a_frozen_frame() {
+    let beam = |left, right| Mark {
+        left,
+        right,
+        ..mark(LASER, left)
+    };
+    let split = [beam(209, 270), beam(289, 751)];
+    let old = [split[0], split[1], mark(GOLD, 304), mark(GOLD, 342)];
+    let new = [
+        beam(209, 274),
+        beam(290, 751),
+        mark(GOLD, 279),
+        mark(GOLD, 317),
+    ];
+    assert_eq!(shift(&old, &new), Some(25));
+    assert_eq!(shift(&new, &new), Some(0));
+    assert_eq!(shift(&split, &split), Some(0));
+    // A visible far edge still takes precedence over a dragged pickup.
+    let old = [split[0], beam(289, 621), mark(SILVER, 511)];
+    let new = [split[0], beam(289, 609), mark(SILVER, 485)];
+    assert_eq!(shift(&old, &new), Some(12));
+}
+
+#[test]
 fn speed_uses_elapsed_time_and_expires() {
     let mut scroll = Scroll::default();
     for i in 0..=10 {

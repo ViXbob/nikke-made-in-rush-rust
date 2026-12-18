@@ -225,6 +225,58 @@ fn an_arc_over_a_long_gap_leaves_time_to_bring_the_lamp_closer() {
 }
 
 #[test]
+fn a_wide_arc_over_a_clipped_gap_delays_the_jump_until_the_lip_is_close() {
+    let ledge = |lip: i32, grid| {
+        let mut marks = vec![
+            mark(FLOOR, 209, lip, 591),
+            mark(GAP, lip, 750, 591),
+            person(PLAYER, 540),
+            person(FEET, 590),
+        ];
+        for (dx, y) in [
+            (59, 496),
+            (98, 457),
+            (136, 419),
+            (175, 419),
+            (214, 419),
+            (252, 457),
+        ] {
+            marks.push(mark(GOLD, lip + dx - 4, lip + dx + 4, y));
+        }
+        if grid {
+            marks.push(mark(SILVER, lip + 171, lip + 179, 457));
+        }
+        Scene::fixture(&marks)
+    };
+    let early = ledge(450, false);
+    assert_eq!(takeoff(&early, 822., None, None, false), None);
+    assert_eq!(
+        takeoff(&ledge(364, false), 841., None, None, false),
+        Some("gap-route")
+    );
+    assert_eq!(
+        takeoff(&early, 822., None, Some(600), false),
+        Some("gap-route")
+    );
+    assert_eq!(
+        takeoff(&ledge(450, true), 822., None, None, false),
+        Some("gap-route")
+    );
+    // Replay the approach at 840 px/s with Ade still on the floor.
+    let mut c = Controller::default();
+    for i in 0..=16 {
+        let lip = 590 - i * 14;
+        let s = if i < 8 {
+            approach(lip)
+        } else {
+            ledge(lip, false)
+        };
+        let d = tick(&mut c, i, &s);
+        assert_eq!(d.action == Action::Jump, i == 16, "lip {lip}");
+    }
+}
+
+#[test]
 fn waits_for_a_lower_shot_at_the_edge_of_grapple_range() {
     let mut c = jumping();
     for i in 21..=39 {
@@ -349,6 +401,46 @@ fn incomplete_transfer_needs_a_moving_hook_at_the_lamp() {
         lost_focus.step(&first, 133_336, 133_336, false).action,
         Action::Release
     );
+}
+
+#[test]
+fn first_grapple_needs_two_settled_samples_before_holding_without_a_pose() {
+    let sample = |lamp, hook, y, visible| {
+        let mut marks = vec![
+            mark(GAP, 209, 750, 591),
+            mark(ANCHOR, lamp - 4, lamp + 4, 287),
+            mark(HOOK, hook - 4, hook + 4, y),
+        ];
+        if visible {
+            marks.extend([person(PLAYER, 555), person(FEET, 594)]);
+        }
+        Scene::fixture(&marks)
+    };
+    let prepare = || {
+        let mut c = Controller::default();
+        c.flight.airborne = true;
+        c.flight.held = Some((Action::Grapple, 0.));
+        tick(&mut c, 6, &sample(607, 548, 288, true));
+        c
+    };
+    for bad in [
+        sample(607, 548, 288, false),
+        sample(607, 519, 288, false),
+        sample(579, 519, 281, false),
+        sample(579, 540, 288, false),
+    ] {
+        let mut c = prepare();
+        assert_eq!(tick(&mut c, 7, &bad).action, Action::Release);
+        assert_eq!(tick(&mut c, 8, &bad).action, Action::Wait);
+    }
+    let mut c = prepare();
+    let hidden = sample(579, 519, 289, false);
+    assert_eq!(tick(&mut c, 7, &hidden).reason, "settling-hook");
+    assert!(c.flight.swing.is_none());
+    assert_eq!(tick(&mut c, 8, &hidden).reason, "tracking-hook");
+    assert!(c.flight.swing.is_some());
+    let gone = Scene::fixture(&[mark(GAP, 209, 750, 591)]);
+    assert_eq!(tick(&mut c, 9, &gone).action, Action::Release);
 }
 
 #[test]

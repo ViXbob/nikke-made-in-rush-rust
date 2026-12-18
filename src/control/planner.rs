@@ -14,6 +14,7 @@ const TICK: f64 = 1. / 60.;
 // transfers in live-13 took a median of 134 ms to settle.
 const GRAPPLE_DELAY: f64 = 0.095;
 const TRANSFER_DELAY: f64 = 0.134;
+const TRANSFER_OFFSET: i32 = 60;
 const COOLDOWN: f64 = 0.060;
 // Missing a proven trigger can cost an entire heal (10 HP). This prior
 // is smaller than one unshielded hit, and cannot rescue a fatal branch.
@@ -356,7 +357,7 @@ impl<'a> Search<'a> {
             // hook. Replan on the observed third settled hook sample.
             // On live-13 the settled hook trailed the projected lamp
             // center by ~50 px on first shots and ~60 px on transfers.
-            let hook = lamp - w.distance(shot.t) - if p.swing { 60 } else { 50 };
+            let hook = lamp - w.distance(shot.t) - if p.swing { TRANSFER_OFFSET } else { 50 };
             shot.outcome.risk += 6.;
             if self.current.rush {
                 // Stay on the elevated Rush coin path while it is active.
@@ -394,9 +395,8 @@ pub(super) fn ground(scene: &Scene, d: Decision, speed: f64) -> Option<Plan> {
     search.run(Stage::Ground)
 }
 
-// A skipped frame can carry the lamp through the entire firing window.
-// Only advance a shot over a visible hazard with a measured descent and
-// a lamp that will be aligned at input time, but late one tick later.
+// Only advance a shot over a visible hazard if the measured descent
+// aligns at input time and would be too late one tick later.
 pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed: f64) -> bool {
     let [a, b, f] = *recent;
     let (Some((_, first)), Some((_, prev)), Some((_, face)), Some(last)) =
@@ -405,29 +405,46 @@ pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed
         return false;
     };
     let dt = f.t - a.t;
-    // The bottom of the swing can hit a laser before settling. Over a
-    // gap, prefer the observed alignment unless a capture skipped a tick.
-    let skipped = f64::from(last - x) > 1.5 * TICK * speed;
     if x <= 610
+        || f.anchor != Some(x)
         || !(0.015..=0.080).contains(&dt)
         || first >= prev
         || prev >= face
         || !(1..=55).contains(&(last - x))
-        || !scene.objects().iter().any(|m| {
-            (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
-        })
     {
         return false;
     }
     let vy = (f64::from(face - first) / dt).min(1100.);
-    let aligned = |dt: f64| {
-        route::transfer_ready(
+    let project = |dt: f64| {
+        (
             x - (dt * speed).round() as i32,
             face + (dt * vy).round() as i32,
-            speed,
         )
     };
-    aligned(INPUT_DELAY) && !aligned(INPUT_DELAY + TICK)
+    let (at_x, at_y) = project(INPUT_DELAY);
+    let (next_x, next_y) = project(INPUT_DELAY + TICK);
+    if at_x > 610 {
+        // At high speed Ade can fall below the firing band before the
+        // next lamp enters normal range. Accept extra reach only over
+        // an open gap, with a predicted latch inside the measured fit.
+        let hook = x - (speed * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
+        return scene.rush <= 0
+            && a.anchor
+                .is_some_and(|first| (1..=55).contains(&(first - last)))
+            && scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= 746)
+            && physics::trajectory(speed, Some(hook)).is_some()
+            && route::transfer_aligned(at_x, at_y, speed)
+            && !route::transfer_aligned(next_x, next_y, speed);
+    }
+    // Within normal reach, anticipate a laser or a skipped tick over a gap.
+    let skipped = f64::from(last - x) > 1.5 * TICK * speed;
+    scene.objects().iter().any(|m| {
+        (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
+    }) && route::transfer_ready(at_x, at_y, speed)
+        && !route::transfer_ready(next_x, next_y, speed)
 }
 
 pub(super) fn airborne(

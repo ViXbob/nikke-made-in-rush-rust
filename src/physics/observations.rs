@@ -322,12 +322,19 @@ pub(super) fn read(path: &Path) -> Result<Run> {
             .detect(Input::Replay(&pixels), None)
             .with_context(|| format!("frame {i}"))?;
         ensure!(scene.overflow == 0, "overflow at frame {i}");
-        frames.push(Frame::new(
+        let mut frame = Frame::new(
             &scene,
             sample.observed_us as f64 * 1e-6,
             sample.space.is_some(),
             &mut scroll,
-        ));
+        );
+        // A tinted silhouette is useful for control, but its first visible
+        // standing frame can be well after touchdown. Never use it as a
+        // ground reference when fitting the physics model.
+        if frame.healing_y.is_some() && frame.grounded() {
+            frame.feet = None;
+        }
+        frames.push(frame);
     }
     ensure!(!presses.is_empty(), "no focused Space presses in recording");
     let trials = label(&frames, &presses);

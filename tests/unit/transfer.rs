@@ -11,7 +11,7 @@ fn replay_observations(
     file: Option<&str>,
     start: usize,
     expected: usize,
-    unchanged_until: usize,
+    unchanged: std::ops::Range<usize>,
     mut check: impl FnMut(usize, &Controller, Decision),
 ) -> Result<()> {
     let mut video = if let Some(file) = file {
@@ -74,7 +74,7 @@ fn replay_observations(
             gpu.detect(Input::Replay(pixels), None)?
         };
         let d = controller.step(&scene, capture, observed, field("focused") == "true");
-        if (start..unchanged_until).contains(&i) {
+        if unchanged.contains(&i) {
             assert_eq!(format!("{:?}", d.action), field("action"), "frame {i}");
         }
         if i >= start {
@@ -97,10 +97,17 @@ fn healing_during_transfer() -> Result<()> {
         Some("damage-006502.rush"),
         6466,
         41,
-        6476,
+        6466..6476,
         |i, controller, d| match i {
             6469 => assert_eq!(d.action, Action::Transfer),
-            6476..=6477 => {
+            6476 => {
+                // The glow starts before the crosses cover her face.
+                assert_eq!(d.frame.face, Some((305, 472)));
+                assert_eq!(d.frame.feet, Some((289, 504)));
+                assert!(controller.flight.swing.is_none());
+                assert_eq!((d.action, d.reason), (Action::Hold, "await-hook"));
+            }
+            6477 => {
                 assert!(d.frame.feet.is_none() && controller.flight.swing.is_none());
                 assert_eq!((d.action, d.reason), (Action::Hold, "settling-hook"));
             }
@@ -126,7 +133,7 @@ fn healing_during_swing() -> Result<()> {
         Some("healing-005170.rush"),
         5135,
         105,
-        5184,
+        5135..5184,
         |i, controller, d| {
             if (5174..=5221).contains(&i) {
                 assert!(
@@ -137,8 +144,20 @@ fn healing_during_swing() -> Result<()> {
             match i {
                 5159 => assert_eq!(d.action, Action::Grapple),
                 5166 => assert_eq!(d.reason, "attached"),
-                5173..=5183 => assert_eq!(d.reason, "tracking-hook"),
-                5184..=5200 => {
+                5173..=5178 | 5182..=5183 => assert_eq!(d.reason, "tracking-hook"),
+                5179..=5181 => {
+                    assert!(d.frame.hook.is_some() && d.frame.feet.is_some());
+                    assert_eq!((d.action, d.reason), (Action::Hold, "attached"));
+                }
+                5189..=5190 => {
+                    // Two visible poses between occlusions must preserve
+                    // the same swing and release deadline.
+                    assert!(d.frame.hook.is_none());
+                    assert!(d.frame.face.is_some() && d.frame.feet.is_some());
+                    assert!(controller.flight.swing.as_ref().unwrap().following_heal);
+                    assert_eq!((d.action, d.reason), (Action::Hold, "attached"));
+                }
+                5184..=5188 | 5191..=5200 => {
                     assert!(d.frame.hook.is_none() && d.frame.feet.is_none());
                     assert_eq!(
                         (d.action, d.reason),
@@ -173,10 +192,13 @@ fn healing_during_a_successful_landing() -> Result<()> {
         Some("healing-004202.rush"),
         4167,
         126,
-        4293,
+        4167..4293,
         |i, controller, d| match i {
             4192 => assert_eq!(d.action, Action::Grapple),
-            4205..=4211 => assert_eq!(d.reason, "tracking-hook"),
+            4205..=4211 => {
+                assert!(d.frame.hook.is_some() && d.frame.feet.is_some());
+                assert_eq!((d.action, d.reason), (Action::Hold, "attached"));
+            }
             4212..=4229 => {
                 assert!(d.frame.hook.is_none() && d.frame.healing_y.is_some());
                 assert_eq!((d.action, d.reason), (Action::Hold, "healing-swing"));
@@ -203,7 +225,7 @@ fn closing_windows_over_a_laser_and_the_final_gap() -> Result<()> {
         Some("damage-007001.rush"),
         6966,
         124,
-        6993,
+        6966..6993,
         |i, _, d| {
             if d.reason == "closing-transfer" {
                 assert_eq!(d.action, Action::Transfer);
@@ -230,7 +252,7 @@ fn high_speed_obstacles_before_the_last_gap() -> Result<()> {
         None,
         0,
         0,
-        6042,
+        0..6042,
         |i, _, d| {
             if i == 6042 {
                 assert_eq!((d.action, d.reason), (Action::Jump, "edge-obstacle"));
@@ -253,5 +275,182 @@ fn high_speed_obstacles_before_the_last_gap() -> Result<()> {
         },
     )?;
     assert_eq!(checked, 6);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-17 and live-18 observations"]
+fn first_grapples_survive_a_heal_and_a_low_catch() -> Result<()> {
+    // The recorded pose keeps falling after the old release. A moving
+    // hook can support a hold up to its exit, never a second press.
+    for (dir, unchanged, press, missing, exit) in [
+        ("recordings/live-17/run-01", 2615, 2610, 2615, 2633),
+        ("recordings/live-18/run-02", 6970, 6996, 7003, 7026),
+    ] {
+        let mut checked = 0;
+        replay_observations(Path::new(dir), None, 0, 0, 0..unchanged, |i, c, d| {
+            // The flat crest calls for a later tap. In the old footage
+            // Ade already left the ground before that tap becomes due.
+            if (6970..=6971).contains(&i) {
+                assert_eq!(d.action, Action::Wait);
+            }
+            if i == press {
+                assert_eq!(d.action, Action::Grapple);
+            }
+            if i == missing {
+                assert!(c.flight.swing.is_none());
+                assert_eq!((d.action, d.reason), (Action::Hold, "settling-hook"));
+            } else if (missing + 1..exit).contains(&i) {
+                assert!(c.flight.swing.is_some());
+                assert_eq!(
+                    (d.action, d.reason),
+                    (Action::Hold, "tracking-hook"),
+                    "frame {i}"
+                );
+                checked += 1;
+            } else if i == exit {
+                assert!(d.frame.hook.is_none());
+                assert_eq!((d.action, d.reason), (Action::Release, "lost-player"));
+            } else if i > exit {
+                assert_eq!(d.action, Action::Wait);
+            }
+        })?;
+        assert_eq!(checked, exit - missing - 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-18 observations"]
+fn unbroken_high_speed_descent_over_the_final_gap() -> Result<()> {
+    let mut transferred = false;
+    replay_observations(
+        Path::new("recordings/live-18/run-01"),
+        None,
+        0,
+        0,
+        0..7084,
+        |i, _, d| {
+            if i == 7084 {
+                assert_eq!(d.anchor, Some(676));
+                assert_eq!((d.action, d.reason), (Action::Transfer, "closing-transfer"));
+                assert_eq!(d.plan.unwrap().now(), Action::Transfer);
+                transferred = true;
+            }
+            if i > 7084 {
+                assert!(!d.action.press(), "unexpected retry at frame {i}");
+            }
+        },
+    )?;
+    assert!(transferred);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-19 run 1, ending-001935.rush and CUDA"]
+fn healing_on_the_approach_to_a_gap() -> Result<()> {
+    replay_observations(
+        Path::new("recordings/live-19/run-01"),
+        Some("ending-001935.rush"),
+        1935,
+        120,
+        0..2016,
+        |i, _, d| {
+            if (2003..=2028).contains(&i) {
+                assert!(
+                    d.frame.healing_y.is_some() && d.frame.grounded(),
+                    "frame {i}"
+                );
+            }
+            match i {
+                2016 => {
+                    assert_eq!(d.frame.support, Some((209, 424)));
+                    assert_eq!((d.action, d.reason), (Action::Jump, "gap-route"));
+                }
+                2022 => assert_eq!((d.action, d.reason), (Action::Release, "tap-complete")),
+                // The original footage never took this jump. Do not retry
+                // while the player runs off the lip in the recording.
+                2017.. => assert!(!d.action.press(), "duplicate press at {i}"),
+                _ => {}
+            }
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires live-19 run 2, ending-004628.rush and CUDA"]
+fn healing_in_flight_and_motion_through_laser_damage() -> Result<()> {
+    replay_observations(
+        Path::new("recordings/live-19/run-02"),
+        Some("ending-004628.rush"),
+        4628,
+        120,
+        0..4690,
+        |i, _, d| {
+            if (4690..=4710).contains(&i) {
+                assert!(
+                    d.frame.face.is_some() && d.frame.feet.is_some(),
+                    "frame {i}"
+                );
+            }
+            if i >= 4714 {
+                assert_ne!(d.reason, "stationary", "frame {i}");
+                assert!(d.frame.motion.speed.is_some_and(|v| v > 450.0));
+            }
+            match i {
+                4690 => assert_eq!((d.action, d.reason), (Action::Release, "tap-complete")),
+                4698 => {
+                    assert!(d.frame.healing_y.is_some());
+                    assert_eq!((d.action, d.reason), (Action::Grapple, "chandelier"));
+                }
+                4699..=4710 => assert_eq!(d.action, Action::Hold),
+                4711 => assert_eq!((d.action, d.reason), (Action::Release, "lost-player")),
+                4746 => assert_eq!(d.frame.motion.step, Some(13)),
+                4747 => assert_eq!((d.action, d.reason), (Action::Wait, "lost-player")),
+                _ => {}
+            }
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires all three live-21 runs, their final healing clips and CUDA"]
+fn healing_while_turning_after_release() -> Result<()> {
+    for (run, clip, start, size, press, anchor, release) in [
+        (1, "healing-004377.rush", 4341, 139, 4382, 607, 4392),
+        (2, "healing-008505.rush", 8469, 61, 8509, 593, 8514),
+        (3, "healing-004256.rush", 4220, 139, 4261, 600, 4266),
+    ] {
+        let dir = format!("recordings/live-21/run-{run:02}");
+        replay_observations(
+            Path::new(&dir),
+            Some(clip),
+            start,
+            size,
+            0..press,
+            |i, _, d| {
+                if (press - 3..=press).contains(&i) {
+                    assert!(
+                        d.frame.face.is_some() && d.frame.feet.is_some(),
+                        "frame {i}"
+                    );
+                    assert!(!d.frame.grounded());
+                }
+                if i == press {
+                    assert!(d.frame.healing_y.is_some());
+                    assert_eq!(d.anchor, Some(anchor));
+                    assert_eq!((d.action, d.reason), (Action::Transfer, "next-chandelier"));
+                } else if (press + 1..release).contains(&i) {
+                    assert_eq!(d.action, Action::Hold, "frame {i}");
+                } else if i == release {
+                    // The original input never fired the new shot.
+                    assert!(d.frame.hook.is_none());
+                    assert_eq!((d.action, d.reason), (Action::Release, "lost-player"));
+                } else if i > release {
+                    assert!(!d.action.press(), "unexpected retry at {i}");
+                }
+            },
+        )?;
+    }
     Ok(())
 }

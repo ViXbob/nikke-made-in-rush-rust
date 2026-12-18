@@ -18,10 +18,27 @@ pub(crate) struct Motion {
     pub speed: Option<f64>,
 }
 
+// When Ade obscures a beam, the two inner endpoints follow her silhouette.
+// Keep the outer endpoints as scroll landmarks.
+fn split_laser_edge(marks: &[Mark], beam: Mark, edge: i32) -> bool {
+    if beam.kind != LASER || edge.abs_diff(ROOT_X) > 38 {
+        return false;
+    }
+    marks.iter().any(|other| {
+        let across_gap = if edge == beam.left {
+            (ROOT_X - 38..=edge).contains(&other.right)
+        } else {
+            (edge..=ROOT_X + 38).contains(&other.left)
+        };
+        other.kind == LASER && other.top.abs_diff(beam.top) <= 2 && across_gap
+    })
+}
+
 fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     let mut fixed = Vec::new();
     let mut pickups = Vec::new();
     let mut secondary = Vec::new();
+    let mut occluded = Vec::new();
     for &b in new {
         let out = match b.kind {
             // A glow fixed to Ade can resemble a beam shorter than one
@@ -45,7 +62,11 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
                 // ticks of travel are shorter than one coin-grid spacing.
                 let dx = before - now;
                 if now > 217 && before < 743 && (-1..=34).contains(&dx) {
-                    out.push(dx.max(0));
+                    if split_laser_edge(old, a, before) || split_laser_edge(new, b, now) {
+                        occluded.push(dx.max(0));
+                    } else {
+                        out.push(dx.max(0));
+                    }
                 }
             };
             if matches!(b.kind, FLOOR | LASER) {
@@ -59,6 +80,11 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     let mut shifts = if fixed.is_empty() { pickups } else { fixed };
     if shifts.is_empty() {
         shifts = secondary;
+    }
+    // A repeated scene must still stop even when the split beam
+    // supplies the only visible edges.
+    if shifts.is_empty() {
+        shifts = occluded;
     }
     shifts.sort_unstable();
     shifts.get(shifts.len() / 2).copied()

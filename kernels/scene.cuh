@@ -164,6 +164,60 @@ __device__ int healing_cross(View v, int x, int y) {
     return n;
 }
 
+// The mint overlay lifts black costume ink along a narrow RGB ramp.
+// Use the silhouette all the way down to the foot, including tinted rows.
+__device__ bool healing_ink(uchar4 p) {
+    int r = p.x, g = p.y, b = p.z;
+    return r >= 12 && r <= 140 && abs(100 * b - 108 * r) < 600 &&
+           abs(100 * g - 152 * r) < 1000;
+}
+
+enum class Pose { Normal, Healing, Rotating };
+
+// Estimate the lower contact point from contiguous rows of costume ink.
+// Clip the search before the platform's lower rim. A tinted face needs
+// stronger evidence, including colored ink and a visible foot.
+__device__ bool add_pose(View v, Scene* s, const int* cyan_rows, int peak,
+                         int x, int y, int q, Pose pose) {
+    bool rotating = pose == Pose::Rotating;
+    // During the flip much of the costume lies above the face. A
+    // cross can hide a full band between the face and lower outline.
+    int top = rotating ? y - 28 : y - 3;
+    int bottom = rotating ? y + 42 : min(y + 57, 594);
+    int fy = 0, fx = 0, misses = 0, ink_count = 0, colored = 0;
+    for (int j = top; j <= bottom; ++j) {
+        int hits = 0, sum = 0;
+        for (int u = max(x - 49, 233); u <= min(x + 45, 327); ++u) {
+            uchar4 p = v(u, j);
+            bool tinted = pose != Pose::Normal && healing_ink(p);
+            if (tinted || (p.x < 21 && p.y < 21 && p.z < 25)) {
+                hits++;
+                sum += u;
+                colored += tinted;
+            }
+        }
+        if (hits >= 3 && hits < 71) {
+            fy = j;
+            fx = sum / hits;
+            misses = 0;
+            ink_count += hits;
+        } else if (!rotating && ++misses >= (y > 526 ? 5 : 3))
+            break;
+    }
+    bool contact = fy >= y + (rotating ? 12 : 16);
+    if (ink_count < 82 ||
+        (pose == Pose::Healing && (colored < 70 || ink_count < 200 || !contact)) ||
+        (rotating && (colored < 120 || ink_count < 260 || !contact)))
+        return false;
+    add(s, PLAYER, x - 22, y - 22, x + 23, y + 23, q);
+    if (contact) add(s, FEET, fx - 3, fy - 2, fx + 4, fy + 3, min(q, ink_count / 4));
+    int cyan = 0;
+    for (int j = max(0, peak - 81); j <= min(peak + 81, BOTTOM - TOP - 1); ++j)
+        cyan += cyan_rows[j];
+    if (cyan > 260) add(s, BUBBLE, x - 65, y - 61, x + 66, y + 70, min(100, cyan / 5));
+    return true;
+}
+
 // Three independent blocks evaluate the floor, the ceiling and Ade. All
 // threads in a block take the same branch around synchronization points.
 extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* s) {
@@ -304,8 +358,10 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         // Face colors stay stable as Ade rotates. Accumulate a vertical
         // profile, then refine the dominant band with its pixel centroid.
         __shared__ int hair[WIDTH], hx[WIDTH], healing[WIDTH];
+        __shared__ int skin[WIDTH], skin_x[WIDTH], green[WIDTH];
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
             int y = TOP + i, sx = 0, n = 0, cyan = 0, back = 0, sum = 0;
+            int tinted = 0, tx = 0, mint_pixels = 0;
             for (int x = 214; x <= 356; ++x) {
                 uchar4 p = v(x, y);
                 bool face = p.x >= 236 && p.x <= 249 && p.y >= 210 && p.y <= 224 && p.z >= 190 &&
@@ -315,6 +371,18 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
                 if (x >= 239 && x <= 332 && (face || warm)) {
                     n++;
                     sx += x;
+                }
+                // In the glow, red and green trade intensity while the
+                // blue channel of the face stays near 200.
+                if (x >= 239 && x <= 332) {
+                    int rg = p.x + p.y;
+                    if (p.x >= 207 && p.x <= 249 && p.y >= 210 && p.z >= 190 && p.z <= 207 &&
+                        p.y >= p.z + 10 && p.x >= p.z + 10 && p.x <= p.z + 51 &&
+                        rg >= 448 && rg <= 475) {
+                        tinted++;
+                        tx += x;
+                    }
+                    mint_pixels += mint(p);
                 }
                 if (p.x >= 166 && p.x <= 174 && p.y >= 129 && p.y <= 135 && p.z >= 106 && p.z <= 112) {
                     back++;
@@ -327,6 +395,9 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             c[i] = cyan;
             hair[i] = back;
             hx[i] = sum;
+            skin[i] = tinted;
+            skin_x[i] = tx;
+            green[i] = mint_pixels;
             // The three crosses retain their offsets while fading at
             // different times. Y is the center of the lowest cross.
             int l = healing_cross(v, 263, y - 25);
@@ -345,15 +416,50 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         }
         __syncthreads();
         if (tid) return;
-        int peak = 0, back = 0, glow = 0;
+        int peak = 0, back = 0, glow = 0, mint_pixels = green[0];
         for (int i = 1; i < BOTTOM - TOP; ++i) {
             if ((d[i] & 65535) > (d[peak] & 65535)) peak = i;
             if ((d[i] >> 16) > (d[back] >> 16)) back = i;
             if (healing[i] > healing[glow]) glow = i;
+            mint_pixels += green[i];
         }
         if (healing[glow]) {
             int y = TOP + glow;
             add(s, HEALING, 253, y - 54, 320, y + 11, 100 * healing[glow] / 27);
+        }
+        // The glow can begin before two complete crosses appear. Require
+        // a compact face and matching tinted costume pixels in both cases.
+        if (mint_pixels >= 40 && s->rush < 0 && s->hp > 0) {
+            int count = 0, best = 0, center = 0;
+            for (int i = 0; i < BOTTOM - TOP; ++i) {
+                count += skin[i];
+                if (i >= 25) count -= skin[i - 25];
+                if (count > best && (!healing[glow] || abs(i - 12 - glow) <= 60)) {
+                    best = count;
+                    center = i - 12;
+                }
+            }
+            if (best >= 60 && best <= 250 && center >= 12) {
+                int sum_x = 0, sum_y = 0;
+                for (int j = center - 12; j <= center + 12; ++j) {
+                    sum_x += skin_x[j];
+                    sum_y += (TOP + j) * skin[j];
+                }
+                int x = sum_x / best, y = sum_y / best;
+                // Only the upright pose can supply a ground contact.
+                bool upright = best <= 235 && mint_pixels >= 64 && x >= 287 && x <= 315 &&
+                               y >= 395 && y <= 555;
+                // During the opening flash a rotating face is visible
+                // above the lowest cross. Once the glow fills the sprite
+                // or rises past the face, rely on hook and cross tracking.
+                bool rotating = best >= 75 && mint_pixels <= 360 && (!healing[glow] || y < TOP + glow) &&
+                                x >= 260 && x <= 310 && y >= 305 && y <= 475;
+                if (upright) {
+                    if (add_pose(v, s, c, y - TOP, x, y, min(90, best * 100 / 126), Pose::Healing))
+                        return;
+                } else if (rotating && add_pose(v, s, c, y - TOP, x, y, 75, Pose::Rotating))
+                    return;
+            }
         }
         int n = d[peak] & 65535;
         bool turned = n < 49 && (d[back] >> 16) > 245;
@@ -362,38 +468,13 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             n = d[peak] >> 16;
         }
         if (n < 49 || n > (turned ? 610 : 235)) return;
-        int sx = 0, sy = 0, cyan = 0;
+        int sx = 0, sy = 0;
         for (int j = max(0, peak - 12); j <= min(peak + 12, BOTTOM - TOP - 1); ++j) {
             sx += turned ? hx[j] : b[j];
             sy += (j + TOP) * (turned ? hair[j] : a[j]);
         }
         int x = sx / n, y = sy / n;
-        for (int j = max(0, peak - 81); j <= min(peak + 81, BOTTOM - TOP - 1); ++j)
-            cyan += c[j];
-        // Estimate the lower contact point from contiguous rows of dark
-        // costume ink. Clip the search before the platform's lower rim.
-        int fy = y + 8, fx = x, misses = 0, ink_count = 0;
-        for (int j = y - 3; j <= min(y + 57, 594); ++j) {
-            int hits = 0, sum = 0;
-            for (int u = max(x - 49, 233); u <= min(x + 45, 327); ++u) {
-                uchar4 p = v(u, j);
-                if (p.x < 21 && p.y < 21 && p.z < 25) {
-                    hits++;
-                    sum += u;
-                }
-            }
-            if (hits >= 3 && hits < 71) {
-                fy = j;
-                fx = sum / hits;
-                misses = 0;
-                ink_count += hits;
-            } else if (++misses >= (y > 526 ? 5 : 3))
-                break;
-        }
-        if (ink_count < 82) return;
         int q = turned ? 75 : min(100, n * 100 / 126);
-        add(s, PLAYER, x - 22, y - 22, x + 23, y + 23, q);
-        if (fy >= y + 16) add(s, FEET, fx - 3, fy - 2, fx + 4, fy + 3, min(q, ink_count / 4));
-        if (cyan > 260) add(s, BUBBLE, x - 65, y - 61, x + 66, y + 70, min(100, cyan / 5));
+        add_pose(v, s, c, peak, x, y, q, Pose::Normal);
     }
 }

@@ -79,10 +79,13 @@ the next observation, which starts a new search.
   to confirm attachment. Earlier releases can make the next shot available
   after the 60 ms cooldown. The fit cannot establish how much an early
   release changes height, so the search keeps the same swing curve.
-- `closing-transfer` anticipates a narrow shot over a laser or after a
-  skipped tick over a gap. The lamp and face must be moving and the
-  projected shot must align at input time and miss one tick later.
-  The healing-cross recovery keeps its stricter observation requirements.
+- `closing-transfer` anticipates a narrow shot over a laser or gap.
+  The lamp and face must be moving and the projected shot must align
+  at input time and miss one tick later. A lamp still beyond X = 610
+  at input time requires three observations of the approaching lamp,
+  a gap extending from under Ade to the visible right edge, and a
+  predicted hook within the calibrated range. Rush disables this extra
+  reach. The healing-cross recovery keeps its stricter requirements.
 
 Both decision and live frame CSVs include `plan_next`, `plan_delay_ms`,
 `plan_nodes`, `plan_depth`, `plan_utility` and `plan_risk`. These report
@@ -102,25 +105,31 @@ proposal with the closest unused manual press of the same kind within
 
 | Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `real-01.rush` | 5,912 | 37 | 29 | 13 | 75 / 79 | 57 / 75 |
-| `real-02.rush` | 8,439 | 47 | 40 | 24 | 107 / 111 | 87 / 107 |
+| `real-01.rush` | 5,912 | 38 | 29 | 13 | 76 / 80 | 59 / 76 |
+| `real-02.rush` | 8,439 | 47 | 40 | 25 | 108 / 112 | 88 / 108 |
 
 Phase 5 changed one transfer in the two replays. On run 1 the shot
 moved from frame 3394 to 3395, reducing its difference from the manual
-press from 8.5 to 4.3 ms. Run 2 retained every action. The planner
-returned a route on 2,208 and 3,135 observations respectively, including
-98 and 106 sequences of at least three actions. Controller p99 was
-0.031 ms and 0.023 ms respectively, excluding CUDA, logging and input
-dispatch.
+press from 8.5 to 4.3 ms. The later first-grapple recovery preserved
+all 190 presses. It moved one release per run closer to the manual
+release, from 744 to 58 ms early and from 808 to 109 ms early.
+The healing detector preserved those actions and added a gold-arc jump
+at frame 1468 on run 1 and a transfer at frame 7512 on run 2. Both
+occurred 22 ms before the manual press. The transfer on run 2 held
+through hook confirmation and released 43 ms after the manual release.
+The planner returned a route on 2,257 and 3,173 observations, including
+98 and 106 sequences of at least three actions. Controller p99 stayed
+below 0.05 ms on both runs, excluding CUDA, logging and input dispatch.
 
-The action columns count proposals. Of 234 recorded presses, the
-[Phase 3 classifier](PHYSICS.md#results) identified 197 and left 37
-unconfirmed. Of the 197, 182 matched a proposal. All 190 proposed
-presses had releases. Seven holds ended when the player disappeared.
+The action columns count proposals. The replay scorer classified 198
+of 234 manual presses, including the jump during healing that
+[physics calibration](PHYSICS.md#results) excludes. Of the 198, 184
+matched a proposal. All 192 proposed presses had releases. Six holds
+ended when the player disappeared.
 Release timing is less consistent than press timing.
 
-For 24 jumps the controller saw a clear landing at takeoff. At the first
-frame at or after predicted contact, all 24 showed floor under X = 287
+For 25 jumps the controller saw a clear landing at takeoff. At the first
+frame at or after predicted contact, all 25 showed floor under X = 287
 with no detected laser or obstacle there. Three of these jumps came from
 obstacles without a coin arc, at frames 91 and 181 of run 1 and frame
 91 of run 2. The other jumps included longer routes
@@ -135,8 +144,8 @@ Ade has descended far enough to offset that extra rise. Close targets
 can be caught earlier, including in Rush Mode.
 
 The median absolute difference from confirmed manual transfer presses
-fell from 29.9 to 14.3 ms on run 1 and from 27.9 to 5.1 ms on run 2.
-The counts within 100 ms stayed at 11 of 12 and 22 of 23 respectively.
+fell from 29.9 to 14.3 ms on run 1 and from 27.9 to 5.3 ms on run 2.
+The counts within 100 ms were 11 of 12 and 23 of 23 respectively.
 
 For a long gap with an offscreen chandelier and a gold arc over the gap,
 the controller waits until about 100 ms before the lip to shorten the
@@ -144,6 +153,9 @@ first shot. In run 2, frame 5758, the human jumped earlier. This costs
 one jump match because the recorded character is already airborne when
 the controller would jump. A unit test checks the later takeoff with a
 grounded pose and the two recorded gap positions.
+The same delay applies when a clipped gap has a wide arc with three
+pickups along the top. It requires visible slopes on both sides and
+rejects stacked coin rows.
 
 Both runs informed calibration and tuning. The recorded character
 continues to follow the human player's actions. These checks cannot
@@ -293,6 +305,44 @@ Ade was clear across all six samples in the landing window. Live success
 is unverified. The score reader also checks the second row of the gold
 rim when the first is dim. A read-only check confirmed the result.
 
+Three follow-up training runs scored 83,330, 277,375 and 281,195.
+Ade returned to the floor after all 26 jumps with an obstacle ahead,
+including two over overlapping pairs at 737 and 730 px/s. Every jump
+had a fully visible landing interval. None exercised `edge-obstacle`
+under the original 845 px/s conditions. All three runs ended over gaps
+during chandelier sequences. Replaying the logs with the revised
+controller keeps Space down at frames 2615 and 7003 in the first
+and third attempts. In the second it proposes a transfer at frame
+7084 when the approaching lamp reaches X = 676 at 868 px/s.
+
+The next training batch scored 57,750 and 198,865. All 29 first
+grapples and the single transfer latched. The fastest shot was at
+753 px/s. The previous and revised controllers chose identical actions
+on these 6,803 frames, leaving the new transfer and recovery cases
+unverified live. In the first attempt healing hid Ade's feet on the
+platform before a gap. In the second it hid her pose before a grapple.
+During the ensuing damage flash a split laser produced four zero
+motion estimates while the coins kept moving. The stationary safeguard
+ended control before the result appeared. A later read-only check
+confirmed the second score.
+
+Replaying those endings with the healing detector recovers 42 frames
+of foot positions in the first run and 21 in the second. The controller
+proposes a gap jump at frame 2016 and a grapple at 4698. At 4746 the
+coins move 13 px while the laser is split around Ade. The controller
+keeps running through the final recorded frame. The original inputs
+did not include those two presses, so replay cannot show their outcomes.
+
+The subsequent batch scored 157,905, **353,480** and 163,085. Both
+laser hits split the beam around Ade. The controller stayed active
+through all 34 split-beam observations. All three runs ended after a
+chocolate pickup during a rotating descent. The live detector missed
+the transfer window. The follow-up detector looks above the face for
+costume ink during the opening flash, while the lowest healing cross
+is still below the face. The new airborne poses cannot establish ground
+contact. In replay they yield transfers at 4382, 8509 and 4261. Those
+three shots have not been tested live.
+
 ## Preview live
 
 Open a run in NIKKE. This command previews decisions for 30 seconds.
@@ -321,11 +371,12 @@ Space controls both jump and grapple. Use `--key J` with `--send-input`
 for a remapped shared binding. A single letter A–Z or Space is supported.
 The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
-Space. Omit `--preview`, `--damage-clips` and `--healing-clips` to skip pixel readback.
+Space. Omit `--preview`, `--damage-clips`, `--healing-clips` and
+`--ending-clip` to skip pixel readback.
 
 ## Start from the event menu
 
-`--start` requests one run with the current stats and tools. It clicks
+By default `--start` requests one run with the current stats and tools. It clicks
 the visible START buttons on the Chinese event title and **状态设置**
 screens. You can also begin with **状态设置** already open. The buttons
 have no mode label. **The score may count toward rankings.** For a
@@ -339,10 +390,16 @@ Each button requires five consecutive matches, foreground ownership
 and an unobstructed click target. At 2669 × 2059 the settings heading
 sits one row lower in the analysis image. All its samples must agree
 on the same offset. The stat controls, START lettering and button
-colors must still match. The player never changes the stats or
-clicks another menu after the lower START. It waits up to 12 seconds
+colors must still match. The player leaves the stats unchanged.
+After the lower START it waits up to 12 seconds
 for a fresh grounded run. F12 or loss of focus stops the session.
-`--start` cannot be combined with `--restart` or `--runs`.
+`--start` cannot be combined with `--restart`.
+
+For up to three attempts, append `--runs 3 --stop-score 400000`.
+Only the first attempt can click START. The batch can continue only
+from a verified training result below the target. Each repeat checks
+the same score and training Restart button again. A ranked result or
+a return to the title screen ends the batch.
 
 For either automatic start, the player allows Windows to finish the UAC
 transition and requests focus once. If Windows declines, the player waits
@@ -374,12 +431,13 @@ up to six seconds for a stable result. It ends the session at the chosen
 score, on an unverified result, or if the card changes before the next
 click. Press **F12** or switch away from NIKKE to stop all attempts.
 
-Automatic starts from an open training card worked in live testing.
-Consecutive attempts under one launch remain unverified. One follow-up
-start lost focus and another timed out. The controller now requires a
-stable result for two seconds before starting another attempt.
-A stationary stop also permits a final read-only score check and ends
-the batch regardless of the score.
+When scrolling stops, the player releases Space and checks the result
+without sending input. The training card must stay stable for two seconds.
+If the score is below the target and attempts remain, the next attempt
+checks the same score and Restart button for five more frames before
+clicking. A stationary screen without a verified training result ends
+the batch. In live testing, the player verified a score of 277,375 and
+started the next training run under the same launch.
 
 ## Per-frame annotations
 
@@ -387,7 +445,7 @@ the batch regardless of the score.
 `recordings/play-<time>-<process>/`. The terminal prints the path.
 Choose a new directory with `--data DIR` or disable this export with
 `--no-data`. Read-only play collects data only with `--data`,
-`--damage-clips` or `--healing-clips`.
+`--damage-clips`, `--healing-clips` or `--ending-clip`.
 The following command observes the NIKKE window without sending input.
 
 ```powershell
@@ -462,7 +520,7 @@ and conflicts with `--no-data`. The clips remain local and may contain
 account information. For a single automatic training attempt, use
 
 ```powershell
-.\target\release\rush.exe play --send-input --restart --damage-clips --healing-clips --seconds 240
+.\target\release\rush.exe play --send-input --restart --damage-clips --healing-clips --ending-clip --seconds 240
 ```
 
 After two valid HP readings within one percentage point, a change of at least
@@ -491,6 +549,14 @@ The clips preserve the original frame timestamps. Use the run's CSVs
 for controller decisions and dispatched keys. The clip has no manual
 Space observations.
 
+Add `--ending-clip` to keep up to two seconds of final gameplay even
+if HP never drops. It saves `ending-<first-frame>.rush` separately
+from the HP event index. The number identifies the first frame in
+`frames.csv`. Capture uses the same focused gameplay frames and
+retains at most 122 frames. A discontinuity starts a new sequence.
+The worker writes the file after input stops. This option also enables
+annotations and conflicts with `--no-data`.
+
 ## Reading the live log
 
 The terminal prints decisions even in preview mode. During armed play,
@@ -504,11 +570,19 @@ until the attachment is confirmed or the key is released. During a swing
 the controller can also use the visible hook and the crosses that move
 with Ade during chocolate healing.
 
-- `settling-hook` keeps an existing transfer down while the hook reaches
+During healing, CUDA can identify a running or jumping Ade from a
+compact patch of tinted skin above a continuous costume outline. This
+also works during the first flash before the crosses fully appear.
+The crosses alone do not establish a face, a foot or a landing.
+
+- `settling-hook` keeps a grapple or transfer down while the hook reaches
   the chandelier. The hook must be within two pixels of Y = 288 and
   within 75 horizontal pixels of the lamp center. The controller allows
   at most two incomplete poses within 80 ms of a complete one. On
-  successive hidden frames the hook and lamp must move together.
+  successive hidden frames the hook and lamp must move together. For a
+  first grapple, the preceding visible frame must already show a hook on
+  the lamp row. Both objects must move left at least five pixels, with
+  their displacements agreeing within five pixels.
 - `tracking-hook` means three fresh frames confirm a hook moving left
   on the lamp row. Hook tracking alone lasts at most 350 ms from latch
   confirmation and ends by the planned release time.

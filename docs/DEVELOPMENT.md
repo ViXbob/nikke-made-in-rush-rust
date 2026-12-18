@@ -144,6 +144,27 @@ a sudden HP change, so there is no damage clip. The test compares all
 actions before frame 6042, checks the new tap and tests six observations
 around the predicted contact for floor support and hazards.
 
+The later chandelier tests replay all frame and object rows from
+`recordings/live-17/run-01/` and both attempts in `recordings/live-18/`.
+They check the original actions up to each changed decision. Two cases
+exercise a first grapple while the pose is hidden. The other checks a
+transfer during a fast descent with two lamps visible. These logs cannot
+show the outcome of an alternative input. The manual recording tests
+also check two low catches and replay the saved ending clips.
+
+The healing and damage tests use both attempts in `recordings/live-19/`.
+They reconstruct the approach from `frames.csv` and `objects.csv`, then
+run CUDA on `run-01/ending-001935.rush` and `run-02/ending-004628.rush`.
+Check the gap jump at 2016, the grapple at 4698 and continued motion at
+4746 while a laser is split around Ade.
+
+All three attempts in `recordings/live-21/` include a chocolate pickup
+during a rotating descent. The regression uses the two CSVs per run and
+`run-01/healing-004377.rush`, `run-02/healing-008505.rush` and
+`run-03/healing-004256.rush`. It checks the entire approach, the
+recovered pose and the proposed transfer. The old footage contains
+no corresponding hook, so each hold must end without a retry.
+
 ```powershell
 cargo test --release --locked control::transfer_tests:: -- --ignored
 cargo test --release --locked control::planner::

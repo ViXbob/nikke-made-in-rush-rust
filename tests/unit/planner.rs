@@ -191,6 +191,44 @@ fn release_can_buy_the_cooldown_for_a_last_transfer() {
 }
 
 #[test]
+fn a_fast_descent_can_exit_the_shot_window_before_the_lamp_reaches_610() {
+    let gap = Scene::fixture(&[span(GAP, 210, 750)]);
+    let samples = [(0., 367, 705), (0.0126, 383, 690), (0.0265, 397, 676)].map(|(t, y, x)| Frame {
+        t,
+        face: Some((287, y)),
+        anchor: Some(x),
+        ..Frame::default()
+    });
+    assert!(closing_transfer(&gap, &samples, 676, 868.));
+    for terrain in [
+        span(FLOOR, 210, 750),
+        span(GAP, 210, 390),
+        span(LASER, 210, 750),
+    ] {
+        assert!(!closing_transfer(
+            &Scene::fixture(&[terrain]),
+            &samples,
+            676,
+            868.
+        ));
+    }
+    // No extension outside calibration, on a stationary lamp or when
+    // there is time to wait for a closer measurement.
+    assert!(!closing_transfer(&gap, &samples, 676, 1020.));
+    let mut bad = samples;
+    bad[1].anchor = Some(676);
+    assert!(!closing_transfer(&gap, &bad, 676, 868.));
+    let mut early = samples;
+    for f in &mut early {
+        f.face.as_mut().unwrap().1 -= 20;
+    }
+    assert!(!closing_transfer(&gap, &early, 676, 868.));
+    let mut rush = gap;
+    rush.rush = 90;
+    assert!(!closing_transfer(&rush, &samples, 676, 868.));
+}
+
+#[test]
 fn predictive_shots_require_a_moving_lamp_descent_and_hazard() {
     let gap = Scene::fixture(&[span(GAP, 209, 751)]);
     let floor = Scene::fixture(&[span(FLOOR, 209, 751)]);

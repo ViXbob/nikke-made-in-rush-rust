@@ -44,13 +44,18 @@ pub struct PlayOptions {
     #[arg(long)]
     send_input: bool,
     /// Focus NIKKE and restart from a verified training result without F8.
-    #[arg(long, requires = "send_input")]
+    #[arg(long, requires = "send_input", group = "automatic")]
     restart: bool,
-    /// Click START on the title and status settings for one run. The score may count.
-    #[arg(long, requires = "send_input", conflicts_with_all = ["restart", "runs"])]
+    /// Use START on the title and settings for the first run only. The score may count.
+    #[arg(
+        long,
+        requires = "send_input",
+        group = "automatic",
+        conflicts_with = "restart"
+    )]
     start: bool,
-    /// Maximum training attempts (1-3). Stop early at 200,000 points by default.
-    #[arg(long, requires = "restart", value_parser = clap::value_parser!(u32).range(1..=3))]
+    /// Maximum attempts (1-3). Each repeat requires a verified training result.
+    #[arg(long, requires = "automatic", value_parser = clap::value_parser!(u32).range(1..=3))]
     runs: Option<u32>,
     /// End the training batch at this verified score or higher.
     #[arg(long, requires = "runs", value_parser = clap::value_parser!(i32).range(1..))]
@@ -58,6 +63,18 @@ pub struct PlayOptions {
     /// Shared jump and grapple binding. Defaults to Space. Also accepts A-Z.
     #[arg(long, requires = "send_input", value_parser = keyboard::binding)]
     key: Option<u16>,
+}
+
+impl PlayOptions {
+    fn startup(&self, previous_score: Option<i32>) -> Option<Restart> {
+        // Only the first iteration has no verified score. Never go back
+        // through START if a subsequent training card disappears.
+        if self.start && previous_score.is_none() {
+            Some(Restart::from_menu())
+        } else {
+            (self.start || self.restart).then(|| Restart::new(previous_score))
+        }
+    }
 }
 
 /// Print the response to a dispatched press until takeoff can be checked
@@ -143,7 +160,6 @@ fn play_once(
     attempt: u32,
 ) -> Result<Option<i32>> {
     let enabled = options.send_input;
-    let automatic = options.restart || options.start;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
     let save_clips = options.clips.enabled();
@@ -152,11 +168,8 @@ fn play_once(
         .map(|session| annotations::Writer::start(&session.attempt(attempt), options.clips))
         .transpose()?
         .unzip();
-    let mut startup = if options.start {
-        Some(Restart::from_menu())
-    } else {
-        options.restart.then(|| Restart::new(previous_score))
-    };
+    let mut startup = options.startup(previous_score);
+    let automatic = startup.is_some();
     let guard = Arc::new(Mutex::new(Gate::new(enabled, move |down| {
         // Recheck foreground immediately before Windows dispatches a press.
         // Always permit cleanup of a hold that belongs to this session.
@@ -178,9 +191,9 @@ fn play_once(
     let mut trace = None;
     let mut source = None;
     let (preview, display) = options.preview.then(view::start).unzip();
-    if options.start {
+    if options.start && previous_score.is_none() {
         println!("Checking the MADE IN RUSH title and settings. F12 stops.");
-    } else if options.restart {
+    } else if automatic {
         println!("Checking the training result for one restart. F12 stops.");
     } else if enabled {
         println!(
@@ -451,24 +464,10 @@ fn play_once(
                 .map_err(|_| anyhow::anyhow!("preview worker panicked"))??;
         }
         result?;
-        if !automatic
-            || !matches!(
-                stop.reason,
-                "unknown-screen" | "result screen" | "stationary"
-            )
-        {
-            return Ok(None);
-        }
-        let score = restart::result(window)?;
-        if score.is_none() {
-            println!("No stable training result. Ending the session.");
-        }
-        Ok(score)
+        restart::result_after_stop(automatic, stop.reason, || restart::result(window))
     })();
     if let Some(data) = data {
         data.finish(attempt, &stop, score.as_ref().ok().copied().flatten())?;
     }
-    // Scrolling can stop before the game renders the card. Log the
-    // read-only result, but a stationary stop must end the whole batch.
-    score.map(|s| s.filter(|_| stop.reason != "stationary"))
+    score
 }

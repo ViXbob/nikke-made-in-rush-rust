@@ -72,6 +72,26 @@ fn decision_replays() -> Result<()> {
             assert_eq!(row[0].parse::<usize>()?, i);
             let now = row[1].parse::<u64>()?;
             let (state, action) = (row[2], row[3]);
+            match (name, i) {
+                // Ade is still visible inside the fading chocolate glow.
+                ("real-01", 1468) => assert_eq!((action, row[4]), ("Jump", "gold-arc")),
+                // The second healing pickup begins while Ade turns toward the next lamp.
+                ("real-02", 7512) => assert_eq!((action, row[4]), ("Transfer", "next-chandelier")),
+                ("real-02", 7513..=7545) => assert_eq!(action, "Hold", "released at {i}"),
+                ("real-02", 7546) => assert_eq!((action, row[4]), ("Release", "swing-release")),
+                // Both players held through a low latch even though
+                // the feet detector lost the pose at floor height.
+                ("real-01", 3721) | ("real-02", 5790) => {
+                    assert_eq!((action, row[4]), ("Hold", "settling-hook"));
+                }
+                ("real-01", 3722..=3761) | ("real-02", 5791..=5831) => {
+                    assert_eq!(action, "Hold", "{name} released at {i}");
+                }
+                ("real-01", 3762) | ("real-02", 5832) => {
+                    assert_eq!((action, row[4]), ("Release", "swing-release"));
+                }
+                _ => {}
+            }
             if !row[13].is_empty() {
                 let delay: u16 = row[14].parse()?;
                 assert!(row[15].parse::<usize>()? > 0);

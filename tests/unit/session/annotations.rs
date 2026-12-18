@@ -170,11 +170,13 @@ fn live_annotations_on_recordings() -> Result<()> {
             ClipOptions {
                 damage_clips: true,
                 healing_clips: true,
+                ending_clip: true,
             },
         )?;
         let mut controller = Controller::default();
         let mut counts = Vec::new();
         let mut hit = None;
+        let mut last_play = None;
         while let Some(sample) = replay.next(Some(&mut pixels))? {
             let scene = detector.detect(Input::Replay(&pixels), None)?;
             match (name, counts.len()) {
@@ -232,6 +234,7 @@ fn live_annotations_on_recordings() -> Result<()> {
                 sample.space.is_some(),
             );
             if frame.focused && frame.scene.fragments >= 0 {
+                last_play = Some(counts.len() - 1);
                 frame.packet = Some(Packet {
                     format: replay.format,
                     sample: Sample {
@@ -249,6 +252,27 @@ fn live_annotations_on_recordings() -> Result<()> {
         drop(tx);
         writer.finish()?;
         assert_eq!(counts.len(), expected);
+        let last = last_play.unwrap();
+        let path = fs::read_dir(&dir)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("ending-")
+            })
+            .unwrap();
+        let first: usize =
+            path.file_stem().unwrap().to_str().unwrap()["ending-".len()..].parse()?;
+        assert!(last > first && counts[last].0 - counts[first].0 <= 2_000_000);
+        let mut ending = Replay::open(&path)?;
+        for &(timestamp, _) in &counts[first..=last] {
+            assert_eq!(ending.next(None)?.unwrap().timestamp_us, timestamp);
+        }
+        assert_eq!(ending.next(None)?, None);
+        drop(ending);
+        fs::remove_file(path)?;
         let frames = fs::read_to_string(dir.join("frames.csv"))?;
         let objects = fs::read_to_string(dir.join("objects.csv"))?;
         let mut rows = objects.lines().skip(1);
