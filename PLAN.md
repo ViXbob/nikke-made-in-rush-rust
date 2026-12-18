@@ -1,0 +1,302 @@
+# MADE IN RUSH auto player in Rust
+
+The goal is to reach **700,000 points (70w) in one run** of MADE IN RUSH, the
+minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
+screen and save the run for review.
+
+This is a development plan. The score milestones and latency budgets are
+targets. No gameplay or performance measurements have been collected yet.
+
+## 1. Gameplay and scoring
+
+Ade runs automatically. A tap triggers a jump. Holding while airborne fires a
+rope toward a chandelier, and the release timing changes the landing. HP
+drains even during a clean run, so a high score depends on both survival
+and pickup selection.
+
+| Mechanic | Player strategy |
+| --- | --- |
+| Scrolling terrain | Estimate speed from successive frames and predict when hazards will reach Ade. |
+| Obstacles and gaps | Choose a takeoff time that leaves room to land and prepare for the next jump. |
+| Chandeliers | Predict attachment and release windows, including transfers between anchors. |
+| Chocolate | Favor recovery at low HP and account for healing wasted near maximum HP. |
+| Shield | Track whether a hit can be absorbed before choosing a risky route. |
+| Magnet and coins | Estimate which items can be collected without leaving a safe trajectory. |
+| Map fragments | Track progress toward four fragments and entry into Rush Mode. |
+| Rush Mode | Optimize pickup value and prepare for the return to normal movement. |
+| Upgrades and spy tools | Record HP, defense, recovery, and unlocked effects that change pickup range, rope behavior, or Rush duration. |
+
+Use the [GameWith mechanics guide](https://gamewith.jp/nikke/article/show/517326)
+and a [664,720-point run](https://www.youtube.com/watch?v=YWbfN4np7yY) as
+references. Calibrate timings, item effects, and scoring on the target client.
+
+## 2. Architecture
+
+Use screen capture and ordinary input events. Keep game memory, network
+traffic, and anti-cheat systems outside the design. NIKKE publishes
+[account suspensions for unauthorized software](https://nikke-en.com/bannedlist20260904/).
+Live automation carries account risk. Capture, replay, and decision previews
+should work with input disabled.
+
+```text
+Windows game window                  Recorded frames and timestamps
+        |                                         |
+        v                                         |
+   D3D11 capture                                  |
+        |                                         |
+        +--------------> Latest frame <------------+
+                              |
+                              v
+                  CPU or CUDA vision
+                              |
+                              v
+                  Timestamped detections
+                              |
+                              v
+                  Rust state estimator
+                              |
+                              v
+                  Trajectory prediction
+                              |
+                              v
+                   Decision planner --------> Debug overlay and logs
+                              |
+                              v
+                 Preview or input controller
+```
+
+Process the newest available frame and discard stale ones. Carry the capture
+timestamp through the pipeline so the planner can compensate for elapsed
+time. Show detected terrain, items, anchor points, predicted landings, and
+the selected action in the debug view.
+
+## 3. Technology stack and NVIDIA acceleration
+
+The initial target is Windows with a GeForce RTX 4090, 24 GB of VRAM,
+compute capability 8.9, driver 621.24, and CUDA Toolkit 13.2. The available
+Rust toolchain is 1.99.0. Confirm the client and display settings before
+calibrating vision.
+
+| Component | Proposed implementation |
+| --- | --- |
+| Orchestration, state, physics, and planning | Rust with `glam` for geometry |
+| Window capture | `windows-capture` and Direct3D 11 |
+| CPU reference implementation | `image`, `imageproc`, and Rust template matching, with OpenCV if needed |
+| GPU vision | CUDA 13.2 kernels built with `nvcc -arch=sm_89`, `cudarc` with `cuda-13020`, and a small D3D11 interop wrapper |
+| Scheduling | `crossbeam-channel` with bounded buffering and a newest-frame policy |
+| Input | Windows API with focus checks and a stop hotkey |
+| Debugging and configuration | `egui`, `tracing`, `serde`, and TOML |
+| Optional inference | ONNX Runtime via `ort` with TensorRT FP16 if conventional detection misses critical objects |
+| Optional recording | NVENC for compressed recordings |
+
+### GPU data flow
+
+1. Access the captured D3D11 texture through [`Frame::as_raw_texture()`](https://docs.rs/windows-capture/latest/windows_capture/frame/struct.Frame.html).
+2. Verify that the D3D11 device and CUDA use the same adapter. Reuse
+   compatible textures registered with CUDA. If the capture texture cannot
+   be reused directly, copy it into a registered texture on the GPU.
+   [NVIDIA's D3D11 interop documentation](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__D3D11.html)
+   warns that registration on every frame can be expensive.
+3. Map the texture, run segmentation, terrain detection, and template
+   matching, then unmap it before D3D11 reuses it.
+4. Return compact detections to Rust, including coordinates, classes, and
+   confidence. Keep full frames on the GPU during normal operation.
+5. Compare the CPU and GPU paths on identical recordings and under live
+   capture. Choose the path that preserves accuracy and gives the lowest
+   99th-percentile capture-to-action latency.
+
+Build references include the [`cudarc` feature list](https://docs.rs/crate/cudarc/latest/features)
+and the [CUDA 13.2 compiler guide](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-compiler-driver-nvcc/index.html).
+
+## 4. Development phases
+
+### Phase 1 — Capture and replay
+
+- Identify the game window and playfield. Normalize coordinates across
+  resolutions and display scaling.
+- Capture at 60 FPS where supported. Record frame timestamps, window size,
+  and the timing of manual presses and releases during calibration.
+- Gather examples of gaps, hazards, chained grapples, pickups, Rush Mode,
+  and failures. Keep some complete runs separate for validation.
+- Build a replay command that can step through individual frames or play
+  at the original speed with input disabled.
+
+**Deliverable** — A Rust recorder and reproducible offline replay.
+
+### Phase 2 — Computer vision
+
+- Detect Ade's position, feet, and movement state, ground edges, platforms,
+  damage zones, gaps, chandelier anchors, coins, and special items.
+- Read HP, score, fragment count, and active effects from the HUD.
+- Start with color masks, connected components, template matching, and
+  tracking across frames. Implement the CPU baseline first so the CUDA
+  implementation has a reference.
+- Render detections and confidence over replay frames. Save missed hazards
+  and false detections as regression cases.
+
+**Deliverable** — An annotated replay and a live detection preview.
+
+### Phase 3 — Physics and latency calibration
+
+Measure scrolling speed, jump velocity, gravity, jump duration, grapple
+range, release behavior, collision boundaries, and the delay between input
+and visible movement. Use elapsed time for predictions so dropped frames do
+not change the simulated physics.
+
+Start with a simple jump in world coordinates, using downward-positive
+vertical positions and the measured forward speed.
+
+```text
+x(t) = x0 + vx * t
+y(t) = y0 + vy * t + 0.5 * g * t²
+```
+
+Fit the parameters to manual runs. Use measured trajectory tables for
+grapples or other motion that the equations cannot predict accurately.
+Compare predicted landing times and positions with held-out examples.
+
+**Deliverable** — A predictor with measured landing errors and a timing
+margin for safe decisions.
+
+### Phase 4 — Basic automatic play
+
+Track running, jumping, grappling, releasing, falling, and game-over states.
+Track Rush Mode and temporary effects separately. Handle simple jumps first,
+then single grapples and consecutive chandeliers.
+
+Preview the chosen actions before enabling input. On focus loss, stale
+capture, an unrecognized screen, or an emergency stop, release any held
+input and suspend control.
+
+**Target milestone** — 200,000–300,000 points.
+
+### Phase 5 — Predictive planning
+
+Use model predictive control with beam search over the next few seconds.
+Evaluate waiting, jumping now or after a short delay, grappling, releasing
+at different times, and transferring to another chandelier.
+
+1. Estimate the state at the time the next input will take effect.
+2. Simulate candidate sequences and reject fatal outcomes whenever a
+   survivable route exists.
+3. Rank the remaining candidates by expected utility.
+4. Execute only the next action and replan when a fresh frame arrives.
+
+```text
+utility = w_score * expected_score_gain
+        + w_hp    * remaining_hp
+        + w_item  * pickup_value
+        + w_rush  * rush_progress
+        - w_hit   * expected_damage
+        - w_fall  * fall_risk
+```
+
+Tune weights from recorded outcomes. Avoid counting a pickup's immediate
+points twice when estimating its future value.
+
+**Target milestone** — 400,000–500,000 points.
+
+### Phase 6 — High-score optimization
+
+- Tune recovery decisions against HP drain, remaining HP, and upgrades.
+- Optimize fragment collection, Rush Mode routes, magnet use, and items
+  collected by the rope.
+- Evaluate damage trades against the next safe landing and likely recovery.
+- Use recurring terrain patterns only if recordings confirm they repeat.
+- Review low-scoring runs by cause, including falls, missed grapples, late
+  inputs, HP depletion, and missed high-value items.
+
+**Target milestone** — 600,000 points, then a verified run of 700,000 or more.
+
+## 5. Proposed project structure
+
+```text
+nikke-coin-rush-rust/
+├── Cargo.toml
+├── PLAN.md
+├── config.toml
+├── assets/templates/
+├── recordings/
+├── kernels/
+│   ├── segmentation.cu
+│   ├── terrain.cu
+│   └── matching.cu
+├── src/
+│   ├── main.rs
+│   ├── config.rs
+│   ├── capture/       # Window selection, D3D11 frames, timestamps
+│   ├── vision/        # CPU and CUDA detectors, interop, HUD
+│   ├── physics/       # Jump, grapple, collision
+│   ├── planner/       # State, search, scoring
+│   ├── input/         # Preview, dispatch, emergency stop
+│   ├── replay/        # Recording and playback
+│   └── debug/         # Overlay and timing diagnostics
+└── tests/
+```
+
+## 6. Performance budget
+
+At 60 FPS, frames arrive about every 16.67 ms. The revised NVIDIA target
+allocates 4 ms to processing. Capture delay and graphics synchronization
+must be measured separately and included in end-to-end results.
+
+| Stage | Proposed budget |
+| --- | ---: |
+| GPU image processing | 1.5 ms |
+| Detection result transfer | 0.5 ms |
+| State estimation | 0.5 ms |
+| Physics and planning | 1.0 ms |
+| Input dispatch | 0.5 ms |
+| **Total processing** | **4.0 ms** |
+
+Record median, p95, and p99 time from the frame's capture timestamp to
+input dispatch. Also measure input-to-visible-response delay, frame age,
+and dropped frames. Check results with recording and the overlay enabled
+and disabled. A high average frame rate can hide occasional late jumps.
+
+## 7. Validation
+
+Compare CPU and GPU detections on the same labeled recordings. Use replay
+to verify detection and prediction against observed movement. A recording
+cannot show the outcome of a different action, so validate alternate routes
+with the calibrated model and confirm actual scores on the results screen.
+
+Evaluate at least 20 runs per candidate version where practical. Record
+client settings, upgrades, active tools, score, and cause of failure.
+
+| Metric | Target |
+| --- | ---: |
+| Best confirmed single-run score | ≥ 700,000 |
+| Median score | ≥ 500,000 |
+| Correctly detected labeled terrain events | ≥ 99.5% |
+| Successful attachments per attempted grapple | ≥ 99% |
+| Processing throughput with a 60 FPS source | ≥ 60 FPS |
+| Accidental falls | As close to zero as possible |
+
+Report sample counts, false positives, and missed hazards alongside the
+percentages. These targets depend on the calibrated physics, available
+upgrades, and item distribution.
+
+## 8. Tentative four-day schedule
+
+If targeting the Chinese event, the [official event notice](https://www.taptap.cn/moment/876402504575747771)
+lists the end of MADE IN RUSH as December 23, 2026 at 03:59 China time.
+
+| Day | Priority |
+| --- | --- |
+| 1 | Capture, replay, labeled samples, and baseline detection |
+| 2 | Physics calibration, basic movement, and CPU/GPU comparison |
+| 3 | Chained grapples and predictive planning |
+| 4 | Score tuning, regression tests, and measured runs |
+
+Defer reinforcement learning and a full GUI. Prioritize the replay tool,
+accurate landings, and reliable timing.
+
+## 9. Calibration checklist
+
+- [ ] Confirm the native Windows client or emulator and the available controls.
+- [ ] Record the game window resolution, display scaling, and actual frame rate.
+- [ ] Capture a complete run, ideally at 60 FPS, including grapples and Rush Mode.
+- [ ] Record current HP, defense, recovery, and unlocked spy tools.
+- [ ] Start with capture and vision together so each detector can be checked
+      against repeatable footage.
