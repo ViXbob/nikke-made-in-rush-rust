@@ -53,7 +53,9 @@ To check the [live annotations](PLAY.md#per-frame-annotations) without
 opening NIKKE, run the following test with both full manual runs available.
 It passes the recorded frames through CUDA, the controller and the live
 CSV writer, then checks every frame number, timestamp and object count.
-It sends no input and removes its temporary CSVs on success.
+It also replays the [damage clip](PLAY.md#damage-clips) from frame 4428
+of the second run and compares the pixels at impact to the original.
+It sends no input and removes its temporary files on success.
 
 ```powershell
 cargo test --release --locked live_annotations_on_recordings -- --ignored --nocapture
@@ -125,6 +127,13 @@ transitions, suspension behavior and landing evidence.
 | `space-validation.rush` | 240 | 240 | 240 | 0 | 177 |
 | `real-01.rush` | 5,912 | 5,116 | 5,075 | 1,902 | 1,106 |
 | `real-02.rush` | 8,439 | 7,427 | 7,389 | 3,442 | 1,147 |
+
+The CUDA detector found table or rabbit obstacles on 635 frames of run 1
+and 528 of run 2. Chocolate appeared on 68 and 62 frames respectively.
+Examples include the table at frame 1104 in run 1, the rabbit at frame
+2736 in run 2 and the chocolate at frames 1398 and 3394 in run 1.
+In run 2 the orange HP gauge reads 50% at frame 5372, 42% at frame
+6000 and 37% at frame 6490. Frame 6730 shows 67% Rush instead.
 
 These counts include transitions and result screens. They measure
 coverage. Precision and recall require separate labels. During the Rush

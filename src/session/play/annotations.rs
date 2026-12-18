@@ -1,4 +1,4 @@
-//! Live observations only. No pixels or file operations on the input path.
+//! Live observations and optional damage clips. Disk I/O runs on the worker.
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -8,9 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
+use super::damage::Clips;
 use super::restart::Button;
 use crate::control::Decision;
 use crate::physics::REFERENCE;
+use crate::recording::Packet;
 use crate::session::csv;
 use crate::space::Change;
 use crate::tracking::Tracker;
@@ -77,6 +79,7 @@ pub(super) struct Frame {
     pub last_key: Option<Change>,
     pub decision: Decision,
     pub scene: Scene,
+    pub packet: Option<Packet>,
 }
 
 const HEADER: &str = concat!(
@@ -179,11 +182,13 @@ impl Frame {
 pub(super) struct Writer(JoinHandle<Result<()>>);
 
 impl Writer {
-    pub fn start(dir: &Path) -> Result<(SyncSender<Frame>, Self)> {
+    pub fn start(dir: &Path, damage_clips: bool) -> Result<(SyncSender<Frame>, Self)> {
         let mut frames = csv::create(&dir.join("frames.csv"), HEADER)?;
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
-        // Four seconds of compact CUDA results. Disk stalls cannot delay a key release.
-        let (tx, rx) = mpsc::sync_channel::<Frame>(240);
+        let mut clips = damage_clips.then(|| Clips::new(dir)).transpose()?;
+        // Bound the backlog to one second when each frame contains pixels.
+        // A disk stall must never delay a key release.
+        let (tx, rx) = mpsc::sync_channel::<Frame>(if damage_clips { 60 } else { 240 });
         let worker = thread::Builder::new()
             .name("annotations".into())
             .spawn(move || {
@@ -194,6 +199,9 @@ impl Writer {
                     tracker.update(&frame.scene, REFERENCE, frame.capture_us);
                     csv::write_objects(&mut objects, count, frame.capture_us, &tracker)?;
                     frame.write(&mut frames, count, &tracker)?;
+                    if let Some(clips) = &mut clips {
+                        clips.observe(count, frame.scene.hp, frame.packet)?;
+                    }
                     count += 1;
                     marks += tracker.tracks.len();
                     if count % 60 == 0 {
@@ -203,6 +211,9 @@ impl Writer {
                 }
                 objects.flush()?;
                 frames.flush()?;
+                if let Some(clips) = clips {
+                    clips.finish()?;
+                }
                 println!("Saved {count} annotated frames and {marks} objects.");
                 Ok(())
             })?;

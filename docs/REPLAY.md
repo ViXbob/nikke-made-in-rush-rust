@@ -61,10 +61,10 @@ probability of correctness.
 | Mint face box and cross | Ade's head and estimated lower contact point. The latter can move relative to her feet during a spin. |
 | Mint horizontal line | Top of each supported platform span. |
 | Dashed red line | A gap with visible background beneath the floor level. An unmarked interval is unknown. |
-| Red brackets | A green laser barrier. The colored region approximates the hazard. |
+| Red brackets | A green laser barrier or a red table or rabbit on a pedestal. The boxes approximate each hazard. |
 | Blue cross and gold brackets | Chandelier center and visible grapple hook. These can differ during a swing. |
 | Gold and silver corners | Individual coins whose color and rim passed the checks. |
-| Violet brackets | Map fragment, shield pickup or magnet. The shield bubble around Ade is tracked separately. |
+| Violet brackets | Map fragment, shield pickup, magnet or chocolate. The shield bubble around Ade is tracked separately. |
 
 ## Read the CSV files
 
@@ -80,13 +80,14 @@ are in microseconds. Use [Space timing](#read-the-key-timing) with
 span. `match` compares this edge to the saved result. The object CSV shows
 multiple platforms and gaps.
 
-The HP and Rush bars share a location. Only the visible value is reported.
+The HP and Rush bars share a location. HP turns from blue to orange
+around 50%. The detector reads both colors from the left edge of the
+gauge and reports only the visible value.
 The Rush icon represents a completed set of four fragments. Empty numeric
 fields mean unavailable. During play, `metres`, `gold` and `silver` come
 from the top of the screen. On the result card, `total_score` comes
 directly from the gold digits under TOTAL SCORE. It stays blank during
-play and when the digits are unreadable. The chocolate pickup still needs
-a labeled example.
+play and when the digits are unreadable.
 
 ### Object data
 
@@ -98,7 +99,7 @@ A repeated timestamp or gap over 100 ms resets tracking. A single selected
 frame has no velocity history.
 
 In the frame CSV, `scroll_px_s` is the median horizontal velocity of
-matched coins, items and anchors. Leftward movement gives a negative
+matched coins, items, obstacles and anchors. Leftward movement gives a negative
 velocity. [Landing prediction](PHYSICS.md#predict-a-landing) takes a
 positive speed. The GPU buffer holds 128 objects per frame. The
 `overflow` column counts additional candidates.

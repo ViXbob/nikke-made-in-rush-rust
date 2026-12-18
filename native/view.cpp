@@ -158,14 +158,14 @@ struct Viewer {
                 dst[3] = 255;
             }
         }
-        int counts[14]{};
-        const Mark* first[14]{};
+        int counts[KIND_COUNT]{};
+        const Mark* first[KIND_COUNT]{};
         int saved = SaveDC(dc);
         IntersectClipRect(dc, X, Y, X + GAME, Y + 720);
         for (int i = 0; i < scene.count; ++i) {
             auto& m = scene.marks[i];
             int k = m.kind;
-            if (k < 1 || k > 13) continue;
+            if (k < 1 || k >= KIND_COUNT) continue;
             ++counts[k];
             if (!first[k]) first[k] = &m;
             int l = X + GAME / 2 + (m.left - w / 2) * 740 / h, r = X + GAME / 2 + (m.right - w / 2) * 740 / h;
@@ -194,6 +194,10 @@ struct Viewer {
                 corners(l, t, r, b, pink, 9);
                 if (r - l > 95) tag(l, t - 24, "LASER", m.quality, pink);
                 break;
+            case OBSTACLE:
+                corners(l, t, r, b, pink, 8);
+                tag(l, t - 23, "OBSTACLE", m.quality, pink);
+                break;
             case ANCHOR:
                 corners(x - 15, y - 15, x + 16, y + 16, sky, 9, 3);
                 rect(x - 6, y, 13, 2, sky);
@@ -210,8 +214,10 @@ struct Viewer {
             case FRAGMENT:
             case SHIELD:
             case MAGNET:
+            case CHOCOLATE:
                 corners(l, t, r, b, violet, 9);
-                tag(l, t - 23, k == FRAGMENT ? "MAP" : k == SHIELD ? "SHIELD" : "MAGNET", m.quality, violet);
+                tag(l, t - 23, k == FRAGMENT ? "MAP" : k == SHIELD ? "SHIELD" :
+                               k == MAGNET ? "MAGNET" : "CHOCOLATE", m.quality, violet);
                 break;
             }
         }
@@ -292,15 +298,15 @@ struct Viewer {
             rect(R + j * 61, 306, 55, 6, j < scene.fragments ? violet : line);
         rect(R, 349, 238, 1, line);
         label(R, 373, 0, white, "ON SCREEN");
-        const char* names[] = {"Platforms",  "Gaps",         "Laser barriers", "Chandeliers",
+        const char* names[] = {"Platforms",  "Gaps",         "Lasers / obstacles", "Chandeliers",
                                "Gold coins", "Silver coins", "Special items"};
         int values[] = {counts[FLOOR],
                         counts[GAP],
-                        counts[LASER],
+                        counts[LASER] + counts[OBSTACLE],
                         counts[ANCHOR],
                         counts[GOLD],
                         counts[SILVER],
-                        counts[FRAGMENT] + counts[SHIELD] + counts[MAGNET]};
+                        counts[FRAGMENT] + counts[SHIELD] + counts[MAGNET] + counts[CHOCOLATE]};
         COLORREF colors[] = {mint, pink, pink, sky, gold, silver, violet};
         for (int i = 0; i < 7; ++i) {
             int y = 412 + i * 37;

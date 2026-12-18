@@ -27,6 +27,7 @@ pub(crate) struct Frame {
     pub hook: Option<(i32, i32)>,
     pub support: Option<(i32, i32)>,
     pub laser_top: Option<i32>,
+    pub obstacle: bool,
 }
 
 impl Frame {
@@ -51,6 +52,10 @@ impl Frame {
                 .iter()
                 .find(|m| m.kind == LASER && m.left <= ROOT_X && ROOT_X < m.right)
                 .map(|m| m.top),
+            obstacle: scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == OBSTACLE && m.left <= ROOT_X && ROOT_X < m.right),
         }
     }
     pub fn grounded(&self) -> bool {

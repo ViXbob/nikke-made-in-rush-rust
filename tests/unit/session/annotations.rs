@@ -1,6 +1,6 @@
 use super::*;
 use crate::control::{Action, Controller};
-use crate::recording::Replay;
+use crate::recording::{Replay, Sample};
 use crate::vision::{Detector, Input, Mark};
 use std::collections::HashMap;
 
@@ -22,6 +22,7 @@ fn observation(
         last_key: None,
         decision: controller.step(&scene, capture_us, observed_us, focused),
         scene,
+        packet: None,
     }
 }
 
@@ -38,7 +39,7 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
     assert!(Session::create(Some(session.dir.clone())).is_err());
     let dir = session.attempt(1);
     assert_ne!(dir, session.attempt(2));
-    let (tx, writer) = Writer::start(&dir)?;
+    let (tx, writer) = Writer::start(&dir, false)?;
     let mut controller = Controller::default();
     let mark = |kind, left, top| Mark {
         kind,
@@ -164,11 +165,36 @@ fn live_annotations_on_recordings() -> Result<()> {
     for (name, expected) in [("real-01", 5912), ("real-02", 8439)] {
         let mut replay = Replay::open(Path::new(&format!("recordings/{name}.rush")))?;
         let dir = PathBuf::from(format!("recordings/test-{name}-{}", std::process::id()));
-        let (tx, writer) = Writer::start(&dir)?;
+        let (tx, writer) = Writer::start(&dir, true)?;
         let mut controller = Controller::default();
         let mut counts = Vec::new();
+        let mut hit = None;
         while let Some(sample) = replay.next(Some(&mut pixels))? {
             let scene = detector.detect(Input::Replay(&pixels), None)?;
+            match (name, counts.len()) {
+                ("real-01", 82 | 1104) => {
+                    assert_eq!(scene.find(kind::OBSTACLE).unwrap().top, 553);
+                }
+                ("real-02", 2736) => {
+                    let rabbit = scene.find(kind::OBSTACLE).unwrap();
+                    assert_eq!(rabbit.top, 510);
+                    assert!(rabbit.center().0.abs_diff(525) <= 3);
+                }
+                ("real-01", 1398 | 3394) | ("real-02", 3111) => {
+                    assert!(scene.find(kind::CHOCOLATE).is_some());
+                }
+                ("real-02", 4428) => {
+                    assert!(
+                        scene.find(kind::LASER).is_some() && scene.find(kind::OBSTACLE).is_none()
+                    );
+                    hit = Some(pixels.clone());
+                }
+                ("real-02", 5372) => assert_eq!((scene.hp, scene.rush), (50, -1)),
+                ("real-02", 6000) => assert_eq!((scene.hp, scene.rush), (42, -1)),
+                ("real-02", 6490) => assert_eq!((scene.hp, scene.rush), (37, -1)),
+                ("real-02", 6730) => assert_eq!((scene.hp, scene.rush), (-1, 67)),
+                _ => {}
+            }
             assert_eq!(
                 scene.menu,
                 0,
@@ -176,14 +202,27 @@ fn live_annotations_on_recordings() -> Result<()> {
                 counts.len()
             );
             counts.push((sample.timestamp_us, scene.objects().len()));
-            observation(
+            let mut frame = observation(
                 &mut controller,
                 scene,
                 sample.timestamp_us,
                 sample.observed_us,
                 sample.space.is_some(),
-            )
-            .submit(&tx)?;
+            );
+            if frame.focused && frame.scene.fragments >= 0 {
+                frame.packet = Some(Packet {
+                    format: replay.format,
+                    sample: Sample {
+                        timestamp_us: sample.timestamp_us,
+                        observed_us: sample.observed_us,
+                        edge: frame.scene.edge,
+                        ..Sample::default()
+                    },
+                    rgba: pixels.clone(),
+                });
+            }
+            // Offline replay can produce frames much faster than 60 Hz.
+            assert!(tx.send(frame).is_ok());
         }
         drop(tx);
         writer.finish()?;
@@ -192,6 +231,32 @@ fn live_annotations_on_recordings() -> Result<()> {
         let objects = fs::read_to_string(dir.join("objects.csv"))?;
         let mut rows = objects.lines().skip(1);
         assert_eq!(frames.lines().count(), expected + 1);
+        let index = dir.join("clips.csv");
+        let clips = fs::read_to_string(&index)?;
+        assert_eq!(clips.lines().count(), 1 + usize::from(hit.is_some()));
+        if let Some(hit) = hit {
+            let row: Vec<_> = clips.lines().nth(1).unwrap().split(',').collect();
+            assert_eq!(row[3], "4428");
+            assert_eq!(&row[5..], &["71", "60"]);
+            let path = dir.join(row[0]);
+            let mut clip = Replay::open(&path)?;
+            let start = row[1].parse::<usize>()?;
+            let end = row[2].parse::<usize>()?;
+            assert!(start < 4400 && end > 4510);
+            for (i, &(ts, _)) in counts.iter().enumerate().take(end + 1).skip(start) {
+                let stored = clip.next(Some(&mut pixels))?.unwrap();
+                assert_eq!(stored.timestamp_us, ts);
+                assert!(stored.space.is_none() && stored.changes.is_empty());
+                if i == 4428 {
+                    assert_eq!(pixels, hit);
+                    assert_eq!(detector.detect(Input::Replay(&pixels), None)?.hp, 60);
+                }
+            }
+            assert_eq!(clip.next(None)?, None);
+            drop(clip);
+            fs::remove_file(path)?;
+        }
+        fs::remove_file(index)?;
         for (i, (line, (timestamp, count))) in frames.lines().skip(1).zip(counts).enumerate() {
             let prefix = format!("{i},{timestamp},");
             assert!(line.starts_with(&prefix) && line.ends_with(&format!(",{count},0")));

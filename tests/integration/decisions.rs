@@ -74,7 +74,7 @@ fn decision_replays() -> Result<()> {
                     if action == "Jump" {
                         counts[0] += 1;
                         clear_jumps += usize::from(row[9] == "true");
-                        if row[4] == "gold-arc" {
+                        if matches!(row[4], "gold-arc" | "obstacle") {
                             assert_eq!(row[9], "true");
                         }
                     } else {

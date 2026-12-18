@@ -18,7 +18,7 @@ pub struct Tracker {
 }
 
 fn moves_with_world(kind: i32) -> bool {
-    matches!(kind, ANCHOR | GOLD | SILVER | FRAGMENT | SHIELD | MAGNET)
+    matches!(kind, ANCHOR | OBSTACLE) || is_pickup(kind)
 }
 
 impl Tracker {

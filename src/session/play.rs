@@ -1,5 +1,6 @@
 //! One live session. Only an explicitly armed play command can own a key.
 mod annotations;
+mod damage;
 mod keyboard;
 mod restart;
 
@@ -15,6 +16,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
 use super::live::{Cadence, Stats};
 use crate::control::{Action, Controller, Decision, State, fresh};
 use crate::physics::REFERENCE;
+use crate::recording::{Format, Packet, Sample};
 use crate::tracking::Tracker;
 use crate::view::{self, Info, PreviewFrame};
 use crate::vision::{Detector, Input, Scene, Size};
@@ -33,6 +35,9 @@ pub struct PlayOptions {
     /// Save frame and object CSVs in a new directory. Automatic under recordings/ with --send-input.
     #[arg(long, value_name = "DIR")]
     data: Option<PathBuf>,
+    /// Save local gameplay clips around sudden HP drops alongside the CSVs.
+    #[arg(long, conflicts_with = "no_data")]
+    damage_clips: bool,
     /// Disable automatic annotation export.
     #[arg(long, requires = "send_input", conflicts_with = "data")]
     no_data: bool,
@@ -90,9 +95,10 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
         space::check_access(window)?;
     }
     let _console = keyboard::Console::install()?;
-    let mut data = (options.data.is_some() || (enabled && !options.no_data))
-        .then(|| annotations::Session::create(options.data.take()))
-        .transpose()?;
+    let mut data =
+        (options.damage_clips || options.data.is_some() || (enabled && !options.no_data))
+            .then(|| annotations::Session::create(options.data.take()))
+            .transpose()?;
     let automatic = options.restart || options.start;
     if automatic {
         restart::focus(window)?;
@@ -128,9 +134,10 @@ fn play_once(
     let automatic = options.restart || options.start;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
+    let damage_clips = options.damage_clips;
     let (annotations, writer) = data
         .as_ref()
-        .map(|session| annotations::Writer::start(&session.attempt(attempt)))
+        .map(|session| annotations::Writer::start(&session.attempt(attempt), damage_clips))
         .transpose()?
         .unzip();
     let mut startup = if options.start {
@@ -217,7 +224,7 @@ fn play_once(
                 detector = Some(gpu);
                 return Ok(false);
             }
-            let mut pixels = preview.as_ref().map(|_| vec![0; size.bytes()]);
+            let mut pixels = (preview.is_some() || damage_clips).then(|| vec![0; size.bytes()]);
             let scene = detector
                 .as_mut()
                 .unwrap()
@@ -285,6 +292,33 @@ fn play_once(
             // Keep startup, occlusion and terminal observations even on early returns.
             // Only enqueue after dispatch and after releasing the watchdog lock.
             if let Some(tx) = &annotations {
+                let packet = (damage_clips
+                    && focused
+                    && startup.is_none()
+                    && scene.fragments >= 0
+                    && scene.total_score < 0
+                    && fresh(timestamp, processed_us))
+                .then(|| Packet {
+                    format: Format {
+                        source: Size {
+                            width: actual.0,
+                            height: actual.1,
+                        },
+                        size,
+                    },
+                    // The gate's real key dispatches live in frames.csv.
+                    sample: Sample {
+                        timestamp_us: timestamp,
+                        observed_us: observed,
+                        edge: scene.edge,
+                        ..Sample::default()
+                    },
+                    rgba: if preview.is_some() {
+                        pixels.as_ref().unwrap().clone()
+                    } else {
+                        pixels.take().unwrap()
+                    },
+                });
                 annotations::Frame {
                     capture_us: timestamp,
                     observed_us: observed,
@@ -296,6 +330,7 @@ fn play_once(
                     last_key,
                     decision,
                     scene: scene.clone(),
+                    packet,
                 }
                 .submit(tx)?;
             }

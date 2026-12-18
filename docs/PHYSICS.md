@@ -76,7 +76,7 @@ new run would provide a stronger independent check.
 Errors are absolute. Percentiles use the nearest index in the sorted
 observations, counting from zero. Across both folds, the worst timing
 errors were 21.3 ms for jumps and 32.8 ms for grapples. The p95 vertical
-errors were 14.8 px over 858 jump samples and 37.7 px over 3,750 grapple
+errors were 14.8 px over 858 jump samples and 37.7 px over 3,749 grapple
 samples. The largest grapple error reached 82 px. The rotating sprite
 makes vertical clearance less certain than landing time.
 

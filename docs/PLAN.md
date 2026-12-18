@@ -8,7 +8,7 @@ screen and save the run for review.
 the RTX 4090. The [basic controller](PLAY.md) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
 opt-in. The [best automatic training score](PLAY.md#training-runs-with-automatic-restart)
-is 164,040 points, below the Phase 4 target of 200,000–300,000.
+is **247,995 points**, within the Phase 4 target of 200,000–300,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -158,8 +158,9 @@ replay. Both short annotated videos decoded successfully. Repeating CUDA
 detection on their 960 frames produced identical results with no
 buffer overflow. The four-second clip also played in the preview window.
 The live preview still needs a run against NIKKE. Regression cases cover
-gaps, green laser barriers, chandeliers, hook positions, coins, pickups,
-HP, fragments and Rush Mode. The lower contact point is an estimate.
+gaps, green laser barriers, tables, rabbits, chandeliers, hook positions,
+coins, pickups, blue and orange HP, fragments and Rush Mode. The lower
+contact point is an estimate.
 Require valid player and terrain observations before relying on them for
 planning. Both can disappear during the Rush transition.
 
@@ -212,7 +213,9 @@ Preview the chosen actions before enabling input. On focus loss, stale
 capture, an unrecognized screen, or an emergency stop, release any held
 input and suspend control.
 
-**Target milestone** — 200,000–300,000 points.
+**Milestone reached** — 247,995 points in one automatic training run
+against a target of 200,000–300,000. The [live results](PLAY.md#training-runs-with-automatic-restart)
+describe the last transfer and the limits of this single observation.
 
 **Validation** — [Decision replay](PLAY.md#replay-results) compares both
 manual runs with the controller. Future frames serve only to evaluate
@@ -349,7 +352,7 @@ after the event. Prioritize accurate landings and reliable timing.
 - [ ] Compare single holds, second presses and early releases at matched
       takeoff points. Check narrow platform and laser contact boundaries.
 - [ ] Correct inconsistent in-game distance and gold readings.
-- [ ] Label the chocolate pickup and calibrate its detector.
+- [x] Label the chocolate pickup and calibrate its detector.
 
 ## 9. Future milestone — CPU fallback
 

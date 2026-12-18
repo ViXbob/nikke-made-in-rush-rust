@@ -51,6 +51,7 @@ frames or reads Space.
 | Inspect a frame, export annotated video or read the CSV columns | [Replay](docs/REPLAY.md) |
 | Check decisions on recordings, preview live or arm automatic play | [Play](docs/PLAY.md) |
 | Inspect live detections, input timing and outcomes | [Per-frame annotations](docs/PLAY.md#per-frame-annotations) |
+| Save short gameplay clips around HP drops | [Damage clips](docs/PLAY.md#damage-clips) |
 | Predict a landing or repeat the two-run calibration | [Physics](docs/PHYSICS.md) |
 | Find the source, run tests or check local recordings | [Development](docs/DEVELOPMENT.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |

@@ -31,6 +31,8 @@ __device__ int pigment(uchar4 p, int y) {
     if (b > 170 && g >= 45 && b > g + 60 && r < 130) return FRAGMENT;
     if (b > 100 && r > 46 && 2 * g < r && b > r + 25) return SHIELD;
     if (r > 171 && g < 45 && b < 42) return MAGNET;
+    // Green outline around the chocolate bar. Its red wrapper is checked below.
+    if (r < 53 && g > 85 && b > 30 && 2 * b > g - 48 && 2 * b < g + 30) return CHOCOLATE;
     if (y >= 238 && y <= 347 && r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
     return 0;
 }
@@ -132,6 +134,13 @@ extern "C" __global__ void pickups(const uchar4* pixels, int w, int h, Scene* s,
                 blue += pigment(v(x + k, y + j), y + j) == FRAGMENT;
         if (width <= 18 && height >= 14 && height <= 27 && blue >= 11)
             add(s, MAGNET, x - 24, y - 17, x + 12, y + 19, 55 + blue * 2);
+    } else if (c.kind == CHOCOLATE && width >= 34 && width <= 46 && height >= 31 && height <= 43) {
+        int wrapper = 0;
+        for (int j = 0; j <= 11; ++j)
+            for (int k = -16; k <= -4; ++k)
+                wrapper += pigment(v(x + k, y + j), y + j) == MAGNET;
+        if (wrapper >= 12)
+            add(s, CHOCOLATE, x - 20, y - 19, x + 21, y + 20, 50 + wrapper);
     } else if (c.kind == HOOK && width >= 16 && width <= 34 && height >= 14 && height <= 33) {
         add(s, HOOK, x - 17, y - 16, x + 18, y + 17, 45 + c.count / 9);
     }
@@ -168,8 +177,43 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
                 green += p.y > 111 && p.y > p.x + 43 && p.y > p.z + 55;
             }
             c[i] = green >= 5;
+            // Both kinds of small obstacle stand on a broad black foot.
+            // A laser post ends above it. Coins do not reach this low.
+            int dark = 0;
+            for (int y = 590; y <= 593; ++y) dark += ink(v(x, y));
+            d[i] = dark >= 2;
         }
         __syncthreads();
+        if (tid == 3) {
+            int start = -1;
+            for (int i = 0; i <= WIDTH; ++i) {
+                if (i < WIDTH && d[i]) {
+                    if (start < 0) start = i;
+                    continue;
+                }
+                if (start < 0) continue;
+                int width = i - start, mid = (start + i) / 2;
+                start = -1;
+                if (width < 29 || width > 46 || !a[mid]) continue;
+                // The rabbit outline rises well above the tablecloth.
+                // Require a substantial red silhouette, even over dark scenery.
+                int high = 0, low = 0;
+                int x = mid + LEFT;
+                for (int u = max(LEFT, x - 22); u <= min(RIGHT - 1, x + 22); u += 2) {
+                    for (int y = 510; y < 579; y += 2) {
+                        uchar4 p = v(u, y);
+                        if (p.x >= 145 && p.y < 44 && p.z < 53) {
+                            if (y < 551) ++high;
+                            else ++low;
+                        }
+                    }
+                }
+                if (high >= 19 || low >= 35)
+                    add(s, OBSTACLE, x - 22, high >= 19 ? 510 : 553, x + 23, 596,
+                        50 + max(high, low));
+            }
+            return;
+        }
         if (tid >= 3) return;
         int* mask = tid == 0 ? a : tid == 1 ? b : c;
         int last = -99, start = -1, support = 0;

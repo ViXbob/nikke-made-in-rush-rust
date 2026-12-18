@@ -179,6 +179,73 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
 }
 
 #[test]
+fn orange_hp_is_left_aligned_and_distinct_from_rush() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![0; SIZE.bytes()];
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        pixels[4 * (y * 960 + x)..][..4].fill(255);
+    }
+    pixels[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
+    for (width, color, hp) in [
+        (146, [0, 132, 254, 255], 50),
+        (146, [254, 121, 0, 255], 50),
+        (124, [254, 121, 0, 255], 42),
+        (12, [254, 121, 0, 255], 4),
+        (279, [105, 168, 254, 255], -1),
+    ] {
+        let bar = &mut pixels[4 * (960 * 108 + 334)..][..292 * 4];
+        bar.fill(0);
+        bar.as_chunks_mut::<4>().0[..width].fill(color);
+        bar[287 * 4..][..4].copy_from_slice(&[254, 121, 0, 255]);
+        let s = gpu.detect(Input::Replay(&pixels), None)?;
+        assert_eq!((s.hp, s.rush), (hp, if hp < 0 { 100 } else { -1 }));
+    }
+    Ok(())
+}
+
+#[test]
+fn obstacle_and_chocolate_require_both_parts_of_each_sprite() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![60; SIZE.bytes()];
+    let mut paint = |x: usize, y: usize, color: [u8; 4]| {
+        pixels[(960 * y + x) * 4..][..4].copy_from_slice(&color);
+    };
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        paint(x, y, [255; 4]);
+    }
+    paint(425, 53, [205, 168, 52, 255]);
+    for x in 209..751 {
+        paint(x, 594, [148, 34, 30, 255]);
+        paint(x, 597, [239, 184, 67, 255]);
+    }
+    for x in 390..430 {
+        for y in 590..594 {
+            paint(x, y, [0; 4]);
+        }
+    }
+    for x in 530..571 {
+        for y in 400..439 {
+            if x == 530 || x == 570 || y == 400 || y == 438 {
+                paint(x, y, [2, 228, 102, 255]);
+            }
+        }
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    assert!(scene.find(OBSTACLE).is_none() && scene.find(CHOCOLATE).is_none());
+    for (x, y, w, h) in [(406, 560, 12, 16), (537, 422, 6, 6)] {
+        for u in x..x + w {
+            for v in y..y + h {
+                pixels[4 * (960 * v + u)..][..4].copy_from_slice(&[228, 9, 4, 255]);
+            }
+        }
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    point(&scene, OBSTACLE, 410, 574, 1);
+    point(&scene, CHOCOLATE, 550, 419, 1);
+    Ok(())
+}
+
+#[test]
 fn synthetic_cuda_components_and_terrain() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut rgba = vec![255; SIZE.bytes()];

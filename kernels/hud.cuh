@@ -268,11 +268,16 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     int hp = 0, boost = 0;
     for (int x = 334; x < 626; ++x) {
         uchar4 p = v(x, 108);
-        hp += p.z > 183 && p.y > 85 && p.x < 32;
+        // At half health the same gauge switches from blue to orange.
+        bool blue = p.z > 183 && p.y > 85 && p.x < 32;
+        bool orange = p.x > 205 && p.y >= 90 && p.y <= 155 && p.z < 40;
+        // A moving fragment can cross the empty gauge during a Rush wipe.
+        // Count the fill only while it is connected to the left end.
+        if (x - 334 <= hp + 1) hp += blue || orange;
         boost += p.z > 180 && p.y > 105 && p.x >= 32 && p.x < 155;
     }
     s->fragments = fragments;
-    if (boost > 12 || (!fragments && (v(320, 108).y > 215 || hp < 20))) {
+    if (boost > 12 || (!fragments && (v(320, 108).y > 215 || hp == 0))) {
         s->rush = min(100, (boost * 100 + 139) / 279);
         s->fragments = 4;
     } else {

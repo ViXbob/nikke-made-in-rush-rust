@@ -20,10 +20,14 @@ pub(crate) struct Motion {
 fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     let mut fixed = Vec::new();
     let mut pickups = Vec::new();
+    let mut bases = Vec::new();
     for &b in new {
         let out = match b.kind {
             ANCHOR | FLOOR | LASER => &mut fixed,
-            GOLD | SILVER | MAGNET | FRAGMENT | SHIELD => &mut pickups,
+            // Obstacle bases give us motion even on the first empty
+            // platform. Their edges jitter more than the coin centers.
+            OBSTACLE => &mut bases,
+            k if is_pickup(k) => &mut pickups,
             _ => continue,
         };
         for &a in old.iter().filter(|a| a.kind == b.kind) {
@@ -49,6 +53,9 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
         }
     }
     let mut shifts = if fixed.is_empty() { pickups } else { fixed };
+    if shifts.is_empty() {
+        shifts = bases;
+    }
     shifts.sort_unstable();
     shifts.get(shifts.len() / 2).copied()
 }

@@ -132,7 +132,7 @@ impl Decisions {
             let i = future.partition_point(|f| f.t < deadline);
             match future.get(i) {
                 Some(f) if f.active && f.t - deadline <= 0.050 => {
-                    if f.support.is_some() && f.laser_top.is_none() {
+                    if f.support.is_some() && f.laser_top.is_none() && !f.obstacle {
                         supported += 1;
                     } else {
                         println!(
@@ -144,7 +144,7 @@ impl Decisions {
             }
         }
         println!(
-            "Clear jump proposals: {supported}/{} with visible floor and no laser at predicted contact, {missing} unobserved",
+            "Clear jump proposals: {supported}/{} with visible floor and no laser or obstacle at predicted contact, {missing} unobserved",
             self.simple.len()
         );
     }

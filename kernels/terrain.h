@@ -8,7 +8,7 @@ static_assert(sizeof(Edge) == 16);
 // coordinate system. Rust converts boxes to normalized image coordinates.
 enum Kind {
     PLAYER = 1, FEET, FLOOR, GAP, LASER, ANCHOR, HOOK,
-    GOLD, SILVER, FRAGMENT, SHIELD, MAGNET, BUBBLE
+    GOLD, SILVER, FRAGMENT, SHIELD, MAGNET, BUBBLE, OBSTACLE, CHOCOLATE, KIND_COUNT
 };
 struct Mark { int kind, left, top, right, bottom, quality; };
 struct Scene {

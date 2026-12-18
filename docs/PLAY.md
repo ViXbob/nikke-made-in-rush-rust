@@ -35,6 +35,13 @@ by `frame`. Use the full sequence because `--frame` discards motion history.
   hook position. Blank `landing_x` and `clear` indicate no supported forecast.
 - `rush` requires a positive Rush gauge. `shield` tracks the visible bubble.
   `magnet_visible` reports a pickup. Active magnet duration is unknown.
+- `gold-arc` includes arcs made from gold, silver, fragments, shields,
+  magnets and chocolate. Any pickup can occupy the crest or a shoulder.
+  A mixed arc also needs both outer slopes. Neighbors at the height of the
+  peak suggest a coin grid and rule out the arc.
+- `obstacle` is a jump over a red table or rabbit detected directly
+  above the floor. Both arc and obstacle jumps require clear landing
+  space. Lasers and obstacles block the landing even on continuous floor.
 
 ## Replay results
 
@@ -46,18 +53,20 @@ proposal with the closest unused manual press of the same kind within
 
 | Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `real-01.rush` | 5,912 | 35 | 29 | 13 | 73 / 77 | 53 / 73 |
-| `real-02.rush` | 8,439 | 46 | 40 | 24 | 106 / 110 | 87 / 106 |
+| `real-01.rush` | 5,912 | 37 | 29 | 13 | 75 / 79 | 56 / 75 |
+| `real-02.rush` | 8,439 | 47 | 40 | 24 | 107 / 111 | 87 / 107 |
 
 The action columns count proposals. Of 234 recorded presses, the
 [Phase 3 classifier](PHYSICS.md#results) identified 197 and left 37
-unconfirmed. Of the 197, 179 matched a proposal. All 187 proposed
+unconfirmed. Of the 197, 182 matched a proposal. All 190 proposed
 presses had releases. Eight holds ended when the player disappeared.
 Release timing is less consistent than press timing.
 
-For 21 jumps the controller saw a clear landing at takeoff. At the first
-frame at or after predicted contact, all 21 showed floor under X = 287
-and no detected laser there. The other jumps included longer routes
+For 24 jumps the controller saw a clear landing at takeoff. At the first
+frame at or after predicted contact, all 24 showed floor under X = 287
+with no detected laser or obstacle there. Three of these jumps came from
+obstacles without a coin arc, at frames 91 and 181 of run 1 and frame
+91 of run 2. The other jumps included longer routes
 where a grapple may be needed. The controller waits for a moving hook
 on three consecutive observations, holds through the swing and considers
 a second chandelier on descent.
@@ -115,13 +124,29 @@ observed hook motion. A dash means the run had no transfer attempt.
 | Track the hook during brief occlusions | 164,040 | 30 | 20 / 21 | 1 / 1 |
 | Delay takeoff for long gaps with a gold arc | 68,670 | 17 | 9 / 10 | — |
 | Wait for a lower first shot on descent | 113,300 | 24 | 16 / 16 | — |
+| Recognize mixed arcs and small obstacles, retain motion through pose loss | **247,995** | 43 | 30 / 30 | 9 / 10 |
 
-All 140 automatic presses in these runs had matching releases. The
+All 223 automatic presses in these runs had matching releases. The
 164,040 run transferred successfully, then missed a first grapple at
 anchor X = 684. The 68,670 run missed a first grapple at X = 609.
-The final run returned to a platform after the last grapple and then
+The 113,300 run returned to a platform after the last grapple and then
 lost the player repeatedly. The exact cause of the fall is uncertain.
-These runs provide only one live observation of the revised transfer.
+
+The **247,995** run reached 1,851 m with 1,202 gold and 559 silver
+coins. The controller jumped two standalone obstacles and confirmed
+all 43 takeoffs. It saved 6,507 frame rows, 105,173 object rows and one
+[damage clip](#damage-clips). Both replay passes matched the original
+observations on all 41 clip frames. A separate read-only result check
+and screenshot confirmed the score after play stopped on a stationary
+scene. That stop leaves the automatic score field blank in `runs.csv`.
+
+On the last transfer a chocolate pickup restored HP from 52% to 62%.
+At frame 6476 the healing effect covered Ade's lower body. The hook
+was visible at the chandelier, but the feet were missing and the
+controller released Space before it had three latch observations.
+The hook kept moving with the chandelier while Ade descended into the
+gap. This single attempt cannot establish whether a longer hold would
+have saved the run.
 
 ## Preview live
 
@@ -151,7 +176,7 @@ Space controls both jump and grapple. Use `--key J` with `--send-input`
 for a remapped shared binding. A single letter A–Z or Space is supported.
 The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
-Space. Omit `--preview` to skip pixel readback and drawing.
+Space. Omit both `--preview` and `--damage-clips` to skip pixel readback.
 
 ## Start from the event menu
 
@@ -203,7 +228,8 @@ stable result for two seconds before starting another attempt.
 `play --send-input` saves CSV files automatically under
 `recordings/play-<time>-<process>/`. The terminal prints the path.
 Choose a new directory with `--data DIR` or disable this export with
-`--no-data`. Read-only play collects data only when given `--data`.
+`--no-data`. Read-only play collects data only with `--data` or
+`--damage-clips`.
 The following command observes the NIKKE window without sending input.
 
 ```powershell
@@ -250,8 +276,8 @@ Track IDs restart each attempt. A missing detection ends a track.
   play ends.
 
 A worker writes the files on a separate thread. If the disk fails or the
-four-second queue fills, the player stops and reports an incomplete
-export. With preview off, annotations require no pixel readback.
+queue fills, the player stops and reports an incomplete export. The
+queue holds 240 observations for CSVs alone or 60 with damage clips.
 
 To inspect the last observed grapple or transfer in PowerShell, select
 the frame first and then read the objects seen at that instant.
@@ -267,6 +293,41 @@ if ($shot) {
 }
 ```
 
+## Damage clips
+
+Add `--damage-clips` to any play command to save short, lossless
+recordings of the normalized NIKKE window. This enables annotations
+and conflicts with `--no-data`. The clips remain local and may contain
+account information. For a single automatic training attempt, use
+
+```powershell
+.\target\release\rush.exe play --send-input --restart --damage-clips --seconds 240
+```
+
+After two HP readings within one percentage point, a drop of at least
+five points saves up to 600 ms before the drop and 1.5 seconds after it.
+Another drop during a clip extends the same file. The worker records
+the first 12 drops per attempt. At 60 FPS one complete isolated event
+can use about 360 MB before compression. Focus loss, a break in gameplay,
+or a capture gap over 100 ms closes the current clip and clears history.
+
+`clips.csv` lists one row per drop. `start_frame`, `end_frame` and
+`hit_frame` index `frames.csv` and include both endpoints. Use
+`hit_in_clip` as the zero-based index for `replay --frame`. If there
+were no drops, the index contains only the header.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+$hit = Import-Csv "$run\clips.csv" | Select-Object -First 1
+if ($hit) {
+    .\target\release\rush.exe replay "$run\$($hit.file)" --frame $hit.hit_in_clip --annotated "$run\hit.png"
+}
+```
+
+The clips preserve the original frame timestamps. Use the run's CSVs
+for controller decisions and dispatched keys. The clip has no manual
+Space observations.
+
 ## Reading the live log
 
 The terminal prints decisions even in preview mode. During armed play,
@@ -281,6 +342,9 @@ blocks every new press. During an existing hold, `tracking-hook` means
 three fresh frames still show a latched hook moving left. This can sustain
 the hold for at most 350 ms from latch confirmation and never beyond the
 planned release. Losing the hook as well as the player releases the key.
+During damage flashes, fresh terrain and pickups can still supply scroll
+measurements. Ground jumps require three consecutive supported poses
+after the player reappears.
 
 Missing terrain releases the key. Focus loss, an unknown screen, a result
 card, a stale capture, a failed takeoff or an emergency stop ends armed play. A watchdog

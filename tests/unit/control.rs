@@ -44,6 +44,97 @@ fn jumping() -> Controller {
 }
 
 #[test]
+fn every_collectible_can_fill_the_crest_or_a_shoulder() {
+    let evaluate = |slots: [i32; 5], extra: Option<Mark>| {
+        let mut marks = vec![mark(FLOOR, 209, 751, 591)];
+        for (i, k) in slots.into_iter().enumerate() {
+            let dx = (i as i32 - 2) * 38;
+            marks.push(mark(k, 490 + dx, 522 + dx, 419 + dx.abs()));
+        }
+        marks.extend(extra);
+        let s = Scene::fixture(&marks);
+        takeoff(&s, 679., Some(project(&s, 679., 0.503, 0.05)), None, false)
+    };
+    for k in [GOLD, SILVER, FRAGMENT, MAGNET, SHIELD, CHOCOLATE] {
+        for i in 1..=3 {
+            let mut slots = [GOLD; 5];
+            slots[i] = k;
+            assert_eq!(
+                evaluate(slots, None),
+                Some("gold-arc"),
+                "kind {k}, slot {i}"
+            );
+        }
+    }
+    assert_eq!(
+        evaluate([GOLD, MAGNET, SHIELD, CHOCOLATE, FRAGMENT], None),
+        Some("gold-arc")
+    );
+    assert_eq!(evaluate([GOLD, BUBBLE, GOLD, GOLD, GOLD], None), None);
+    assert_eq!(evaluate([GOLD, MAGNET, GOLD, GOLD, HOOK], None), None);
+    assert_eq!(
+        evaluate([SILVER; 5], Some(mark(SILVER, 452, 484, 419))),
+        None
+    );
+    assert_eq!(
+        evaluate([GOLD; 5], Some(mark(OBSTACLE, 620, 660, 553))),
+        None
+    );
+}
+
+#[test]
+fn jumps_a_standalone_obstacle_only_with_a_clear_landing() {
+    let s = Scene::fixture(&[mark(FLOOR, 209, 751, 591), mark(OBSTACLE, 405, 450, 574)]);
+    let landing = project(&s, 510., 0.503, 0.05);
+    assert_eq!(
+        takeoff(&s, 510., Some(landing), None, false),
+        Some("obstacle")
+    );
+    assert_eq!(takeoff(&s, 510., None, None, false), None);
+    let blocked = project(&s, 510., 0.37, 0.05);
+    assert!(!blocked.clear);
+    assert_eq!(takeoff(&s, 510., Some(blocked), None, false), None);
+    let mut controller = Controller::default();
+    for i in 0..=20 {
+        let x = 640 - 10 * i;
+        let scene = Scene::fixture(&[
+            person(PLAYER, 540),
+            person(FEET, 590),
+            mark(FLOOR, 209, 751, 591),
+            mark(OBSTACLE, x - 22, x + 23, 553),
+        ]);
+        let d = tick(&mut controller, i, &scene);
+        if d.action.press() {
+            assert_eq!((d.action, d.reason), (Action::Jump, "obstacle"));
+            return;
+        }
+    }
+    panic!("no jump from standalone obstacle motion");
+}
+
+#[test]
+fn damage_occlusion_preserves_world_motion_but_requires_three_fresh_poses() {
+    let mut c = Controller::default();
+    for i in 0..=32 {
+        let x = 730 - 10 * i;
+        let visible = !(12..30).contains(&i);
+        let s = if visible {
+            approach(x)
+        } else {
+            Scene::fixture(&[mark(FLOOR, 209, x, 591), mark(GAP, x, 751, 591)])
+        };
+        let d = tick(&mut c, i, &s);
+        if !visible {
+            assert_eq!(d.reason, "lost-player");
+        }
+        if i >= 12 {
+            assert_eq!(d.frame.motion.speed.unwrap().round(), 600.);
+        }
+        assert_eq!(d.action, if i == 32 { Action::Jump } else { Action::Wait });
+    }
+}
+
+#[test]
 fn requires_a_whole_landing_window_on_one_supported_span() {
     let gap = Scene::fixture(&[
         mark(FLOOR, 209, 375, 591),

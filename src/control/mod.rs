@@ -174,9 +174,13 @@ impl Controller {
                 out.action = Action::Release;
             }
             self.flight = Flight::default();
-            self.scroll = Scroll::default();
+            // Damage flashes hide Ade while terrain keeps moving. Scroll
+            // expires old samples itself. Require a fresh pose after every loss.
+            if reason != "lost-player" {
+                self.scroll = Scroll::default();
+                self.still = 0;
+            }
             self.recent = [Frame::default(); 3];
-            self.still = 0;
             out.reason = reason;
             return out;
         }

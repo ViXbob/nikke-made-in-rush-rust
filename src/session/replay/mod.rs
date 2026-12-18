@@ -83,7 +83,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
     let mut rgba = vec![0; size.bytes()];
     let mut tracker = Tracker::default();
     let mut timings = Vec::new();
-    let mut coverage = [0usize; kind::BUBBLE as usize + 1];
+    let mut coverage = [0usize; kind::KIND_COUNT];
     let mut output = output::FrameOutput::open(&options, file.legacy)?;
     let mut decisions = options
         .decisions

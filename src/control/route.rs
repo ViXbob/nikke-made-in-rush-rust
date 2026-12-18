@@ -20,13 +20,15 @@ pub(super) fn project(scene: &Scene, speed: f64, remaining: f64, margin: f64) ->
         .iter()
         .any(|m| m.kind == FLOOR && m.left <= left && right < m.right)
         && !scene.objects().iter().any(|m| {
-            // A laser can reach the falling player before her feet touch the floor.
-            let extra = if m.kind == LASER {
+            // Raised hazards can reach Ade before her feet touch the floor.
+            let extra = if matches!(m.kind, LASER | OBSTACLE) {
                 (0.050 * speed).ceil() as i32
             } else {
                 0
             };
-            matches!(m.kind, GAP | LASER) && m.left <= right + extra && m.right > left - extra
+            matches!(m.kind, GAP | LASER | OBSTACLE)
+                && m.left <= right + extra
+                && m.right > left - extra
         });
     Landing { x, clear }
 }
@@ -57,25 +59,34 @@ pub(super) fn transfer_ready(anchor: i32, face: i32, speed: f64) -> bool {
     (305.0..=370.0).contains(&aligned_y)
 }
 
-fn gold_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
-    // The highest coin sits near the jump apex. Require both shoulders
-    // of the arc so a stray bright sprite cannot trigger a jump.
+fn arc_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
+    // Any collectible can replace a coin, including the highest one.
+    // A coin grid also has diagonal neighbors, but no isolated peak.
     marks
         .iter()
-        .filter(|m| m.kind == GOLD)
+        .filter(|m| is_pickup(m.kind))
         .filter_map(|m| {
             let (x, y) = m.center();
-            ((403..=435).contains(&y)
-                && (left..=right).contains(&x)
-                && [-1, 1].into_iter().all(|sign| {
-                    marks.iter().any(|side| {
-                        let (u, v) = side.center();
-                        side.kind == GOLD
-                            && (28..=48).contains(&((u - x) * sign))
-                            && (28..=48).contains(&(v - y))
-                    })
-                }))
-            .then_some(x)
+            if !(403..=435).contains(&y) || !(left..=right).contains(&x) {
+                return None;
+            }
+            let at = |dx, dy| {
+                marks.iter().find(|side| {
+                    let (u, v) = side.center();
+                    is_pickup(side.kind) && u.abs_diff(x + dx) <= 10 && v.abs_diff(y + dy) <= 10
+                })
+            };
+            let a = at(-38, 38)?;
+            let b = at(38, 38)?;
+            if at(-38, 0).is_some() || at(38, 0).is_some() {
+                return None;
+            }
+            // For mixed arcs require the slope to continue on both sides.
+            if [a, m, b].iter().any(|p| p.kind != GOLD) {
+                at(-76, 76)?;
+                at(76, 76)?;
+            }
+            Some(x)
         })
         .min()
 }
@@ -90,9 +101,22 @@ pub(super) fn takeoff(
     let hazard = scene
         .objects()
         .iter()
-        .filter(|m| matches!(m.kind, GAP | LASER) && m.right > ROOT_X)
+        .filter(|m| matches!(m.kind, GAP | LASER | OBSTACLE) && m.right > ROOT_X)
         .min_by_key(|m| m.left);
+    let target = ROOT_X + (0.27 * speed) as i32;
+    let arc_ready = || arc_crest(scene.objects(), target - 18, target + 44).is_some();
     if let Some(m) = hazard {
+        if m.kind == OBSTACLE {
+            // The table and rabbit can appear without coins. Aim to
+            // cross their centers near the apex, allowing for input delay.
+            if !landing.is_some_and(|l| l.clear && l.x >= m.right) {
+                return None;
+            }
+            if arc_ready() {
+                return Some("gold-arc");
+            }
+            return (m.center().0 <= target + 32).then_some("obstacle");
+        }
         let lead = f64::from(m.left - ROOT_X) / speed;
         let laser = m.kind == LASER;
         if lead > if laser { 0.280 } else { 0.220 } {
@@ -117,7 +141,7 @@ pub(super) fn takeoff(
             && m.right >= 746
             && anchor.is_none()
             && lead > 0.100
-            && gold_crest(scene.objects(), m.left, m.right).is_some_and(|x| x - m.left >= 2 * 38)
+            && arc_crest(scene.objects(), m.left, m.right).is_some_and(|x| x - m.left >= 2 * 38)
         {
             return None;
         }
@@ -126,10 +150,7 @@ pub(super) fn takeoff(
     if rush && anchor.is_some_and(|x| x >= 620) {
         return Some("rush-anchor");
     }
-    let target = ROOT_X + (0.27 * speed) as i32;
-    if landing.is_some_and(|l| l.clear)
-        && gold_crest(scene.objects(), target - 18, target + 44).is_some()
-    {
+    if landing.is_some_and(|l| l.clear) && arc_ready() {
         return Some("gold-arc");
     }
     None

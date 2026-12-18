@@ -61,6 +61,14 @@ pub mod kind {
     pub const SHIELD: i32 = 11;
     pub const MAGNET: i32 = 12;
     pub const BUBBLE: i32 = 13;
+    pub const OBSTACLE: i32 = 14;
+    pub const CHOCOLATE: i32 = 15;
+    pub const KIND_COUNT: usize = CHOCOLATE as usize + 1;
+
+    pub fn is_pickup(kind: i32) -> bool {
+        matches!(kind, GOLD | SILVER | FRAGMENT | SHIELD | MAGNET | CHOCOLATE)
+    }
+
     pub fn name(kind: i32) -> &'static str {
         match kind {
             PLAYER => "player",
@@ -76,6 +84,8 @@ pub mod kind {
             SHIELD => "shield",
             MAGNET => "magnet",
             BUBBLE => "bubble",
+            OBSTACLE => "obstacle",
+            CHOCOLATE => "chocolate",
             _ => "unknown",
         }
     }
