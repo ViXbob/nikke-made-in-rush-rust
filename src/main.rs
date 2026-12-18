@@ -1,7 +1,11 @@
 mod capture;
+#[cfg(test)]
+mod phase2_tests;
 mod recording;
 mod session;
 mod space;
+mod tracking;
+mod view;
 mod vision;
 
 use std::{path::PathBuf, time::Duration};
@@ -41,22 +45,22 @@ fn main() -> Result<()> {
             capture::game_window()?,
             Duration::from_secs(15),
             None,
+            || false,
             |frame| {
                 let size = Size::normalized(frame.width(), frame.height())?;
                 let mut rgba = vec![0; size.bytes()];
                 let mut live = Detector::new(size, Some(frame))?;
-                let edge = live.detect(Input::Live(frame), Some(&mut rgba))?;
+                let scene = live.detect(Input::Live(frame), Some(&mut rgba))?;
                 let replay = Detector::new(size, None)?.detect(Input::Replay(&rgba), None)?;
-                ensure!(
-                    edge == replay,
-                    "live and replay disagree: {edge:?} vs {replay:?}"
-                );
+                ensure!(scene == replay, "live and replay detections disagree");
                 println!(
-                    "{}x{} -> {}x{} live and replay: {edge:?}",
+                    "{}x{} -> {}x{} live and replay: {:?}, {} objects",
                     frame.width(),
                     frame.height(),
                     size.width,
-                    size.height
+                    size.height,
+                    scene.edge,
+                    scene.objects().len()
                 );
                 Ok(true)
             },
@@ -70,6 +74,7 @@ fn main() -> Result<()> {
                 capture::game_window()?,
                 Duration::from_secs(10),
                 None,
+                || false,
                 move |frame| {
                     frame.save_as_image(&output, ImageFormat::Png)?;
                     println!(

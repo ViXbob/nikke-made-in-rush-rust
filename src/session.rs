@@ -1,7 +1,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     mpsc::{self, TrySendError},
 };
 use std::thread;
@@ -13,7 +13,9 @@ use clap::Args;
 use crate::capture;
 use crate::recording::{self, Format, Packet, Recorder, Replay, Sample};
 use crate::space::Reader;
-use crate::vision::{Detector, Edge, Input, Size};
+use crate::tracking::Tracker;
+use crate::view::{self, Info, PreviewFrame, Viewer};
+use crate::vision::{Detector, Edge, Input, Size, kind};
 
 #[derive(Args)]
 pub struct CaptureOptions {
@@ -29,9 +31,15 @@ pub struct CaptureOptions {
     /// Wait up to five minutes for the first Space press in NIKKE. Include it in frame 0.
     #[arg(long, requires = "record", conflicts_with_all = ["wait_for_focus", "video_only"])]
     wait_for_space: bool,
+    /// End an active recording after NIKKE loses focus for five seconds.
+    #[arg(long, requires = "record")]
+    stop_on_blur: bool,
     /// Record frames without opening a Space reader.
     #[arg(long, requires = "record")]
     video_only: bool,
+    /// Show detections in a separate non-activating window.
+    #[arg(long)]
+    preview: bool,
 }
 
 #[derive(Args)]
@@ -49,9 +57,21 @@ pub struct ReplayOptions {
     /// Use the original intervals between frames.
     #[arg(long)]
     realtime: bool,
-    /// Fail if any selected detection differs from the recorded one.
+    /// Check the original platform edge against the stored Phase 1 result.
     #[arg(long)]
     verify: bool,
+    /// Run a second CUDA pass and check all current detections for repeatability.
+    #[arg(long)]
+    verify_scene: bool,
+    /// Export a row per detected object with track ID, bounds and velocity.
+    #[arg(long, value_name = "FILE")]
+    detections: Option<PathBuf>,
+    /// Save an annotated MP4, or an annotated PNG with --frame.
+    #[arg(long, value_name = "FILE", conflicts_with = "step")]
+    annotated: Option<PathBuf>,
+    /// Show the annotated replay at the recorded cadence.
+    #[arg(long,conflicts_with_all=["step","frame"])]
+    preview: bool,
     /// Export frame timestamps, observed Space state, and GPU results.
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
@@ -114,6 +134,14 @@ impl KeyStats {
 
 const FPS: u64 = 60;
 const ARM_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn away_for_five_seconds(away_since: &mut Option<Instant>, now: Instant, focused: bool) -> bool {
+    if focused {
+        *away_since = None;
+        return false;
+    }
+    now.duration_since(*away_since.get_or_insert(now)) >= Duration::from_secs(5)
+}
 
 // Windows can report the same presentation more than once. Use a fixed
 // 60 Hz timeline, skipping missed slots rather than queuing catch-up frames.
@@ -228,7 +256,22 @@ pub fn live(options: CaptureOptions) -> Result<()> {
     let mut focus_since = None;
     let timeline = input.as_ref().map(|reader| reader.timeline.clone());
     let mut pending = Vec::new();
-    let outcome = capture::run(window, timeout, input, move |frame| {
+    let mut tracker = Tracker::default();
+    let (preview, display) = options.preview.then(view::start).unzip();
+    // Keep the timer and focus check running even if a minimized game
+    // stops presenting frames. Time spent waiting for Space doesn't count.
+    let started = Arc::new(OnceLock::<Instant>::new());
+    let clock = started.clone();
+    let mut away_since = None;
+    let should_stop = move || {
+        let Some(start) = clock.get() else {
+            return false;
+        };
+        start.elapsed() >= duration
+            || (options.stop_on_blur
+                && away_for_five_seconds(&mut away_since, Instant::now(), capture::focused(window)))
+    };
+    let outcome = capture::run(window, timeout, input, should_stop, move |frame| {
         let start = Instant::now();
         let timestamp_us = u64::try_from(frame.timestamp()?.Duration)? / 10;
         let observed_us = capture::clock_us();
@@ -280,6 +323,7 @@ pub fn live(options: CaptureOptions) -> Result<()> {
         let mut stats = shared.lock().unwrap();
         if stats.callbacks == 0 {
             stats.first_us = observed_us;
+            started.get_or_init(Instant::now);
         }
         stats.last_us = observed_us;
         stats.callbacks += 1;
@@ -298,12 +342,37 @@ pub fn live(options: CaptureOptions) -> Result<()> {
             changes.clear();
         }
         pending.append(&mut changes);
-        let mut rgba = sender.as_ref().map(|_| vec![0u8; size.bytes()]);
-        let edge = detector
+        let mut rgba = (sender.is_some() || preview.is_some()).then(|| vec![0u8; size.bytes()]);
+        let scene = detector
             .as_mut()
             .unwrap()
             .detect(Input::Live(frame), rgba.as_deref_mut())?;
+        tracker.update(&scene, size, timestamp_us);
+        let edge = scene.edge;
         let elapsed = start.elapsed().as_micros() as u64;
+        if let Some(tx) = &preview {
+            let pixels = if sender.is_some() {
+                rgba.as_ref().unwrap().clone()
+            } else {
+                rgba.take().unwrap()
+            };
+            let info = Info::new(
+                stats.timestamps.len(),
+                observed_us - stats.first_us,
+                space,
+                true,
+                &tracker,
+            );
+            view::submit(
+                tx,
+                PreviewFrame {
+                    size,
+                    pixels,
+                    scene,
+                    info,
+                },
+            )?;
+        }
         stats.processing_us.push(elapsed);
         stats.timestamps.push(timestamp_us);
         if edge.support > 0 {
@@ -333,6 +402,11 @@ pub fn live(options: CaptureOptions) -> Result<()> {
         }
         Ok(stats.timestamps.len() as u64 >= duration.as_secs() * FPS)
     });
+    if let Some(handle) = display {
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("preview worker panicked"))??;
+    }
     if let Some(handle) = worker {
         handle
             .join()
@@ -352,7 +426,44 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
     let mut file = Replay::open(&options.file)?;
     let size = file.format.size;
     let mut detector = Detector::new(size, None)?;
+    if let Some(path) = &options.annotated {
+        let ext = if options.frame.is_some() {
+            "png"
+        } else {
+            "mp4"
+        };
+        ensure!(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case(ext)),
+            "use --annotated FILE.mp4 for a replay or --frame N --annotated FILE.png for one frame"
+        );
+        ensure!(!path.exists(), "{} already exists", path.display());
+    }
+    let (movie, still) = if options.frame.is_none() {
+        (options.annotated.as_deref(), None)
+    } else {
+        (None, options.annotated.as_deref())
+    };
+    let mut viewer = (options.preview || options.annotated.is_some())
+        .then(|| Viewer::new(options.preview, movie))
+        .transpose()?;
+    let mut recording_start = None;
     let mut rgba = vec![0; size.bytes()];
+    let mut tracker = Tracker::default();
+    let mut timings = Vec::new();
+    let mut coverage = [0usize; kind::BUBBLE as usize + 1];
+    let mut objects = options
+        .detections
+        .as_deref()
+        .map(recording::create_output)
+        .transpose()?
+        .map(BufWriter::new);
+    if let Some(out) = &mut objects {
+        writeln!(
+            out,
+            "frame,capture_us,track_id,kind,left,top,right,bottom,confidence,vx_px_s,vy_px_s"
+        )?;
+    }
     let mut csv = options
         .csv
         .as_deref()
@@ -362,7 +473,7 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
     if let Some(out) = csv.as_mut() {
         writeln!(
             out,
-            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us"
+            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us,metres,gold,silver,hp_pct,rush_pct,fragments,scroll_px_s,objects,overflow,total_score"
         )?;
     }
     let mut index = 0;
@@ -377,20 +488,65 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
         else {
             break;
         };
+        let elapsed = sample.timestamp_us - *recording_start.get_or_insert(sample.timestamp_us);
         if !select {
             index += 1;
             continue;
         }
         let (t0, start) = first.get_or_insert_with(|| (sample.timestamp_us, Instant::now()));
         let offset = sample.timestamp_us - *t0;
-        if options.realtime {
+        if options.realtime || options.preview {
             ensure!(
                 offset <= 3_600_000_000,
                 "recorded playback duration exceeds one hour"
             );
             thread::sleep(Duration::from_micros(offset).saturating_sub(start.elapsed()));
         }
-        let edge = detector.detect(Input::Replay(&rgba), None)?;
+        let before = Instant::now();
+        let scene = detector.detect(Input::Replay(&rgba), None)?;
+        if checked > 0 {
+            timings.push(before.elapsed().as_micros() as u64);
+        }
+        if options.verify_scene {
+            ensure!(
+                scene.overflow == 0,
+                "detection buffer full in frame {index}"
+            );
+            ensure!(
+                scene == detector.detect(Input::Replay(&rgba), None)?,
+                "CUDA scene changed on repeat at frame {index}"
+            );
+        }
+        tracker.update(&scene, size, sample.timestamp_us);
+        if let Some(v) = &mut viewer {
+            let observed = sample.space.filter(|&held| held || !file.legacy);
+            let info = Info::new(index, elapsed, observed, false, &tracker);
+            v.draw(&rgba, size, &scene, info, offset, still)?;
+        }
+        for (k, total) in coverage.iter_mut().enumerate().skip(1) {
+            *total += usize::from(scene.find(k as i32).is_some());
+        }
+        if let Some(out) = &mut objects {
+            for t in &tracker.tracks {
+                let m = t.mark;
+                let speed = t
+                    .velocity
+                    .map_or_else(|| ",".to_owned(), |(vx, vy)| format!("{vx},{vy}"));
+                writeln!(
+                    out,
+                    "{index},{},{},{},{},{},{},{},{},{speed}",
+                    sample.timestamp_us,
+                    t.id,
+                    kind::name(m.kind),
+                    m.left,
+                    m.top,
+                    m.right,
+                    m.bottom,
+                    m.quality
+                )?;
+            }
+        }
+        let edge = scene.edge;
         let matches = edge == sample.edge;
         checked += 1;
         hits += usize::from(edge.support > 0);
@@ -409,18 +565,64 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
             .collect::<Vec<_>>()
             .join("|");
         if let Some(out) = csv.as_mut() {
+            let val = |n: i32| if n < 0 { String::new() } else { n.to_string() };
             writeln!(
                 out,
-                "{index},{},{},{key},{},{},{},{},{matches},{events}",
+                "{index},{},{},{key},{},{},{},{},{matches},{events},{},{},{},{},{},{},{},{},{},{}",
                 sample.timestamp_us,
                 sample.observed_us,
                 edge.left,
                 edge.right,
                 edge.y,
-                edge.support
+                edge.support,
+                val(scene.metres),
+                val(scene.gold),
+                val(scene.silver),
+                val(scene.hp),
+                val(scene.rush),
+                val(scene.fragments),
+                tracker.scroll.map(|v| v.to_string()).unwrap_or_default(),
+                scene.objects().len(),
+                scene.overflow,
+                val(scene.total_score)
             )?;
         }
         if options.step || options.frame.is_some() {
+            if scene.total_score >= 0 {
+                println!("Total score {}", scene.total_score);
+            }
+            let reading = |n: i32| {
+                if n < 0 {
+                    "--".to_owned()
+                } else {
+                    n.to_string()
+                }
+            };
+            let gauge = if scene.rush >= 0 {
+                format!("Rush {}%", scene.rush)
+            } else if scene.hp >= 0 {
+                format!("HP {}%", scene.hp)
+            } else {
+                "HUD unavailable".to_owned()
+            };
+            println!(
+                "Distance {} m, gold {}, silver {}, {gauge}, fragments {}. {} objects.",
+                reading(scene.metres),
+                reading(scene.gold),
+                reading(scene.silver),
+                reading(scene.fragments),
+                scene.objects().len()
+            );
+            for mark in scene.objects() {
+                println!(
+                    "{} {:?} {}..{} q{}",
+                    kind::name(mark.kind),
+                    mark.center(),
+                    mark.left,
+                    mark.right,
+                    mark.quality
+                );
+            }
             println!(
                 "frame {index} @ {} us, Space {}, events=[{events}], {edge:?}, matches={matches}",
                 sample.timestamp_us,
@@ -444,6 +646,12 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
     if let Some(out) = csv.as_mut() {
         out.flush()?;
     }
+    if let Some(out) = objects.as_mut() {
+        out.flush()?;
+    }
+    if let Some(v) = viewer {
+        v.finish()?;
+    }
     ensure!(
         checked > 0,
         "no requested frames in {}",
@@ -454,6 +662,25 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
         size.width, size.height
     );
     keys.report(file.legacy);
+    if checked > 1 {
+        println!(
+            "Frames with detections  {}",
+            coverage
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(k, n)| format!("{} {n}", kind::name(k as i32)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
+            p99(timings)
+        );
+    }
+    if options.verify_scene {
+        println!("Identical CUDA scene results on both passes of {checked} frames.");
+    }
     ensure!(
         !options.verify || changed == 0,
         "replay verification failed"
@@ -464,6 +691,20 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brief_focus_changes_reset_the_early_stop_timer() {
+        let now = Instant::now();
+        let mut away = None;
+        let mut check = |seconds, focus| {
+            away_for_five_seconds(&mut away, now + Duration::from_secs(seconds), focus)
+        };
+        assert!(!check(0, false));
+        assert!(!check(4, true));
+        assert!(!check(5, false));
+        assert!(!check(9, false));
+        assert!(check(10, false));
+    }
 
     #[test]
     fn paces_144_hz_without_drift_or_repeated_timestamps() {
@@ -551,7 +792,7 @@ mod tests {
             replay
                 .next(Some(&mut pixels))?
                 .context("missing labeled frame")?;
-            let edge = gpu.detect(Input::Replay(&pixels), None)?;
+            let edge = gpu.detect(Input::Replay(&pixels), None)?.edge;
             if let Some((left, right)) = expected {
                 assert!(
                     edge.left.abs_diff(left) <= 3

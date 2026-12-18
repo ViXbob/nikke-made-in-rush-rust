@@ -1,0 +1,321 @@
+// Reference pixels are relative to the center of the calibrated game window.
+// The playfield stays centered as the width of the side margins changes.
+struct View {
+    const uchar4* pixels;
+    int w, h;
+    __device__ uchar4 operator()(int x, int y) const {
+        int u = (w * 370 + (x - 480) * h + 370) / 740;
+        int v = (y * h + 370) / 740;
+        if ((unsigned)u >= w || (unsigned)v >= h) return {};
+        return pixels[v * w + u];
+    }
+};
+
+__device__ void add(Scene* s, int kind, int l, int t, int r, int b, int quality) {
+    int i = atomicAdd(&s->count, 1);
+    if (i < 128) {
+        s->marks[i] = {kind, max(l, LEFT), t, min(r, RIGHT), b, min(100, quality)};
+    } else {
+        atomicAdd(&s->overflow, 1);
+    }
+}
+
+#include "hud.cuh"
+
+// Classify the colored interiors rather than the black outlines, which
+// often touch the rope, the character or an adjacent collectible.
+__device__ int pigment(uchar4 p, int y) {
+    int r = p.x, g = p.y, b = p.z;
+    if (r > 130 && g > 80 && r > g + 10 && g > b + 42 && 2 * g >= r && 5 * b < 3 * g) return GOLD;
+    if (r > 65 && g > 86 && b > 88 && b + 6 >= r && g >= r + 4 && b <= g + 30 && r + 58 >= g) return SILVER;
+    if (b > 170 && g >= 45 && b > g + 60 && r < 130) return FRAGMENT;
+    if (b > 100 && r > 46 && 2 * g < r && b > r + 25) return SHIELD;
+    if (r > 171 && g < 45 && b < 42) return MAGNET;
+    if (y >= 238 && y <= 347 && r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
+    return 0;
+}
+
+extern "C" __global__ void classify(const uchar4* pixels, int w, int h, Scene* s, Cell* cells) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= CELLS) return;
+    View v{pixels, w, h};
+    int x = LEFT + i % WIDTH, y = TOP + i / WIDTH;
+    int kind = s->fragments < 0 ? 0 : pigment(v(x, y), y);
+    cells[i] = {kind, i, 0, RIGHT, BOTTOM, 0, 0};
+}
+
+// Concurrent union-find. Links always decrease, even when two blocks
+// discover the same boundary at the same time.
+__device__ int root(Cell* cells, int i) {
+    for (;;) {
+        int p = atomicAdd(&cells[i].parent, 0);
+        if (p == i) return i;
+        int g = atomicAdd(&cells[p].parent, 0);
+        atomicMin(&cells[i].parent, g);
+        i = g;
+    }
+}
+__device__ void join(Cell* cells, int a, int b) {
+    if (cells[a].kind != cells[b].kind) return;
+    for (;;) {
+        a = root(cells, a);
+        b = root(cells, b);
+        if (a == b) return;
+        int hi = max(a, b);
+        if (atomicCAS(&cells[hi].parent, hi, min(a, b)) == hi) return;
+    }
+}
+extern "C" __global__ void link_cells(Cell* cells) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= CELLS || !cells[i].kind) return;
+    int x = i % WIDTH;
+    if (x) join(cells, i, i - 1);
+    if (i >= WIDTH) {
+        join(cells, i, i - WIDTH);
+        if (x && cells[i - 1].kind != cells[i].kind) join(cells, i, i - WIDTH - 1);
+        if (x + 1 < WIDTH && cells[i + 1].kind != cells[i].kind) join(cells, i, i - WIDTH + 1);
+    }
+}
+extern "C" __global__ void component_bounds(Cell* cells) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= CELLS || !cells[i].kind) return;
+    int j = i;
+    while (cells[j].parent != j)
+        j = cells[j].parent;
+    Cell& box = cells[j];
+    int x = LEFT + i % WIDTH, y = TOP + i / WIDTH;
+    atomicMin(&box.l, x);
+    atomicMax(&box.r, x);
+    atomicMin(&box.t, y);
+    atomicMax(&box.b, y);
+    atomicAdd(&box.count, 1);
+}
+
+__device__ bool ink(uchar4 p) {
+    return p.x < 37 && p.y < 34 && p.z < 40;
+}
+
+// A sparse annular template rejects the gold scenery and bright particle trails.
+__device__ int rim(View v, int x, int y) {
+    int hits = 0;
+    for (int k = 0; k < 8; ++k) {
+        int dx = (k % 4 == 0 ? 0 : (k < 4 ? 1 : -1));
+        int dy = (k % 4 == 2 ? 0 : (k >= 2 && k <= 5 ? 1 : -1));
+        int r = (dx && dy) ? 12 : 17;
+        hits += ink(v(x + dx * r, y + dy * r)) || ink(v(x + dx * (r + 1), y + dy * (r + 1)));
+    }
+    return hits;
+}
+extern "C" __global__ void pickups(const uchar4* pixels, int w, int h, Scene* s, Cell* cells) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= CELLS || cells[i].count < 95) return;
+    View v{pixels, w, h};
+    Cell c = cells[i];
+    int x = (c.l + c.r + 1) / 2, y = (c.t + c.b + 1) / 2;
+    int width = c.r - c.l + 1, height = c.b - c.t + 1;
+    if (c.kind == GOLD || c.kind == SILVER) {
+        if (width < 24 || width > 34 || height < 24 || height > 34 || c.count < 390) return;
+        int hits = rim(v, x, y);
+        if (hits >= 5) add(s, c.kind, x - 17, y - 17, x + 18, y + 18, hits * 7 + c.count / 16);
+    } else if (c.kind == FRAGMENT) {
+        if (c.count >= 165 && c.count <= 430 && width >= 15 && width <= 26 && height >= 18 && height <= 31 &&
+            y < 555)
+            add(s, FRAGMENT, x - 15, y - 18, x + 16, y + 19, c.count * 100 / 255);
+    } else if (c.kind == SHIELD) {
+        if (c.count >= 156 && width >= 18 && width <= 31 && height >= 20 && height <= 32)
+            add(s, SHIELD, x - 18, y - 19, x + 19, y + 19, c.count * 100 / 228);
+    } else if (c.kind == MAGNET) {
+        // The magnet has a scarlet right arm and a blue left arm.
+        int blue = 0;
+        for (int j = -9; j <= 4; j += 2)
+            for (int k = -20; k <= -5; k += 2)
+                blue += pigment(v(x + k, y + j), y + j) == FRAGMENT;
+        if (width <= 18 && height >= 14 && height <= 27 && blue >= 11)
+            add(s, MAGNET, x - 24, y - 17, x + 12, y + 19, 55 + blue * 2);
+    } else if (c.kind == HOOK && width >= 16 && width <= 34 && height >= 14 && height <= 33) {
+        add(s, HOOK, x - 17, y - 16, x + 18, y + 17, 45 + c.count / 9);
+    }
+}
+
+// Three independent blocks evaluate the floor, the ceiling and Ade. All
+// threads in a block take the same branch around synchronization points.
+extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* s) {
+    if (s->fragments < 0) return;
+    View v{pixels, w, h};
+    int tid = threadIdx.x;
+    __shared__ int a[WIDTH], b[WIDTH], c[WIDTH], d[WIDTH];
+    if (blockIdx.x == 0) {
+        for (int i = tid; i < WIDTH; i += blockDim.x) {
+            int x = i + LEFT;
+            uchar4 lip = v(x, 597), red = v(x, 594), trim = v(x, 604), base = v(x, 610);
+            uchar4 border = v(x, 625);
+            bool rim = lip.x >= 140 && lip.y >= 95 && lip.y > red.y + 37 && lip.y > trim.y + 40 &&
+                       red.x > red.y + 39 && base.x < 161 && red.y < 148 && border.x < 100;
+            // The lower ledge stays visible during the yellow jump spark.
+            bool ledge = base.x >= 46 && base.x <= 56 && base.y >= 26 && base.y <= 35 && trim.x > 60 &&
+                         trim.x < 80 && border.x <= 12 && border.y < 9;
+            // The animated Rush sheen can lift both the trim and the rim.
+            // Retain the span only where both gold bands still have contrast.
+            bool sheen = lip.y > 175 && lip.y > trim.y + 45 && v(x, 582).y > 155 &&
+                         v(x, 582).y > v(x, 586).y + 33 && base.x < 159;
+            a[i] = rim || ledge || sheen;
+            // Gaps require positive evidence for the exposed dark background.
+            // A missing rim alone can be a shield or the Rush wipe.
+            b[i] = lip.x > 6 && lip.x < 41 && lip.y < 29 && trim.x < 34 && base.x < 30 && base.y < 23;
+            int green = 0;
+            for (int y = 559; y < 573; ++y) {
+                uchar4 p = v(x, y);
+                green += p.y > 111 && p.y > p.x + 43 && p.y > p.z + 55;
+            }
+            c[i] = green >= 5;
+        }
+        __syncthreads();
+        if (tid >= 3) return;
+        int* mask = tid == 0 ? a : tid == 1 ? b : c;
+        int last = -99, start = -1, support = 0;
+        for (int i = 0; i <= WIDTH; ++i) {
+            bool hit = i < WIDTH && mask[i];
+            if (start != -1 && (i == WIDTH || i - last > (tid == 0 ? 24 : 5))) {
+                int size = last - start + 1;
+                if (support >= 10 && support * 2 >= size) {
+                    int quality = 100 * support / size;
+                    if (tid == 2)
+                        add(s, LASER, start + LEFT - 3, 553, last + LEFT + 4, 587, quality);
+                    else
+                        add(s, tid == 0 ? FLOOR : GAP, start + LEFT, 582, last + LEFT + 1, 600, quality);
+                }
+                start = -1;
+                support = 0;
+            }
+            if (hit) {
+                if (start < 0) start = i;
+                last = i;
+                ++support;
+            }
+        }
+    } else if (blockIdx.x == 1) {
+        // The chandelier's gold chain is centered between two heavy black
+        // outlines. Require the bright lamps below to reject hanging coins.
+        for (int i = tid; i < WIDTH; i += blockDim.x) {
+            int x = LEFT + i, chain = 0, lights = 0;
+            for (int y = 213; y <= 239; y += 2) {
+                uchar4 p = v(x, y);
+                chain += (p.x > 80 && p.y > 35 && p.x > p.z + 54 && p.z < 48) && ink(v(x - 4, y)) &&
+                         ink(v(x + 4, y));
+            }
+            for (int dx = -60; dx <= 60; dx += 30) {
+                if (x + dx < LEFT || x + dx >= RIGHT) continue;
+                for (int y = 283; y <= 297; y += 7) {
+                    uchar4 p = v(x + dx, y);
+                    lights += p.x > 187 && p.y > 143 && p.x > p.z + 25;
+                }
+            }
+            int divider = 0;
+            if (chain >= 5 && lights >= 3) {
+                // Gaps between two columns of coins can match the chain.
+                // Require a long vertical edge on a central lamp as well.
+                for (int side = -1; side <= 1; side += 2)
+                    for (int dx = 13; dx <= 17; ++dx) {
+                        int u = x + side * dx, dark = 0;
+                        if (u < LEFT || u >= RIGHT) continue;
+                        for (int y = 267; y < 303; y += 2)
+                            dark += ink(v(u, y));
+                        divider = max(divider, dark);
+                    }
+            }
+            a[i] = divider >= 5 ? chain * 6 + lights * 3 : 0;
+        }
+        __syncthreads();
+        for (int i = tid; i < WIDTH; i += blockDim.x) {
+            if (!a[i]) continue;
+            bool peak = true;
+            for (int j = max(0, i - 38); j <= min(WIDTH - 1, i + 38); ++j)
+                if (a[j] > a[i] || (a[j] == a[i] && j < i)) peak = false;
+            if (peak) add(s, ANCHOR, LEFT + i - 5, 282, LEFT + i + 6, 293, a[i]);
+        }
+    } else {
+        // Face colors stay stable as Ade rotates. Accumulate a vertical
+        // profile, then refine the dominant band with its pixel centroid.
+        __shared__ int hair[WIDTH], hx[WIDTH];
+        for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
+            int y = TOP + i, sx = 0, n = 0, cyan = 0, back = 0, sum = 0;
+            for (int x = 214; x <= 356; ++x) {
+                uchar4 p = v(x, y);
+                bool face = p.x >= 236 && p.x <= 249 && p.y >= 210 && p.y <= 224 && p.z >= 190 &&
+                            p.z <= 207 && p.y > p.z + 9;
+                bool warm = s->rush >= 0 && p.x >= 236 && p.y >= 208 && p.y <= 230 && p.z >= 182 &&
+                            p.z <= 210 && p.x >= p.y + 16 && p.y > p.z + 12;
+                if (x >= 239 && x <= 332 && (face || warm)) {
+                    n++;
+                    sx += x;
+                }
+                if (p.x >= 166 && p.x <= 174 && p.y >= 129 && p.y <= 135 && p.z >= 106 && p.z <= 112) {
+                    back++;
+                    sum += x;
+                }
+                cyan += p.y >= 211 && p.z > 226 && p.z > p.x + 70;
+            }
+            a[i] = n;
+            b[i] = sx;
+            c[i] = cyan;
+            hair[i] = back;
+            hx[i] = sum;
+        }
+        __syncthreads();
+        for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
+            int n = 0, back = 0;
+            for (int j = max(0, i - 12); j <= min(i + 12, BOTTOM - TOP - 1); ++j) {
+                n += a[j];
+                back += hair[j];
+            }
+            d[i] = (back << 16) | n;
+        }
+        __syncthreads();
+        if (tid) return;
+        int peak = 0, back = 0;
+        for (int i = 1; i < BOTTOM - TOP; ++i) {
+            if ((d[i] & 65535) > (d[peak] & 65535)) peak = i;
+            if ((d[i] >> 16) > (d[back] >> 16)) back = i;
+        }
+        int n = d[peak] & 65535;
+        bool turned = n < 49 && (d[back] >> 16) > 245;
+        if (turned) {
+            peak = back;
+            n = d[peak] >> 16;
+        }
+        if (n < 49 || n > (turned ? 610 : 235)) return;
+        int sx = 0, sy = 0, cyan = 0;
+        for (int j = max(0, peak - 12); j <= min(peak + 12, BOTTOM - TOP - 1); ++j) {
+            sx += turned ? hx[j] : b[j];
+            sy += (j + TOP) * (turned ? hair[j] : a[j]);
+        }
+        int x = sx / n, y = sy / n;
+        for (int j = max(0, peak - 81); j <= min(peak + 81, BOTTOM - TOP - 1); ++j)
+            cyan += c[j];
+        // Estimate the lower contact point from contiguous rows of dark
+        // costume ink. Clip the search before the platform's lower rim.
+        int fy = y + 8, fx = x, misses = 0, ink_count = 0;
+        for (int j = y - 3; j <= min(y + 57, 594); ++j) {
+            int hits = 0, sum = 0;
+            for (int u = max(x - 49, 233); u <= min(x + 45, 327); ++u) {
+                uchar4 p = v(u, j);
+                if (p.x < 21 && p.y < 21 && p.z < 25) {
+                    hits++;
+                    sum += u;
+                }
+            }
+            if (hits >= 3 && hits < 71) {
+                fy = j;
+                fx = sum / hits;
+                misses = 0;
+                ink_count += hits;
+            } else if (++misses >= (y > 526 ? 5 : 3))
+                break;
+        }
+        if (ink_count < 82) return;
+        int q = turned ? 75 : min(100, n * 100 / 126);
+        add(s, PLAYER, x - 22, y - 22, x + 23, y + 23, q);
+        if (fy >= y + 16) add(s, FEET, fx - 3, fy - 2, fx + 4, fy + 3, min(q, ink_count / 4));
+        if (cyan > 260) add(s, BUBBLE, x - 65, y - 61, x + 66, y + 70, min(100, cyan / 5));
+    }
+}

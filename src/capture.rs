@@ -115,6 +115,7 @@ pub fn run(
     window: Window,
     duration: Duration,
     mut input: Option<Reader>,
+    mut should_stop: impl FnMut() -> bool,
     mut on_frame: impl FnMut(&mut Frame<'_>) -> Result<bool> + Send + 'static,
 ) -> Result<()> {
     let seen = Arc::new(AtomicBool::new(false));
@@ -138,7 +139,7 @@ pub fn run(
     let mut first = None;
     while !session.is_finished() {
         if seen.load(Ordering::Acquire) {
-            if first.get_or_insert_with(Instant::now).elapsed() >= duration {
+            if first.get_or_insert_with(Instant::now).elapsed() >= duration || should_stop() {
                 session.stop()?;
                 return Ok(());
             }

@@ -4,7 +4,10 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=kernels/terrain.cu");
     println!("cargo:rerun-if-changed=kernels/interop.cpp");
+    println!("cargo:rerun-if-changed=src/view.cpp");
     println!("cargo:rerun-if-changed=kernels/terrain.h");
+    println!("cargo:rerun-if-changed=kernels/scene.cuh");
+    println!("cargo:rerun-if-changed=kernels/hud.cuh");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     let toolkit = PathBuf::from(
         std::env::var_os("CUDA_PATH").expect("CUDA_PATH must point to the CUDA toolkit"),
@@ -19,7 +22,18 @@ fn main() {
         .flag("/utf-8")
         .flag("/std:c++17")
         .file("kernels/interop.cpp")
+        .file("src/view.cpp")
         .compile("rush_interop");
+    for lib in [
+        "gdi32",
+        "user32",
+        "ole32",
+        "mfplat",
+        "mfreadwrite",
+        "mfuuid",
+    ] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
     println!("cargo:rustc-link-lib=cudart");
 
     // NVRTC compiles just the device code in-process. Only MSVC sees Win32

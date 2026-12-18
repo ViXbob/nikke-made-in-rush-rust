@@ -75,3 +75,5 @@ extern "C" __global__ void best_row(const Edge* rows, int h, Edge* best) {
         if (rows[y].support > winner.support) winner = rows[y];
     *best = winner;
 }
+
+#include "scene.cuh"

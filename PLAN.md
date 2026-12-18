@@ -9,10 +9,10 @@ capture and replay use the same kernels. Rust handles state tracking,
 physics, planning, and input. The first milestone is detecting a platform
 edge in a captured frame on the GPU.
 
-Phase 1 provides read-only capture and replay. The detector identifies
-the longest visible gold-and-red platform edge. Automated input and the
-700,000-point score are future milestones. See [README.md](README.md)
-for the commands and validation limits.
+Phase 2 adds CUDA scene detection, Rust motion tracking, annotated replay
+and a read-only preview. Two short clips and two longer manual runs provide
+test data. Automated input and the 700,000-point score are future milestones.
+See [README.md](README.md) for commands and validation limits.
 
 ## 1. Gameplay and scoring
 
@@ -108,8 +108,10 @@ delivery intervals.
 3. Map the texture, copy BGRA pixels to a device buffer, and unmap before
    D3D11 reuses the texture. Normalize to RGBA on the GPU. Feed these
    same pixels into the terrain detector during capture and replay.
-4. Return the detected span, height, and supporting pixel count to Rust.
-   Only read back pixels for recordings, snapshots, and verification.
+4. Return platform data, HUD readings and up to 128 object bounds and
+   match scores to Rust. Use capture timestamps to associate detections and
+   measure movement. Only read back pixels for recording, preview,
+   snapshots and verification.
 
 At startup, verify that a test frame reaches CUDA and produces a valid
 result. If CUDA or D3D11 interop fails, report the failing operation,
@@ -149,6 +151,24 @@ and offline replay.
   and false detections as regression cases.
 
 **Deliverable** — An annotated replay and a live detection preview.
+
+**Calibration status** — The same scene kernels now run on capture and
+replay. Both short annotated videos decoded successfully. Repeating CUDA
+detection on their 960 frames produced identical results with no
+buffer overflow. The four-second clip also played in the preview window.
+The live preview still needs a run against NIKKE. Regression cases cover
+gaps, green laser barriers, chandeliers, hook positions, coins, pickups,
+HP, fragments and Rush Mode. The lower contact point is an estimate.
+Require valid player and terrain observations before relying on them for
+planning. Both can disappear during the Rush transition.
+
+Two longer runs added 14,351 frames and 234 complete Space presses.
+Repeated CUDA passes matched on every frame with no buffer overflow.
+Both annotated videos decoded with the original frame counts.
+The result reader was calibrated on the first run (232,445) and read the
+second run correctly (370,275) without further tuning. It uses the total
+on the result card. Distance and gold occasionally decrease during play.
+Check the affected glyphs before using these counters in the planner.
 
 ### Phase 3 — Physics and latency calibration
 
@@ -330,7 +350,13 @@ after the event. Prioritize accurate landings and reliable timing.
       test recorded seven presses and six releases. The first press started
       frame 0 and Space remained down at the last frame. All 240 frames
       replayed with identical detections and consistent Space state.
-- [ ] Capture a separate complete run to validate the detector.
+- [x] Record two manual runs through the result screen and verify replay
+      against the stored platform detections on all 14,351 frames.
+- [x] Export and decode both Phase 2 replays. Check all 960 frames for
+      repeatable detections, counter progression and valid bounds.
+- [x] Calibrate final-score recognition and test it on a separate run.
+- [ ] Correct inconsistent in-game distance and gold readings.
+- [ ] Label the chocolate pickup and calibrate its detector.
 - [x] Confirm that the same CUDA detector locates the starting platform
       in live capture and replay. All 120 frames of the two-second paused
       test matched at 960 × 740, with the top edge at row 582.

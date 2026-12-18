@@ -15,13 +15,15 @@ struct Detector {
     int width, height, device = 0;
     cudaLibrary_t library = nullptr;
     cudaKernel_t normalize{}, find_rows{}, best_row{};
+    cudaKernel_t classify{}, connect{}, bounds{}, emit{}, landmarks{}, hud{};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11DeviceContext> context;
     cudaGraphicsResource* registration = nullptr;
     uchar4* bgra = nullptr;
     uchar4* rgba = nullptr;
     Edge* rows = nullptr;
-    Edge* best = nullptr;
+    Scene* scene = nullptr;
+    Cell* cells = nullptr;
 
     ~Detector() {
         cudaSetDevice(device);
@@ -29,7 +31,8 @@ struct Detector {
         if (bgra) cudaFree(bgra);
         if (rgba) cudaFree(rgba);
         if (rows) cudaFree(rows);
-        if (best) cudaFree(best);
+        if (scene) cudaFree(scene);
+        if (cells) cudaFree(cells);
         if (library) cudaLibraryUnload(library);
     }
 };
@@ -115,16 +118,23 @@ extern "C" const char* rush_create(int w, int h, ID3D11Texture2D* source, const 
     CHECK(cudaLibraryGetKernel(&d->normalize, d->library, "normalize"));
     CHECK(cudaLibraryGetKernel(&d->find_rows, d->library, "find_rows"));
     CHECK(cudaLibraryGetKernel(&d->best_row, d->library, "best_row"));
+    CHECK(cudaLibraryGetKernel(&d->classify, d->library, "classify"));
+    CHECK(cudaLibraryGetKernel(&d->connect, d->library, "link_cells"));
+    CHECK(cudaLibraryGetKernel(&d->bounds, d->library, "component_bounds"));
+    CHECK(cudaLibraryGetKernel(&d->emit, d->library, "pickups"));
+    CHECK(cudaLibraryGetKernel(&d->landmarks, d->library, "landmarks"));
+    CHECK(cudaLibraryGetKernel(&d->hud, d->library, "hud"));
     CHECK(cudaMalloc(&d->rgba, size_t(w) * h * sizeof(uchar4)));
     CHECK(cudaMalloc(&d->rows, h * sizeof(Edge)));
-    CHECK(cudaMalloc(&d->best, sizeof(Edge)));
+    CHECK(cudaMalloc(&d->scene, sizeof(Scene)));
+    CHECK(cudaMalloc(&d->cells, CELLS * sizeof(Cell)));
     return nullptr;
 }
 
 extern "C" void rush_destroy(Detector* d) { delete d; }
 
 extern "C" const char* rush_detect(Detector* d, ID3D11Texture2D* source,
-                                   const uchar4* input, uchar4* save, Edge* output) {
+                                   const uchar4* input, uchar4* save, Scene* output) {
     CHECK(cudaSetDevice(d->device));
     size_t bytes = size_t(d->width) * d->height * sizeof(uchar4);
     if (source && d->registration) {
@@ -136,9 +146,20 @@ extern "C" const char* rush_detect(Detector* d, ID3D11Texture2D* source,
     }
     void* rows[] = {&d->rgba, &d->width, &d->height, &d->rows};
     CHECK(cudaLaunchKernel(d->find_rows, d->height, 128, rows, d->width, nullptr));
-    void* best[] = {&d->rows, &d->height, &d->best};
+    CHECK(cudaMemset(d->scene, 0, sizeof(Scene)));
+    // Edge is the first field in Scene. Keep the stored Phase 1 result stable.
+    void* best[] = {&d->rows, &d->height, &d->scene};
     CHECK(cudaLaunchKernel(d->best_row, 1, 1, best, 0, nullptr));
-    CHECK(cudaMemcpy(output, d->best, sizeof(Edge), cudaMemcpyDeviceToHost));
+    void* args[] = {&d->rgba, &d->width, &d->height, &d->scene, &d->cells};
+    void* cells[] = {&d->cells};
+    int groups = (CELLS + 255) / 256;
+    CHECK(cudaLaunchKernel(d->hud, 1, 128, args, 0, nullptr));
+    CHECK(cudaLaunchKernel(d->landmarks, 3, 256, args, 0, nullptr));
+    CHECK(cudaLaunchKernel(d->classify, groups, 256, args, 0, nullptr));
+    CHECK(cudaLaunchKernel(d->connect, groups, 256, cells, 0, nullptr));
+    CHECK(cudaLaunchKernel(d->bounds, groups, 256, cells, 0, nullptr));
+    CHECK(cudaLaunchKernel(d->emit, groups, 256, args, 0, nullptr));
+    CHECK(cudaMemcpy(output, d->scene, sizeof(Scene), cudaMemcpyDeviceToHost));
     if (save) CHECK(cudaMemcpy(save, d->rgba, bytes, cudaMemcpyDeviceToHost));
     return nullptr;
 }

@@ -47,6 +47,103 @@ pub struct Edge {
     pub support: i32,
 }
 
+pub mod kind {
+    pub const PLAYER: i32 = 1;
+    pub const FEET: i32 = 2;
+    pub const FLOOR: i32 = 3;
+    pub const GAP: i32 = 4;
+    pub const LASER: i32 = 5;
+    pub const ANCHOR: i32 = 6;
+    pub const HOOK: i32 = 7;
+    pub const GOLD: i32 = 8;
+    pub const SILVER: i32 = 9;
+    pub const FRAGMENT: i32 = 10;
+    pub const SHIELD: i32 = 11;
+    pub const MAGNET: i32 = 12;
+    pub const BUBBLE: i32 = 13;
+    pub fn name(kind: i32) -> &'static str {
+        match kind {
+            PLAYER => "player",
+            FEET => "feet",
+            FLOOR => "floor",
+            GAP => "gap",
+            LASER => "laser",
+            ANCHOR => "anchor",
+            HOOK => "hook",
+            GOLD => "gold",
+            SILVER => "silver",
+            FRAGMENT => "fragment",
+            SHIELD => "shield",
+            MAGNET => "magnet",
+            BUBBLE => "bubble",
+            _ => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(C)]
+pub struct Mark {
+    pub kind: i32,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub quality: i32,
+}
+
+impl Mark {
+    pub fn center(self) -> (i32, i32) {
+        ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct Scene {
+    pub edge: Edge,
+    pub hp: i32,
+    pub rush: i32,
+    pub fragments: i32,
+    pub metres: i32,
+    pub gold: i32,
+    pub silver: i32,
+    pub total_score: i32,
+    count: i32,
+    pub overflow: i32,
+    marks: [Mark; 128],
+}
+const _: () = assert!(size_of::<Scene>() == 3124);
+
+impl Scene {
+    pub fn objects(&self) -> &[Mark] {
+        &self.marks[..self.count as usize]
+    }
+    pub fn find(&self, kind: i32) -> Option<Mark> {
+        self.objects().iter().copied().find(|m| m.kind == kind)
+    }
+    fn normalize(&mut self, size: Size) {
+        self.count = self.count.clamp(0, self.marks.len() as i32);
+        let (w, h) = (size.width as i32, size.height as i32);
+        let x = |u: i32| ((w * 370 + (u - 480) * h + 370) / 740).clamp(0, w);
+        let y = |v: i32| ((v * h + 370) / 740).clamp(0, h);
+        let marks = &mut self.marks[..self.count as usize];
+        for m in marks.iter_mut() {
+            m.left = x(m.left);
+            m.right = x(m.right);
+            m.top = y(m.top);
+            m.bottom = y(m.bottom);
+        }
+        // Atomic insertion order varies by GPU scheduling.
+        marks.sort_unstable();
+        if self.fragments < 0 {
+            self.gold = -1;
+            self.silver = -1;
+            self.metres = -1;
+        }
+    }
+}
+
 unsafe extern "C" {
     fn rush_create(
         w: i32,
@@ -61,7 +158,7 @@ unsafe extern "C" {
         source: *mut c_void,
         input: *const u8,
         save: *mut u8,
-        edge: *mut Edge,
+        scene: *mut Scene,
     ) -> *const c_char;
 }
 
@@ -112,7 +209,7 @@ impl Detector {
         Ok(detector)
     }
 
-    pub fn detect(&mut self, input: Input<'_>, save: Option<&mut [u8]>) -> Result<Edge> {
+    pub fn detect(&mut self, input: Input<'_>, save: Option<&mut [u8]>) -> Result<Scene> {
         let (source, pixels) = match input {
             Input::Live(frame) => (frame.as_raw_texture().as_raw(), ptr::null()),
             Input::Replay(data) => {
@@ -132,11 +229,13 @@ impl Detector {
         } else {
             ptr::null_mut()
         };
-        let mut edge = Edge::default();
+        // SAFETY: Scene contains only integers. A zeroed scene has no objects.
+        let mut scene: Scene = unsafe { std::mem::zeroed() };
         // SAFETY: all buffers have the exact size checked above, and detect
         // finishes copying before the frame and slice borrows expire.
-        check(unsafe { rush_detect(self.handle, source, pixels, out, &mut edge) })?;
-        Ok(edge)
+        check(unsafe { rush_detect(self.handle, source, pixels, out, &mut scene) })?;
+        scene.normalize(self.size);
+        Ok(scene)
     }
 }
 
@@ -172,7 +271,7 @@ mod tests {
         let mut detector = Detector::new(size, None)?;
         let mut pixels = vec![0; size.bytes()];
         assert_eq!(
-            detector.detect(Input::Replay(&pixels), None)?,
+            detector.detect(Input::Replay(&pixels), None)?.edge,
             Edge::default()
         );
         assert!(
@@ -197,7 +296,7 @@ mod tests {
                 }
                 if y == 205 {
                     assert_eq!(
-                        detector.detect(Input::Replay(&pixels), None)?,
+                        detector.detect(Input::Replay(&pixels), None)?.edge,
                         Edge::default()
                     );
                 }
@@ -208,7 +307,10 @@ mod tests {
                 y: 205,
                 support: 156,
             };
-            assert_eq!(detector.detect(Input::Replay(&pixels), None)?, expected);
+            assert_eq!(
+                detector.detect(Input::Replay(&pixels), None)?.edge,
+                expected
+            );
         }
         Ok(())
     }
