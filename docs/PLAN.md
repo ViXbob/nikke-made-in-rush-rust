@@ -4,10 +4,10 @@ The goal is to reach **700,000 points (70w) in one run** of MADE IN RUSH, the
 minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
 screen and save the run for review.
 
-**Phase 3** uses one CUDA vision pipeline for live capture
-and replay on the RTX 4090. Rust tracks motion and predicts landings using
-a [model calibrated on two manual runs](PHYSICS.md#results). The program
-is read-only. Planning and input control are future work.
+**Phase 4** uses one CUDA vision pipeline for live capture and replay on
+the RTX 4090. The [basic controller](PLAY.md) uses a
+[model calibrated on two manual runs](PHYSICS.md#results). Live input is
+opt-in. The automatic score milestone still needs a live run.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -93,7 +93,7 @@ delivery intervals.
 | Window capture | `windows-capture` and Direct3D 11 |
 | GPU vision | `cudarc` with `cuda-13020` and NVRTC at build time for `compute_89`, embedded PTX, and a D3D11 interop wrapper built with MSVC |
 | Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
-| Input | Observe Space presses and releases through Windows Raw Input while NIKKE has focus. Add a configurable jump and grapple binding and a stop hotkey in the control phase. |
+| Input | Record manual Space transitions through Windows Raw Input. The live controller uses a configurable jump and grapple key, F8 to arm and F12 to stop. |
 | Debugging and configuration | Current CLI and native preview, with `egui`, `tracing`, `serde` and TOML proposed for later phases |
 | Recording | Lossless LZ4 blocks of normalized RGBA pixels, frame timestamps, and timestamped Space events |
 
@@ -212,6 +212,10 @@ capture, an unrecognized screen, or an emergency stop, release any held
 input and suspend control.
 
 **Target milestone** — 200,000–300,000 points.
+
+**Validation** — [Decision replay](PLAY.md#replay-results) compares both
+manual runs with the controller. Future frames serve only to evaluate
+proposals. Confirm any automatic score on a separate live results screen.
 
 ### Phase 5 — Predictive planning
 

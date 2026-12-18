@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use crate::vision::{Mark, kind::*};
 
 #[derive(Default)]
-pub(super) struct Scroll {
+pub(crate) struct Scroll {
     previous: Vec<Mark>,
     last: Option<f64>,
     last_step: Option<i32>,
@@ -12,7 +12,7 @@ pub(super) struct Scroll {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub(super) struct Motion {
+pub(crate) struct Motion {
     pub step: Option<i32>,
     pub speed: Option<f64>,
 }

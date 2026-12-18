@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use rush::{physics, session};
 
 #[derive(Parser)]
-#[command(about = "Read-only NIKKE capture and CUDA replay")]
+#[command(about = "MADE IN RUSH capture, CUDA replay and optional automatic play")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -21,6 +21,8 @@ enum Command {
     CheckSpace,
     /// Run live GPU detection with optional recording.
     Capture(session::CaptureOptions),
+    /// Preview live decisions. Only --send-input followed by F8 can enable control.
+    Play(session::PlayOptions),
     /// Run the same GPU detector on a recording without opening the game.
     Replay(session::ReplayOptions),
     /// Fit motion on two independent manual runs and cross-check their landings.
@@ -33,6 +35,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::CheckSpace => session::check_space(),
         Command::Capture(options) => session::live(options),
+        Command::Play(options) => session::play(options),
         Command::Replay(options) => session::replay(options),
         Command::Calibrate(options) => physics::calibrate(options),
         Command::Predict(options) => physics::predict(options),

@@ -60,7 +60,7 @@ fn elevated(process: HANDLE) -> Result<bool> {
     Ok(info.TokenIsElevated != 0)
 }
 
-fn check_access(target: Window) -> Result<()> {
+pub(crate) fn check_access(target: Window) -> Result<()> {
     // SAFETY: GetCurrentProcess returns a borrowed pseudo-handle.
     if elevated(unsafe { GetCurrentProcess() })? {
         return Ok(());
@@ -75,7 +75,7 @@ fn check_access(target: Window) -> Result<()> {
     let game = unsafe { OwnedHandle::from_raw_handle(game) };
     ensure!(
         !elevated(game.as_raw_handle())?,
-        "NIKKE runs as administrator. This standard process can miss Space events. \
+        "NIKKE runs as administrator. This standard process may lack keyboard access. \
          Run both at standard permissions if possible, or run rush.exe from an administrator terminal. \
          For recording without Space, add --video-only to capture --record FILE."
     );

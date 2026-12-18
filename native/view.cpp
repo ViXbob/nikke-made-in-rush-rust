@@ -23,8 +23,10 @@ constexpr COLORREF bg = RGB(11, 16, 24), panel = RGB(18, 26, 38), line = RGB(46,
 
 struct Info {
     int index, ms, space, live, scroll, vy;
+    char decision[32], reason[32];
+    int armed, landing, clear;
 };
-static_assert(sizeof(Info) == 24);
+static_assert(sizeof(Info) == 100);
 
 struct Viewer {
     HDC dc = nullptr;
@@ -213,6 +215,13 @@ struct Viewer {
                 break;
             }
         }
+        if (info.landing >= 209 && info.landing < 751) {
+            int x = X + info.landing - 209, y = Y + 582 - 20;
+            COLORREF color = info.clear ? mint : gold;
+            rect(x - 2, y - 35, 5, 22, bg);
+            rect(x - 1, y - 34, 3, 22, color);
+            for (int j = 0; j < 9; ++j) rect(x - 8 + j, y - 13 + j, 17 - 2 * j, 1, color);
+        }
         RestoreDC(dc, saved);
 
         char tmp[64];
@@ -241,19 +250,27 @@ struct Viewer {
         pair(L, 352, "Scroll", info.scroll, " px/s");
         pair(L, 385, "Player match", first[PLAYER] ? first[PLAYER]->quality : INT_MIN, " / 100", mint);
         rect(L, 432, 238, 1, line);
-        label(L, 457, 0, muted, "MANUAL INPUT");
+        label(L, 457, 0, muted, info.live && info.decision[0] ? "PROPOSED INPUT" : "MANUAL INPUT");
         rect(L, 490, 238, 49, info.space == 1 ? mint : panel);
-        label(L + 14, 504, 1, info.space == 1 ? bg : white, "Space");
+        label(L + 14, 504, 1, info.space == 1 ? bg : white, info.live && info.decision[0] ? "Key" : "Space");
         label(L + 224, 506, 4, info.space == 1 ? bg : muted,
               info.space < 0    ? "UNKNOWN"
               : info.space == 1 ? "DOWN"
                                 : "UP",
               true);
-        label(L, 575, 0, muted, "VISIBLE EFFECTS");
-        pair(L, 608, "Shield", counts[BUBBLE], "", sky);
-        pair(L, 642, "Hook", counts[HOOK], "", gold);
+        if (info.decision[0]) {
+            label(L, 561, 0, info.armed ? pink : sky, info.armed ? "AUTO   /   F12 TO STOP" : "DECISION PREVIEW");
+            label(L, 589, 1, white, info.decision);
+            label(L, 621, 4, muted, info.reason);
+            pair(L, 650, "Landing X", info.landing < 0 ? INT_MIN : info.landing, "", info.clear ? mint : gold);
+        } else {
+            label(L, 575, 0, muted, "VISIBLE EFFECTS");
+            pair(L, 608, "Shield", counts[BUBBLE], "", sky);
+            pair(L, 642, "Hook", counts[HOOK], "", gold);
+        }
         rect(L, 692, 238, 1, line);
-        label(L, 712, 4, muted, "READ ONLY   /   60 FPS TARGET");
+        label(L, 712, 4, info.armed ? pink : muted,
+              info.armed ? "INPUT ENABLED" : "READ ONLY   /   60 FPS TARGET");
 
         label(R, 32, 0, gold, scene.total_score >= 0 ? "TOTAL SCORE" : "GAME HUD");
         if (scene.total_score >= 0)

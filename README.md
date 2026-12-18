@@ -3,9 +3,10 @@
 Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE. The goal is
 **700,000 points in one run**.
 
-**Phase 3 is read-only.** You can capture the NIKKE window, replay a manual
-run with detections, and predict jump and grapple landings. The program
-sends no input to the game.
+**Phase 4 adds basic automatic play.** Start with a
+[decision replay](docs/PLAY.md) to inspect proposed jumps, grapples and
+transfers. Capture and replay remain read-only. Live control requires
+`play --send-input` and a separate F8 press in NIKKE. F12 stops play.
 
 ## Build on Windows
 
@@ -46,6 +47,7 @@ frames or reads Space.
 | --- | --- |
 | Preview live detections, check Space or record manual play | [Capture](docs/CAPTURE.md) |
 | Inspect a frame, export annotated video or read the CSV columns | [Replay](docs/REPLAY.md) |
+| Check decisions on recordings, preview live or arm automatic play | [Play](docs/PLAY.md) |
 | Predict a landing or repeat the two-run calibration | [Physics](docs/PHYSICS.md) |
 | Find the source, run tests or check local recordings | [Development](docs/DEVELOPMENT.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |

@@ -1,10 +1,12 @@
 //! Commands and statistics shared by live capture and offline replay.
 mod checks;
 mod live;
+mod play;
 mod replay;
 
 pub use checks::{check, check_space, snapshot};
 pub use live::{CaptureOptions, run as live};
+pub use play::{PlayOptions, run as play};
 pub use replay::{ReplayOptions, run as replay};
 
 use crate::recording::Sample;

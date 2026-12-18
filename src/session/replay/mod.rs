@@ -1,4 +1,5 @@
 //! Replay timing, CUDA verification and optional export.
+mod decisions;
 mod output;
 
 use std::io;
@@ -48,6 +49,9 @@ pub struct ReplayOptions {
     /// Export frame timestamps, observed Space state, and GPU results.
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
+    /// Write a per-frame automatic play preview and compare manual timing. Never sends input.
+    #[arg(long, value_name = "FILE", conflicts_with = "frame")]
+    decisions: Option<PathBuf>,
 }
 
 pub fn run(options: ReplayOptions) -> Result<()> {
@@ -81,6 +85,11 @@ pub fn run(options: ReplayOptions) -> Result<()> {
     let mut timings = Vec::new();
     let mut coverage = [0usize; kind::BUBBLE as usize + 1];
     let mut output = output::FrameOutput::open(&options, file.legacy)?;
+    let mut decisions = options
+        .decisions
+        .as_deref()
+        .map(|path| decisions::Decisions::open(path, size))
+        .transpose()?;
     let mut index = 0;
     let mut keys = KeyStats::default();
     let mut first = None;
@@ -123,9 +132,16 @@ pub fn run(options: ReplayOptions) -> Result<()> {
             );
         }
         tracker.update(&scene, size, sample.timestamp_us);
+        let decision = decisions
+            .as_mut()
+            .map(|log| log.observe(&scene, &sample))
+            .transpose()?;
         if let Some(v) = &mut viewer {
             let observed = sample.space.filter(|&held| held || !file.legacy);
-            let info = Info::new(index, elapsed, observed, false, &tracker);
+            let mut info = Info::new(index, elapsed, observed, false, &tracker);
+            if let Some(d) = decision {
+                info = info.with_decision(d, false);
+            }
             v.draw(&rgba, size, &scene, info, offset, still)?;
         }
         for (k, total) in coverage.iter_mut().enumerate().skip(1) {
@@ -153,6 +169,9 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         index += 1;
     }
     output.finish()?;
+    if let Some(log) = decisions {
+        log.finish()?;
+    }
     if let Some(v) = viewer {
         v.finish()?;
     }

@@ -1,5 +1,6 @@
 //! API and command-line checks share a single Cargo integration test binary.
 mod cli;
+mod decisions;
 mod gameplay;
 mod vision;
 

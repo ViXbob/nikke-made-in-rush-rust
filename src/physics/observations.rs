@@ -10,14 +10,14 @@ use crate::{
     vision::{Detector, Input, Scene, Size, kind::*},
 };
 
-const REFERENCE: Size = Size {
+pub(crate) const REFERENCE: Size = Size {
     width: 960,
     height: 740,
 };
-pub(super) const ROOT_X: i32 = 287;
+pub(crate) const ROOT_X: i32 = 287;
 
-#[derive(Default)]
-pub(super) struct Frame {
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct Frame {
     pub t: f64,
     pub active: bool,
     pub motion: Motion,
@@ -30,7 +30,7 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    fn new(scene: &Scene, t: f64, focused: bool, scroll: &mut Scroll) -> Self {
+    pub(crate) fn new(scene: &Scene, t: f64, focused: bool, scroll: &mut Scroll) -> Self {
         let active = focused && scene.fragments >= 0;
         let position = |k| scene.find(k).map(|m| m.center());
         let floor = scene
@@ -70,20 +70,20 @@ pub(super) struct Run {
 }
 
 #[derive(Clone, Copy)]
-struct Press {
-    index: usize,
-    time: f64,
-    release: Option<f64>,
+pub(crate) struct Press {
+    pub index: usize,
+    pub time: f64,
+    pub release: Option<f64>,
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
-pub(super) enum Action {
+pub(crate) enum Action {
     Jump,
     Grapple,
     Unconfirmed,
 }
 
-pub(super) struct Trial {
+pub(crate) struct Trial {
     pub index: usize,
     pub action: Action,
     pub down: f64,
@@ -131,7 +131,7 @@ impl Trial {
 
 // A flying hook may cross the lamp row once even when the grab fails.
 // Require three observations on that row moving left together.
-fn attached(window: &[Frame]) -> bool {
+pub(crate) fn attached(window: &[Frame]) -> bool {
     let [a, b, c] = window else { return false };
     let [Some((x, _)), Some((y, _)), Some((z, _))] = [a.hook, b.hook, c.hook] else {
         return false;
@@ -196,7 +196,8 @@ fn classify(frames: &[Frame], press: Press, next: Option<&Press>) -> Trial {
     }
 }
 
-fn label(frames: &[Frame], presses: &[Press]) -> Vec<Trial> {
+/// Retrospective labels for calibration and scoring completed decision traces.
+pub(crate) fn label(frames: &[Frame], presses: &[Press]) -> Vec<Trial> {
     let mut trials: Vec<_> = presses
         .iter()
         .enumerate()

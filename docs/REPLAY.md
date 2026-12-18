@@ -6,6 +6,10 @@ local `.rush` file. Run these commands in a standard PowerShell from the
 repository root. Replay requires CUDA. You can close NIKKE.
 Choose a new path for each output file.
 
+For the automatic player, use [decision replay](PLAY.md) to add
+`--decisions FILE` to a full replay. This compares proposals with manual
+Space events without opening the game or sending input.
+
 ## Inspect a recording
 
 ```powershell

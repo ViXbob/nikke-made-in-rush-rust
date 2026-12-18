@@ -1,0 +1,91 @@
+//! Full, offline action traces. No live command or OS key dispatch.
+use std::fs;
+use std::process::Command;
+
+use anyhow::Result;
+
+#[test]
+#[ignore = "requires both local manual runs and CUDA"]
+fn decision_replays() -> Result<()> {
+    for (name, expected, minimum) in [
+        ("real-01", 5912, [30, 25, 9]),
+        ("real-02", 8439, [40, 32, 18]),
+    ] {
+        let input = format!("recordings/{name}.rush");
+        let path = format!("target/{name}-decisions-{}.csv", std::process::id());
+        let result = Command::new(env!("CARGO_BIN_EXE_rush"))
+            .args(["replay", &input, "--decisions", &path])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let trace = fs::read_to_string(&path)?;
+        fs::remove_file(&path)?;
+        let summary = String::from_utf8(result.stdout)?;
+        assert!(summary.contains("held at end: false"), "{summary}");
+        assert!(
+            summary.contains("Releases within 100 ms on matched presses"),
+            "{summary}"
+        );
+        assert!(
+            !summary.contains("No clear platform at predicted contact"),
+            "{summary}"
+        );
+        let mut pressed = None;
+        let mut counts = [0; 3];
+        let mut clear_jumps = 0;
+        let mut results = false;
+        let mut interruptions = 0;
+        assert_eq!(trace.lines().count(), expected + 1);
+        for (i, line) in trace.lines().skip(1).enumerate() {
+            let row: Vec<_> = line.split(',').collect();
+            assert_eq!(row[0].parse::<usize>()?, i);
+            let now = row[1].parse::<u64>()?;
+            let (state, action) = (row[2], row[3]);
+            let down = row[5] == "true";
+            results |= state == "GameOver";
+            if results || state == "Suspended" {
+                assert!(!down, "{name} frame {i} held during {state}");
+                interruptions += usize::from(action == "Release");
+            }
+            match action {
+                "Jump" | "Grapple" | "Transfer" => {
+                    assert!(pressed.replace(now).is_none(), "second press at {i}");
+                    assert!(!row[6].is_empty(), "no speed evidence at frame {i}");
+                    if action == "Jump" {
+                        counts[0] += 1;
+                        clear_jumps += usize::from(row[9] == "true");
+                        if row[4] == "gold-arc" {
+                            assert_eq!(row[9], "true");
+                        }
+                    } else {
+                        assert!(!row[7].is_empty(), "missing chandelier at {i}");
+                        counts[if action == "Transfer" { 2 } else { 1 }] += 1;
+                    }
+                }
+                "Release" => {
+                    let start = pressed.take().expect("release without press");
+                    assert!(now - start <= 920_000, "unbounded hold at frame {i}");
+                }
+                "Wait" => assert!(!down),
+                "Hold" => assert!(down),
+                _ => panic!("unknown action {action}"),
+            }
+            assert_eq!(down, pressed.is_some());
+        }
+        assert!(results && interruptions > 0 && pressed.is_none(), "{name}");
+        assert!(
+            clear_jumps >= 9
+                && summary.contains(&format!(
+                    "Clear jump proposals: {clear_jumps}/{clear_jumps} "
+                )),
+            "{summary}"
+        );
+        for (actual, lower) in counts.into_iter().zip(minimum) {
+            assert!(actual >= lower, "{name} missing route decisions {counts:?}");
+        }
+    }
+    Ok(())
+}

@@ -243,3 +243,7 @@ pub enum Input<'a> {
     Live(&'a Frame<'a>),
     Replay(&'a [u8]),
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/vision.rs"]
+mod fixtures;

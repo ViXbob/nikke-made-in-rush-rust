@@ -1,9 +1,8 @@
 # MADE IN RUSH
 
 The [project plan](docs/PLAN.md) targets 700,000 points in one run.
-Phase 3 is read-only. It captures the NIKKE window, detects objects on
-CUDA and predicts landings. Automated input and a CPU vision fallback
-are future work.
+Phase 4 shares one CUDA detector and one Rust decision engine between
+replay and live play. A CPU vision fallback is future work.
 
 ## Build and test
 
@@ -38,6 +37,9 @@ and physics regressions.
 
 ## Workflow
 
+- Test [automatic play](docs/PLAY.md) on both recordings first. Keep
+  `src/control/` independent of manual key data and Windows input.
+  Live input is opt-in through `play --send-input` and F8. F12 stops it.
 - Prefer [replay](docs/REPLAY.md) for debugging. For [live capture](docs/CAPTURE.md),
   observe Space only while NIKKE has focus. Jump and grapple both use Space.
   The recorder needs matching Windows privileges to read it.

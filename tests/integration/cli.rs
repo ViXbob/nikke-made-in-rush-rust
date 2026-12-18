@@ -46,3 +46,25 @@ fn rejects_step_and_preview_before_opening_a_replay() {
         "{error}"
     );
 }
+
+#[test]
+fn input_is_exclusive_to_play_and_decisions_require_a_sequence() {
+    for args in [
+        &["replay", "missing.rush", "--send-input"][..],
+        &["capture", "--send-input"],
+        &[
+            "replay",
+            "missing.rush",
+            "--decisions",
+            "unused.csv",
+            "--frame",
+            "0",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rush"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

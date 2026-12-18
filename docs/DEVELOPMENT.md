@@ -16,7 +16,8 @@ nikke-coin-rush-rust/
 ├── src/
 │   ├── main.rs        # CLI parsing and command dispatch
 │   ├── lib.rs         # Shared library entry point
-│   ├── session/       # Live recording, replay, export and checks
+│   ├── session/       # Capture, replay, guarded live play and export
+│   ├── control/       # Shared movement states and route decisions
 │   ├── capture.rs     # Window selection, D3D11 frames and timestamps
 │   ├── space.rs       # Focused Space events
 │   ├── recording.rs   # Recording format, reader and writer
@@ -104,6 +105,9 @@ Rush wipe, HUD counters in the short clips and the result cards from the
 two longer runs. The physics regression also refits
 the model on both runs and checks the built-in coefficients and timing
 allowances. See [Physics](PHYSICS.md#refit-and-validate) to repeat the fit.
+The [decision regression](../tests/integration/decisions.rs) runs the
+read-only CLI on both long recordings and checks the proposed key
+transitions, suspension behavior and landing evidence.
 
 | Clip | Frames | Player | Contact point | Frames with a gap | Frames with a laser |
 | --- | ---: | ---: | ---: | ---: | ---: |

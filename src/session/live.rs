@@ -46,7 +46,7 @@ pub struct CaptureOptions {
 }
 
 #[derive(Default)]
-struct Stats {
+pub(super) struct Stats {
     callbacks: usize,
     stale: usize,
     first_us: u64,
@@ -72,14 +72,14 @@ fn away_for_five_seconds(away_since: &mut Option<Instant>, now: Instant, focused
 // Windows can report the same presentation more than once. Use a fixed
 // 60 Hz timeline, skipping missed slots rather than queuing catch-up frames.
 #[derive(Default)]
-struct Cadence {
+pub(super) struct Cadence {
     origin: Option<u64>,
     latest: Option<u64>,
     next_slot: u64,
 }
 
 impl Cadence {
-    fn take(&mut self, timestamp: u64, stats: &mut Stats) -> bool {
+    pub(super) fn take(&mut self, timestamp: u64, stats: &mut Stats) -> bool {
         if self.latest.is_some_and(|last| timestamp <= last) {
             stats.stale += 1;
             return false;

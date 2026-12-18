@@ -7,6 +7,8 @@ mod observations;
 mod reference;
 
 pub use calibration::{Options, calibrate};
+pub(crate) use motion::Scroll;
+pub(crate) use observations::{Action, Frame, Press, REFERENCE, ROOT_X, attached, label};
 
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -74,10 +76,9 @@ pub struct Forecast {
     hook_x: Option<f64>,
 }
 
-pub fn predict(options: Forecast) -> Result<()> {
+/// Apply the same support limits and timing margins to control and the CLI.
+fn forecast(speed: f64, hook: Option<f64>) -> Result<(Prediction, f64)> {
     use reference::*;
-    let speed = options.speed;
-    let hook = options.hook_x;
     let (margin, range) = if let Some(x) = hook {
         ensure!(
             HOOK.contains(&x),
@@ -91,10 +92,25 @@ pub fn predict(options: Forecast) -> Result<()> {
         range.contains(&speed),
         "speed outside the calibrated range {range:?}"
     );
-    let model = CALIBRATED;
-    let p = model
+    let p = CALIBRATED
         .predict(Some(speed), hook)
         .ok_or_else(|| anyhow::anyhow!("invalid prediction"))?;
+    Ok((p, margin))
+}
+
+pub(crate) fn landing(speed: f64, hook: Option<i32>) -> Option<(f64, f64)> {
+    forecast(speed, hook.map(f64::from))
+        .ok()
+        .map(|(p, margin)| (p.seconds, margin))
+}
+
+pub fn predict(options: Forecast) -> Result<()> {
+    let Forecast {
+        speed,
+        hook_x: hook,
+    } = options;
+    let model = reference::CALIBRATED;
+    let (p, margin) = forecast(speed, hook)?;
     let start = if hook.is_some() {
         "confirmed attachment"
     } else {
