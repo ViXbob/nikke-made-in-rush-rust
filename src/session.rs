@@ -12,6 +12,7 @@ use clap::Args;
 
 use crate::capture;
 use crate::recording::{self, Format, Packet, Recorder, Replay, Sample};
+use crate::space::Reader;
 use crate::vision::{Detector, Edge, Input, Size};
 
 #[derive(Args)]
@@ -19,12 +20,18 @@ pub struct CaptureOptions {
     /// Seconds of capture. Output files can grow by 170 MB/s at 960x740.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=600))]
     seconds: u32,
-    /// Save normalized frames and focused Space samples to a new local .rush file.
+    /// Save normalized frames and focused Space events to a new local .rush file.
     #[arg(long, value_name = "FILE")]
     record: Option<PathBuf>,
     /// Wait up to five minutes, then start after two seconds of NIKKE focus.
     #[arg(long, requires = "record")]
     wait_for_focus: bool,
+    /// Wait up to five minutes for the first Space press in NIKKE. Include it in frame 0.
+    #[arg(long, requires = "record", conflicts_with_all = ["wait_for_focus", "video_only"])]
+    wait_for_space: bool,
+    /// Record frames without opening a Space reader.
+    #[arg(long, requires = "record")]
+    video_only: bool,
 }
 
 #[derive(Args)]
@@ -67,20 +74,39 @@ struct Stats {
 struct KeyStats {
     focused: usize,
     down: usize,
+    presses: usize,
+    releases: usize,
 }
 
 impl KeyStats {
-    fn observe(&mut self, state: Option<bool>) {
-        self.focused += usize::from(state.is_some());
-        self.down += usize::from(state == Some(true));
+    fn observe(&mut self, sample: &Sample) {
+        self.focused += usize::from(sample.space.is_some());
+        self.down += usize::from(sample.space == Some(true));
+        for change in &sample.changes {
+            if change.down {
+                self.presses += 1;
+            } else {
+                self.releases += 1;
+            }
+        }
     }
 
-    fn report(self) {
+    fn report(self, legacy: bool) {
+        if self.focused == 0 && self.presses + self.releases == 0 {
+            println!("No Space observations for these frames.");
+            return;
+        }
         println!(
             "Space detected in {} of {} focused frames",
             self.down, self.focused
         );
-        if self.down == 0 {
+        if !legacy {
+            println!(
+                "Space transitions: {} presses, {} releases",
+                self.presses, self.releases
+            );
+        }
+        if self.down + self.presses + self.releases == 0 {
             println!("No confirmed Space events. Key timing is unavailable for this clip.");
         }
     }
@@ -160,19 +186,19 @@ fn write_recording(path: PathBuf, packets: mpsc::Receiver<Packet>) -> Result<()>
         return Ok(());
     };
     let mut keys = KeyStats::default();
-    keys.observe(first.sample.space);
+    keys.observe(&first.sample);
     let file = recording::create_output(&path)?;
     let mut writer = Recorder::new(BufWriter::new(file), first.format)?;
     writer.append(&first)?;
     let mut count = 1;
     for packet in packets {
-        keys.observe(packet.sample.space);
+        keys.observe(&packet.sample);
         writer.append(&packet)?;
         count += 1;
     }
     writer.finish()?;
     println!("Saved {count} frames to {}", path.display());
-    keys.report();
+    keys.report(false);
     Ok(())
 }
 
@@ -181,8 +207,12 @@ pub fn live(options: CaptureOptions) -> Result<()> {
     let duration = Duration::from_secs(options.seconds.into());
     let mut worker = None;
     let mut sender = None;
+    let mut input = None;
     if let Some(path) = options.record {
         ensure!(!path.exists(), "{} already exists", path.display());
+        if !options.video_only {
+            input = Some(Reader::new(window)?);
+        }
         let (tx, rx) = mpsc::sync_channel(6);
         worker = Some(thread::spawn(move || write_recording(path, rx)));
         sender = Some(tx);
@@ -191,12 +221,14 @@ pub fn live(options: CaptureOptions) -> Result<()> {
     let shared = Arc::clone(&stats);
     let mut detector = None;
     let mut cadence = Cadence::default();
-    let mut armed = options.wait_for_focus;
+    let mut armed = options.wait_for_focus || options.wait_for_space;
     let timeout =
         duration + Duration::from_secs(1) + if armed { ARM_TIMEOUT } else { Duration::ZERO };
     let mut ready_at = None;
     let mut focus_since = None;
-    let outcome = capture::run(window, timeout, move |frame| {
+    let timeline = input.as_ref().map(|reader| reader.timeline.clone());
+    let mut pending = Vec::new();
+    let outcome = capture::run(window, timeout, input, move |frame| {
         let start = Instant::now();
         let timestamp_us = u64::try_from(frame.timestamp()?.Duration)? / 10;
         let observed_us = capture::clock_us();
@@ -215,21 +247,32 @@ pub fn live(options: CaptureOptions) -> Result<()> {
             );
             if armed {
                 ready_at = Some(Instant::now());
-                println!("Armed for five minutes. Activate NIKKE for two seconds to start.");
+                if options.wait_for_space {
+                    timeline.as_ref().unwrap().take();
+                    println!("Armed for five minutes. Press Space in NIKKE to start.");
+                } else {
+                    println!("Armed for five minutes. Activate NIKKE for two seconds to start.");
+                }
             }
             return Ok(false);
         }
         if armed {
             ensure!(
                 ready_at.unwrap().elapsed() < ARM_TIMEOUT,
-                "timed out waiting for NIKKE to stay active for two seconds"
+                "timed out waiting for the recording trigger"
             );
-            if !capture::focused(window) {
-                focus_since = None;
-                return Ok(false);
-            }
-            if focus_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(2) {
-                return Ok(false);
+            if options.wait_for_space {
+                if !timeline.as_ref().unwrap().ready_on_press() {
+                    return Ok(false);
+                }
+            } else {
+                if !capture::focused(window) {
+                    focus_since = None;
+                    return Ok(false);
+                }
+                if focus_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(2) {
+                    return Ok(false);
+                }
             }
             armed = false;
             println!("Recording started.");
@@ -246,7 +289,15 @@ pub fn live(options: CaptureOptions) -> Result<()> {
         if !cadence.take(timestamp_us, &mut stats) {
             return Ok(false);
         }
-        let space = sender.as_ref().and_then(|_| capture::space_down(window));
+        let (space, mut changes) = timeline
+            .as_ref()
+            .map(|keys| keys.take())
+            .unwrap_or_default();
+        if stats.timestamps.is_empty() && !options.wait_for_space {
+            // Carry through a held Space but exclude taps during warm-up/arming.
+            changes.clear();
+        }
+        pending.append(&mut changes);
         let mut rgba = sender.as_ref().map(|_| vec![0u8; size.bytes()]);
         let edge = detector
             .as_mut()
@@ -266,13 +317,17 @@ pub fn live(options: CaptureOptions) -> Result<()> {
                     timestamp_us,
                     observed_us,
                     space,
+                    changes: std::mem::take(&mut pending),
                     edge,
                 },
                 rgba,
             };
             match tx.try_send(packet) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => stats.dropped += 1,
+                Err(TrySendError::Full(dropped)) => {
+                    stats.dropped += 1;
+                    pending = dropped.sample.changes;
+                }
                 Err(TrySendError::Disconnected(_)) => bail!("recording writer stopped"),
             }
         }
@@ -307,7 +362,7 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
     if let Some(out) = csv.as_mut() {
         writeln!(
             out,
-            "frame,capture_us,observed_us,space,left,right,y,support,match"
+            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us"
         )?;
     }
     let mut index = 0;
@@ -340,16 +395,23 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
         checked += 1;
         hits += usize::from(edge.support > 0);
         changed += usize::from(!matches);
-        keys.observe(sample.space);
+        keys.observe(&sample);
         let key = match sample.space {
             None => "",
             Some(true) => "down",
-            Some(false) => "not_detected",
+            Some(false) if file.legacy => "not_detected",
+            Some(false) => "up",
         };
+        let events = sample
+            .changes
+            .iter()
+            .map(|event| format!("{}@{}", if event.down { "down" } else { "up" }, event.at_us))
+            .collect::<Vec<_>>()
+            .join("|");
         if let Some(out) = csv.as_mut() {
             writeln!(
                 out,
-                "{index},{},{},{key},{},{},{},{},{matches}",
+                "{index},{},{},{key},{},{},{},{},{matches},{events}",
                 sample.timestamp_us,
                 sample.observed_us,
                 edge.left,
@@ -360,7 +422,7 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
         }
         if options.step || options.frame.is_some() {
             println!(
-                "frame {index} @ {} us, Space {}, {edge:?}, matches={matches}",
+                "frame {index} @ {} us, Space {}, events=[{events}], {edge:?}, matches={matches}",
                 sample.timestamp_us,
                 if key.is_empty() { "unobserved" } else { key }
             );
@@ -391,7 +453,7 @@ pub fn replay(options: ReplayOptions) -> Result<()> {
         "Replayed {checked} frames ({}x{}), {hits} with platform, {changed} changed detections",
         size.width, size.height
     );
-    keys.report();
+    keys.report(file.legacy);
     ensure!(
         !options.verify || changed == 0,
         "replay verification failed"
@@ -424,6 +486,33 @@ mod tests {
             assert!(gate.take(t, &mut stats));
         }
         assert!(!gate.take(100100, &mut stats));
+    }
+
+    #[test]
+    #[ignore = "requires the local four-second space-validation.rush clip"]
+    fn manual_space_events() -> Result<()> {
+        let mut replay = Replay::open(std::path::Path::new("recordings/space-validation.rush"))?;
+        assert!(!replay.legacy);
+        let mut stats = KeyStats::default();
+        let mut held = false;
+        let mut last = 0;
+        while let Some(sample) = replay.next(None)? {
+            if stats.focused == 0 {
+                assert!(sample.changes.first().is_some_and(|event| event.down));
+            }
+            for change in &sample.changes {
+                assert_ne!(held, change.down);
+                assert!(last < change.at_us && change.at_us <= sample.observed_us);
+                last = change.at_us;
+                held = change.down;
+            }
+            assert_eq!(sample.space, Some(held), "frame {}", stats.focused);
+            stats.observe(&sample);
+        }
+        assert_eq!((stats.focused, stats.down), (240, 100));
+        assert_eq!((stats.presses, stats.releases), (7, 6));
+        assert!(held);
+        Ok(())
     }
 
     #[test]

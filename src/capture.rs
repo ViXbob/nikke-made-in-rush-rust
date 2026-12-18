@@ -7,6 +7,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::space::Reader;
 use anyhow::{Context as _, Result, bail, ensure};
 use windows_capture::{
     capture::{Context, GraphicsCaptureApiHandler},
@@ -25,10 +26,7 @@ use windows_sys::Win32::{
         TH32CS_SNAPPROCESS,
     },
     System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-    UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SPACE},
-        WindowsAndMessaging::{GetForegroundWindow, IsIconic},
-    },
+    UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic},
 };
 
 // Match executable names using the OS process list. No access to game memory.
@@ -102,15 +100,6 @@ pub fn focused(window: Window) -> bool {
     unsafe { GetForegroundWindow() == window.as_raw_hwnd() }
 }
 
-pub fn space_down(window: Window) -> Option<bool> {
-    if !focused(window) {
-        return None;
-    }
-    // SAFETY: only query Space's high bit while NIKKE has focus.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_SPACE)) } < 0;
-    focused(window).then_some(down)
-}
-
 pub fn clock_us() -> u64 {
     let (mut ticks, mut frequency) = (0, 0);
     // SAFETY: both pointers refer to writable i64 values. Windows capture
@@ -125,6 +114,7 @@ pub fn clock_us() -> u64 {
 pub fn run(
     window: Window,
     duration: Duration,
+    mut input: Option<Reader>,
     mut on_frame: impl FnMut(&mut Frame<'_>) -> Result<bool> + Send + 'static,
 ) -> Result<()> {
     let seen = Arc::new(AtomicBool::new(false));
@@ -156,7 +146,14 @@ pub fn run(
             session.stop()?;
             bail!("timed out waiting for a NIKKE frame");
         }
-        thread::sleep(Duration::from_millis(20));
+        if let Some(reader) = input.as_mut() {
+            if let Err(error) = reader.poll() {
+                session.stop()?;
+                return Err(error);
+            }
+        } else {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
     session.wait()?;
     ensure!(

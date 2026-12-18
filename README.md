@@ -20,24 +20,39 @@ cargo build --release --locked
 again. An empty detection has zero support. The `capture` command measures
 capture and detection without saving frames or sampling keys.
 
+### Check Space
+
+Use the same Windows privileges for NIKKE and the recorder. Prefer
+standard permissions for both when the game supports that. On this PC,
+NIKKE runs as administrator. Only the administrator copy of the probe
+received the press and release during a side-by-side test. If NIKKE is
+elevated, run the built `rush.exe` from an administrator PowerShell in the
+repository root for Space checks and recordings. Build and replay from a
+standard terminal. The program never requests elevation itself.
+
+```powershell
+.\target\release\rush.exe check-space
+```
+
+Click inside NIKKE, then press and release **Space** when safe. The check
+prints the hold duration and exits without opening capture or saving a
+file. It waits up to three minutes. If the recorder detects the privilege
+mismatch above, it stops immediately and explains how to proceed.
+
 ### Record manual play
 
 ```powershell
-.\target\release\rush.exe capture --seconds 12 --record recordings\run01.rush --wait-for-focus
+.\target\release\rush.exe capture --seconds 12 --record recordings\run01.rush --wait-for-space
 ```
 
-1. Wait for the **Armed** message.
-2. Click inside NIKKE so the game receives keyboard input. Resume the run.
-3. After two consecutive seconds with the game active, the timer starts
-   automatically. Play normally using **Space** to jump and grapple.
+1. Wait for the **Armed** message, then click inside NIKKE.
+2. Press **Space** to start recording. The first frame includes this press.
+3. Play normally. Keep the game active for the duration of the clip.
 
-The recorder waits up to five minutes. Omit `--wait-for-focus` to start
-immediately after CUDA warm-up. Recording samples Space only while the
-NIKKE window is active. A blank CSV value means the game lacked focus.
-`down` means Windows reported a press. `not_detected` is inconclusive.
-In live testing, the game registered jumps that the Windows key query
-missed. Treat the clip as visual evidence and validate timing against
-movement in the frames. No other key is monitored.
+For a two-second countdown after activating NIKKE, use `--wait-for-focus`
+in place of `--wait-for-space`. Both triggers time out after five minutes.
+Omit both to start after CUDA warm-up. For a standard-permission recording
+without keyboard access, use `--video-only` with the countdown or immediate start.
 
 Recordings include the game window and any visible account information.
 The `recordings/` directory is ignored by Git. Choose a new output name
@@ -60,6 +75,22 @@ agreement with saved detections, including the supporting pixel count.
 Agreement tests reproducibility. To assess accuracy, compare the CSV against
 the exported frames. Use `rush.exe snapshot recordings\native.png` for a
 single original-resolution screenshot.
+
+### Read the key timing
+
+The recorder uses [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/using-raw-input)
+while NIKKE is active. It discards other keys and suppresses repeat events.
+The CSV column `space` shows the tracked state (`down` or `up`) at sampling.
+A blank means there was no observation. Losing focus clears the hold
+without inventing a release. A clip can also end during a hold.
+
+`space_events_us` lists transitions since the previous saved sample,
+including taps that fit between two frames. For example,
+`down@1000|up@6500` represents a 5.5 ms hold. Times are in microseconds
+on the same monotonic clock as `observed_us`. They measure when the
+recorder received the events. Use the frames to measure when the game
+reacted. Legacy `RUSH0001` clips have no event list. Their
+`not_detected` samples cannot establish when Space was pressed or released.
 
 ## Implementation notes
 
@@ -91,9 +122,11 @@ single original-resolution screenshot.
   including pixel readback when recording. It excludes warm-up, the time
   Windows took to deliver the frame, background writes, and game reaction.
   A bounded writer queue drops recording packets if storage falls behind.
-- Each `.rush` file stores source and analysis dimensions, frame times,
-  the observed Space state, the live detection, and independent lossless
-  LZ4 blocks. Allow recording to finish so the writer can close the file.
+- New `RUSH0002` files store source and analysis dimensions, frame times,
+  Space state and events, the live detection, and independent lossless
+  LZ4 blocks. If a recording frame drops, its events carry forward to
+  the next saved frame. Allow recording to finish so the writer can close
+  the file.
 
 ## Development checks
 
@@ -106,7 +139,17 @@ cargo test --release --locked
 Tests include a CUDA run on synthetic bright and dim platform samples.
 They require a compatible GPU.
 
-### Local calibration clip
+### Local calibration clips
+
+The four-second `recordings/space-validation.rush` started on the first
+Space press. It contains seven presses, six releases and 240 frames.
+Space remained down at the end. Check the saved event sequence and
+compare the recorded GPU results with a fresh replay.
+
+```powershell
+cargo test --release --locked manual_space_events -- --ignored
+.\target\release\rush.exe replay recordings\space-validation.rush --verify
+```
 
 The 12-second recording in `recordings/manual-run.rush` covers jumps,
 grapples, gaps, shield effects, and the transition into Rush Mode. The

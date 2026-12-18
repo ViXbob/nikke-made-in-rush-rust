@@ -93,9 +93,9 @@ delivery intervals.
 | Window capture | `windows-capture` and Direct3D 11 |
 | GPU vision | `cudarc` with `cuda-13020` and NVRTC at build time for `compute_89`, embedded PTX, and a D3D11 interop wrapper built with MSVC |
 | Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
-| Input | Observe Space while NIKKE has focus. Add a configurable jump and grapple binding and a stop hotkey in the control phase. |
+| Input | Observe Space presses and releases through Windows Raw Input while NIKKE has focus. Add a configurable jump and grapple binding and a stop hotkey in the control phase. |
 | Debugging and configuration | `egui`, `tracing`, `serde`, and TOML |
-| Recording | Lossless LZ4 blocks of normalized RGBA pixels, plus frame timestamps and focused Space samples |
+| Recording | Lossless LZ4 blocks of normalized RGBA pixels, frame timestamps, and timestamped Space events |
 
 ### GPU data flow
 
@@ -325,8 +325,11 @@ after the event. Prioritize accurate landings and reliable timing.
       result including pixel readback. This excludes Windows delivery time.
 - [x] Check the revised lower-rim detector against 15 manually reviewed
       frames from that recording, including coin occlusions and gaps.
-- [ ] Verify manual key timing. Windows reported no Space presses during
-      the clip despite visible jumps. Use the focus timer for recording.
+- [x] Verify manual Space timing. The first clip lacked key events. With
+      the recorder and NIKKE both running as administrator, a four-second
+      test recorded seven presses and six releases. The first press started
+      frame 0 and Space remained down at the last frame. All 240 frames
+      replayed with identical detections and consistent Space state.
 - [ ] Capture a separate complete run to validate the detector.
 - [x] Confirm that the same CUDA detector locates the starting platform
       in live capture and replay. All 120 frames of the two-second paused

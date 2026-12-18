@@ -7,9 +7,11 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 
+use crate::space::Change;
 use crate::vision::{Edge, Size};
 
-const MAGIC: &[u8; 8] = b"RUSH0001";
+const LEGACY: &[u8; 8] = b"RUSH0001";
+const MAGIC: &[u8; 8] = b"RUSH0002";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
@@ -17,11 +19,12 @@ pub struct Format {
     pub size: Size,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Sample {
     pub timestamp_us: u64,
     pub observed_us: u64,
     pub space: Option<bool>,
+    pub changes: Vec<Change>,
     pub edge: Edge,
 }
 
@@ -80,7 +83,7 @@ impl<W: Write> Recorder<W> {
             "recording dimensions changed"
         );
         let size = compress_into(&packet.rgba, &mut self.compressed)?;
-        let sample = packet.sample;
+        let sample = &packet.sample;
         let edge = sample.edge;
         self.out.write_all(&(size as u32).to_le_bytes())?;
         self.out.write_all(&sample.timestamp_us.to_le_bytes())?;
@@ -92,6 +95,12 @@ impl<W: Write> Recorder<W> {
         }])?;
         for value in [edge.left, edge.right, edge.y, edge.support] {
             self.out.write_all(&value.to_le_bytes())?;
+        }
+        let count = u16::try_from(sample.changes.len()).context("too many Space events")?;
+        self.out.write_all(&count.to_le_bytes())?;
+        for change in &sample.changes {
+            self.out.write_all(&change.at_us.to_le_bytes())?;
+            self.out.write_all(&[u8::from(change.down)])?;
         }
         self.out.write_all(&self.compressed[..size])?;
         Ok(())
@@ -117,6 +126,7 @@ pub struct Replay<R> {
     pub format: Format,
     compressed: Vec<u8>,
     last: Option<u64>,
+    pub legacy: bool,
 }
 
 impl Replay<BufReader<File>> {
@@ -127,10 +137,9 @@ impl Replay<BufReader<File>> {
 
 impl<R: Read + Seek> Replay<R> {
     fn new(mut reader: R) -> Result<Self> {
-        ensure!(
-            &read::<8>(&mut reader)? == MAGIC,
-            "unknown recording format"
-        );
+        let magic = read::<8>(&mut reader)?;
+        let legacy = &magic == LEGACY;
+        ensure!(legacy || &magic == MAGIC, "unknown recording format");
         let mut read_size = || -> Result<Size> {
             Ok(Size {
                 width: u32::from_le_bytes(read(&mut reader)?),
@@ -149,6 +158,7 @@ impl<R: Read + Seek> Replay<R> {
             format: Format { source, size },
             compressed,
             last: None,
+            legacy,
         })
     }
 
@@ -179,6 +189,19 @@ impl<R: Read + Seek> Replay<R> {
             y: coord()?,
             support: coord()?,
         };
+        let mut changes = Vec::new();
+        if !self.legacy {
+            let count = u16::from_le_bytes(read(r)?);
+            for _ in 0..count {
+                let at_us = u64::from_le_bytes(read(r)?);
+                let down = match read::<1>(r)? {
+                    [0] => false,
+                    [1] => true,
+                    _ => anyhow::bail!("invalid Space event"),
+                };
+                changes.push(Change { at_us, down });
+            }
+        }
         if let Some(pixels) = rgba {
             ensure!(
                 pixels.len() == self.format.size.bytes(),
@@ -194,6 +217,7 @@ impl<R: Read + Seek> Replay<R> {
             timestamp_us,
             observed_us,
             space,
+            changes,
             edge,
         }))
     }
@@ -215,6 +239,7 @@ mod tests {
                 timestamp_us: 14,
                 observed_us: 20,
                 space: None,
+                changes: vec![],
                 edge: Edge::default(),
             },
             rgba: (0..size.bytes()).map(|i| i as u8).collect(),
@@ -225,6 +250,20 @@ mod tests {
         packet.sample.timestamp_us += 16667;
         packet.sample.observed_us += 16667;
         packet.sample.space = Some(true);
+        packet.sample.changes = vec![
+            Change {
+                at_us: 1000,
+                down: true,
+            },
+            Change {
+                at_us: 6500,
+                down: false,
+            },
+            Change {
+                at_us: 15000,
+                down: true,
+            },
+        ];
         packet.sample.edge = Edge {
             left: 7,
             right: 128,
@@ -249,6 +288,48 @@ mod tests {
         );
         assert_eq!(rgba, packet.rgba);
         assert!(reader.next(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn reads_v1_without_inventing_events() {
+        // Construct a v1 record independently of the current writer.
+        let mut bytes = b"RUSH0001".to_vec();
+        for dimension in [160u32, 128, 160, 128] {
+            bytes.extend(dimension.to_le_bytes());
+        }
+        let pixels = vec![42; 160 * 128 * 4];
+        let block = lz4_flex::block::compress(&pixels);
+        bytes.extend((block.len() as u32).to_le_bytes());
+        bytes.extend(14u64.to_le_bytes());
+        bytes.extend(20u64.to_le_bytes());
+        bytes.push(1); // focused, no Space state detected by polling
+        bytes.extend([0; 16]); // four edge coordinates
+        bytes.extend(block);
+        bytes.extend(0u32.to_le_bytes());
+        let mut reader = Replay::new(Cursor::new(bytes)).unwrap();
+        assert!(reader.legacy);
+        let mut decoded = vec![0; pixels.len()];
+        let frame = reader.next(Some(&mut decoded)).unwrap().unwrap();
+        assert_eq!(decoded, pixels);
+        assert_eq!(frame.space, Some(false));
+        assert!(frame.changes.is_empty());
+        assert!(reader.next(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_or_incomplete_space_events() {
+        let (mut bytes, _) = example();
+        let mut reader = Replay::new(Cursor::new(&bytes)).unwrap();
+        reader.next(None).unwrap().unwrap();
+        let second = reader.reader.position() as usize;
+        // Block length, frame clocks, state, edge, count, first event clock.
+        let flag = second + 4 + 16 + 1 + 16 + 2 + 8;
+        bytes[flag] = 7;
+        for slice in [&bytes[..flag], &bytes[..]] {
+            let mut reader = Replay::new(Cursor::new(slice)).unwrap();
+            reader.next(None).unwrap().unwrap();
+            assert!(reader.next(None).is_err());
+        }
     }
 
     #[test]
