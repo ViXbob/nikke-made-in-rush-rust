@@ -1,12 +1,12 @@
 //! CSV files and per-frame diagnostics for the replay command.
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
 
 use anyhow::Result;
 
 use super::ReplayOptions;
-use crate::recording::{self, Sample};
+use crate::recording::Sample;
+use crate::session::csv;
 use crate::tracking::Tracker;
 use crate::vision::{Scene, kind};
 
@@ -17,25 +17,22 @@ pub(super) struct FrameOutput {
     legacy: bool,
 }
 
-fn open_csv(path: Option<&Path>, header: &str) -> Result<Option<BufWriter<File>>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let mut out = BufWriter::new(recording::create_output(path)?);
-    writeln!(out, "{header}")?;
-    Ok(Some(out))
-}
-
 impl FrameOutput {
     pub(super) fn open(options: &ReplayOptions, legacy: bool) -> Result<Self> {
-        let objects = open_csv(
-            options.detections.as_deref(),
-            "frame,capture_us,track_id,kind,left,top,right,bottom,confidence,vx_px_s,vy_px_s",
-        )?;
-        let csv = open_csv(
-            options.csv.as_deref(),
-            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us,metres,gold,silver,hp_pct,rush_pct,fragments,scroll_px_s,objects,overflow,total_score",
-        )?;
+        let objects = options
+            .detections
+            .as_deref()
+            .map(csv::objects)
+            .transpose()?;
+        let header = concat!(
+            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us,",
+            "metres,gold,silver,hp_pct,rush_pct,fragments,scroll_px_s,objects,overflow,total_score"
+        );
+        let csv = options
+            .csv
+            .as_deref()
+            .map(|path| csv::create(path, header))
+            .transpose()?;
         Ok(Self {
             objects,
             csv,
@@ -53,24 +50,7 @@ impl FrameOutput {
         matches: bool,
     ) -> Result<()> {
         if let Some(out) = &mut self.objects {
-            for t in &tracker.tracks {
-                let m = t.mark;
-                let speed = t
-                    .velocity
-                    .map_or_else(|| ",".to_owned(), |(vx, vy)| format!("{vx},{vy}"));
-                writeln!(
-                    out,
-                    "{index},{},{},{},{},{},{},{},{},{speed}",
-                    sample.timestamp_us,
-                    t.id,
-                    kind::name(m.kind),
-                    m.left,
-                    m.top,
-                    m.right,
-                    m.bottom,
-                    m.quality
-                )?;
-            }
+            csv::write_objects(out, index, sample.timestamp_us, tracker)?;
         }
         if self.csv.is_none() && !self.verbose {
             return Ok(());

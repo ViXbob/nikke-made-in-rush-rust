@@ -1,7 +1,67 @@
 //! Synthetic frames exercise the CUDA detector without a game window.
 use super::{SIZE, point, span};
 use anyhow::Result;
-use rush::vision::{Detector, Edge, Input, Size, kind::*};
+use rush::vision::{Detector, Edge, Input, Size, kind::*, menu};
+
+#[test]
+fn event_buttons_require_their_own_panel_and_label() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![0; SIZE.bytes()];
+    let white = [255; 4];
+    let gold = [255, 208, 81, 255];
+    let point = |image: &mut [u8], x: usize, y: usize, color: [u8; 4]| {
+        let i = 4 * (960 * y + x);
+        image[i..i + 4].copy_from_slice(&color);
+    };
+    for x in [414, 432, 442, 480, 520, 530, 552, 561, 571] {
+        point(&mut pixels, x, 548, gold);
+    }
+    for x in [404, 414, 442, 463, 480, 497, 508, 530, 561] {
+        point(&mut pixels, x, 574, gold);
+    }
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    for (x, y) in [(658, 106), (685, 110), (734, 110), (786, 106)] {
+        point(&mut pixels, x, y, white);
+    }
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, menu::TITLE);
+    pixels[540 * 960 * 4..580 * 960 * 4].fill(0);
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+
+    pixels.fill(0);
+    for (x, y) in [
+        (330, 73),
+        (336, 73),
+        (350, 75),
+        (367, 75),
+        (380, 75),
+        (388, 75),
+        (419, 115),
+        (424, 149),
+        (434, 182),
+        (470, 118),
+        (477, 147),
+        (487, 172),
+    ] {
+        point(&mut pixels, x, y, white);
+    }
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    for x in [420, 440, 447, 455, 475, 501, 513, 534, 540, 547, 553] {
+        point(&mut pixels, x, 670, white);
+    }
+    for x in [396, 562] {
+        point(&mut pixels, x, 684, gold);
+    }
+    for x in [420, 485, 540] {
+        point(&mut pixels, x, 684, white);
+    }
+    assert_eq!(
+        gpu.detect(Input::Replay(&pixels), None)?.menu,
+        menu::SETTINGS
+    );
+    pixels[65 * 960 * 4..86 * 960 * 4].fill(0);
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    Ok(())
+}
 
 #[test]
 fn handles_native_and_untrusted_sizes() {

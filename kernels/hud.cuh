@@ -166,6 +166,43 @@ __device__ bool training_restart(View v) {
     return title >= 16 && label >= 115 && label <= 300;
 }
 
+// 状态设置 heading, stat controls, and the white START on the lower banner.
+// The plus/minus buttons are landmarks only. Never target them.
+__device__ bool settings_start(View v) {
+    if (v(323, 72).x > 40 || v(402, 72).x > 40 || v(375, 75).x > 40 ||
+        v(330, 73).z < 210 || v(336, 73).z < 210 || v(350, 75).z < 210 ||
+        v(367, 75).z < 210 || v(380, 75).z < 210 || v(388, 75).z < 210) return false;
+    if (v(419, 115).z < 210 || v(424, 149).z < 210 || v(434, 182).z < 210 ||
+        v(470, 118).z < 210 || v(477, 147).z < 210 || v(487, 172).z < 210) return false;
+    const int white[] = {420, 440, 447, 455, 475, 501, 513, 534, 540, 547, 553};
+    for (int i = 0; i < 11; ++i)
+        if (v(white[i], 670).z < 215) return false;
+    for (int x = 396; x <= 562; x += 166) {
+        uchar4 gold = v(x, 684);
+        if (gold.x < 222 || gold.y < 145 || gold.z > 125) return false;
+    }
+    return v(407, 684).x < 45 && v(475, 684).x < 45 && v(526, 684).x < 45 &&
+           v(420, 684).z > 215 && v(485, 684).z > 215 && v(540, 684).z > 215;
+}
+
+// IDs match src/vision.rs. The title uses a different START button.
+__device__ int event_menu(View v) {
+    if (v.w != 960 || v.h != 740) return 0;
+    if (settings_start(v)) return 2;
+    // Require the upper-right logo and the gold strokes and dark gaps of START.
+    if (v(658, 106).z < 215 || v(685, 110).z < 215 || v(734, 110).z < 215 ||
+        v(707, 106).x > 45 || v(719, 110).x > 45 || v(786, 106).z < 190) return 0;
+    const int strokes[] = {414, 432, 442, 480, 520, 530, 552, 561, 571};
+    const int lower[] = {404, 414, 442, 463, 480, 497, 508, 530, 561};
+    for (int i = 0; i < 9; ++i) {
+        uchar4 top = v(strokes[i], 548), bottom = v(lower[i], 574);
+        if (top.x < 225 || top.y < 185 || top.z > 130 ||
+            bottom.x < 225 || bottom.y < 145 || bottom.z > 105) return 0;
+    }
+    return v(463, 548).x < 55 && v(488, 548).x < 55 && v(432, 560).x < 55 &&
+           v(497, 560).x < 55 && v(552, 574).x < 55 && v(571, 574).x < 55;
+}
+
 extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     View v{pixels, w, h};
     __shared__ unsigned columns[128];
@@ -214,8 +251,10 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     // menus and incompatible layouts must not produce a gameplay scene.
     uchar4 badge = v(425, 53);
     if (v(484, 53).z < 175 || v(565, 53).z < 175 || v(464, 45).z < 175 || badge.x < 118 ||
-        badge.x < badge.z + 55 || v(481, 41).y > 100)
+        badge.x < badge.z + 55 || v(481, 41).y > 100) {
+        s->menu = event_menu(v);
         return;
+    }
     int fragments = 0;
     for (int tile = 0; tile < 4; ++tile) {
         int blue = 0;

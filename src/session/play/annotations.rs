@@ -1,0 +1,221 @@
+//! Live observations only. No pixels or file operations on the input path.
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+
+use super::restart::Button;
+use crate::control::Decision;
+use crate::physics::REFERENCE;
+use crate::session::csv;
+use crate::space::Change;
+use crate::tracking::Tracker;
+use crate::vision::{Scene, kind};
+
+pub(super) struct Session {
+    dir: PathBuf,
+    runs: BufWriter<File>,
+}
+
+pub(super) struct Stop {
+    pub reason: &'static str,
+    pub last_key: Option<Change>,
+}
+
+impl Session {
+    pub fn create(path: Option<PathBuf>) -> Result<Self> {
+        let dir = match path {
+            Some(path) => path,
+            None => {
+                let ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+                PathBuf::from(format!("recordings/play-{ms}-{}", std::process::id()))
+            }
+        };
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::create_dir(&dir)
+            .with_context(|| format!("need a new data directory at {}", dir.display()))?;
+        let runs = csv::create(
+            &dir.join("runs.csv"),
+            "attempt,stop_reason,key_down,last_key_us,verified_score",
+        )?;
+        println!("Live annotations in {}", dir.display());
+        Ok(Self { dir, runs })
+    }
+
+    pub fn attempt(&self, attempt: u32) -> PathBuf {
+        self.dir.join(format!("run-{attempt:02}"))
+    }
+
+    pub fn finish(&mut self, attempt: u32, stop: &Stop, score: Option<i32>) -> Result<()> {
+        writeln!(
+            self.runs,
+            "{attempt},{},{},{},{}",
+            stop.reason,
+            stop.last_key.is_some_and(|k| k.down),
+            field(stop.last_key.map(|k| k.at_us)),
+            field(score)
+        )?;
+        self.runs.flush()?;
+        Ok(())
+    }
+}
+
+pub(super) struct Frame {
+    pub capture_us: u64,
+    pub observed_us: u64,
+    pub processed_us: u64,
+    pub focused: bool,
+    pub starting: bool,
+    pub clicked: Option<Button>,
+    pub armed: bool,
+    pub last_key: Option<Change>,
+    pub decision: Decision,
+    pub scene: Scene,
+}
+
+const HEADER: &str = concat!(
+    "frame,capture_us,observed_us,processed_us,focused,starting,click,armed,key_down,last_key_us,",
+    "state,action,reason,proposed_down,speed_px_s,anchor_x,landing_x,clear,rush,shield,magnet_visible,",
+    "face_x,face_y,feet_x,feet_y,hook_x,hook_y,grounded,left,right,y,support,",
+    "metres,gold,silver,hp_pct,rush_pct,fragments,total_score,training_restart,menu,",
+    "scroll_px_s,visible_gold,visible_silver,objects,overflow"
+);
+
+fn field(value: Option<impl ToString>) -> String {
+    value.map(|v| v.to_string()).unwrap_or_default()
+}
+
+impl Frame {
+    pub fn submit(self, sender: &SyncSender<Self>) -> Result<()> {
+        match sender.try_send(self) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                bail!("live annotation queue full, the final frame could not be saved")
+            }
+            Err(TrySendError::Disconnected(_)) => bail!("live annotation writer stopped"),
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, index: usize, tracker: &Tracker) -> Result<()> {
+        let d = self.decision;
+        let pose = d.frame;
+        let s = &self.scene;
+        let hud = |n: i32| field((n >= 0).then_some(n));
+        let count = |kind| s.objects().iter().filter(|m| m.kind == kind).count();
+        let (x, clear) = d.landing.unzip();
+        write!(
+            out,
+            "{index},{},{},{},{},{},{},{},{},{},",
+            self.capture_us,
+            self.observed_us,
+            self.processed_us,
+            self.focused,
+            self.starting,
+            self.clicked.map(|b| format!("{b:?}")).unwrap_or_default(),
+            self.armed,
+            self.last_key.is_some_and(|k| k.down),
+            field(self.last_key.map(|k| k.at_us))
+        )?;
+        write!(
+            out,
+            "{:?},{:?},{},{},{},{},{},{},{},{},{},",
+            d.state,
+            d.action,
+            d.reason,
+            d.action.down(),
+            field(pose.motion.speed.map(|v| v.round() as i32)),
+            field(d.anchor),
+            field(x),
+            field(clear),
+            d.rush,
+            d.shield,
+            d.magnet_visible
+        )?;
+        for point in [pose.face, pose.feet, pose.hook] {
+            let (x, y) = point.unzip();
+            write!(out, "{},{},", field(x), field(y))?;
+        }
+        write!(
+            out,
+            "{},{},{},{},{},",
+            pose.grounded(),
+            s.edge.left,
+            s.edge.right,
+            s.edge.y,
+            s.edge.support
+        )?;
+        write!(
+            out,
+            "{},{},{},{},{},{},{},{},{},",
+            hud(s.metres),
+            hud(s.gold),
+            hud(s.silver),
+            hud(s.hp),
+            hud(s.rush),
+            hud(s.fragments),
+            hud(s.total_score),
+            s.training_restart,
+            s.menu
+        )?;
+        writeln!(
+            out,
+            "{},{},{},{},{}",
+            field(tracker.scroll),
+            count(kind::GOLD),
+            count(kind::SILVER),
+            s.objects().len(),
+            s.overflow
+        )?;
+        Ok(())
+    }
+}
+
+pub(super) struct Writer(JoinHandle<Result<()>>);
+
+impl Writer {
+    pub fn start(dir: &Path) -> Result<(SyncSender<Frame>, Self)> {
+        let mut frames = csv::create(&dir.join("frames.csv"), HEADER)?;
+        let mut objects = csv::objects(&dir.join("objects.csv"))?;
+        // Four seconds of compact CUDA results. Disk stalls cannot delay a key release.
+        let (tx, rx) = mpsc::sync_channel::<Frame>(240);
+        let worker = thread::Builder::new()
+            .name("annotations".into())
+            .spawn(move || {
+                let mut tracker = Tracker::default();
+                let mut count = 0;
+                let mut marks = 0;
+                for frame in rx {
+                    tracker.update(&frame.scene, REFERENCE, frame.capture_us);
+                    csv::write_objects(&mut objects, count, frame.capture_us, &tracker)?;
+                    frame.write(&mut frames, count, &tracker)?;
+                    count += 1;
+                    marks += tracker.tracks.len();
+                    if count % 60 == 0 {
+                        objects.flush()?;
+                        frames.flush()?;
+                    }
+                }
+                objects.flush()?;
+                frames.flush()?;
+                println!("Saved {count} annotated frames and {marks} objects.");
+                Ok(())
+            })?;
+        Ok((tx, Self(worker)))
+    }
+
+    pub fn finish(self) -> Result<()> {
+        self.0
+            .join()
+            .map_err(|_| anyhow::anyhow!("live annotation writer panicked"))?
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/session/annotations.rs"]
+mod tests;

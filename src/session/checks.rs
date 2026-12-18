@@ -7,7 +7,7 @@ use windows_capture::encoder::ImageFormat;
 
 use crate::{
     capture, space,
-    vision::{Detector, Input, Size},
+    vision::{Detector, Input, Size, menu},
 };
 
 pub fn check_space() -> Result<()> {
@@ -42,6 +42,11 @@ pub fn check() -> Result<()> {
                     scene.total_score,
                     scene.training_restart == 1
                 );
+            }
+            match scene.menu {
+                menu::TITLE => println!("Event title START visible"),
+                menu::SETTINGS => println!("Status settings START visible"),
+                _ => (),
             }
             Ok(true)
         },

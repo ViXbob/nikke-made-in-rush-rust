@@ -39,8 +39,10 @@ and physics regressions.
 
 - Test [automatic play](docs/PLAY.md) on both recordings first. Keep
   `src/control/` independent of manual key data and Windows input.
-  Live input requires `play --send-input` and either F8 or a requested
-  `--restart` from a verified training result. F12 stops the entire session.
+  Live input requires `play --send-input` and F8, a requested `--restart`
+  from a verified training result, or an explicit `--start` from the event
+  menu. The latter may affect rankings. F12 stops the entire session.
+  Live control saves per-frame and per-object CSVs under `recordings/`.
 - Prefer [replay](docs/REPLAY.md) for debugging. For [live capture](docs/CAPTURE.md),
   observe Space only while NIKKE has focus. Jump and grapple both use Space.
   The recorder needs matching Windows privileges to read it.

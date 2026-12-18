@@ -131,8 +131,12 @@ fn watchdog_releases_once_and_latches_stop_without_another_frame() {
             arm(&mut gate);
             assert!(gate.armed());
             gate.apply(frame(3, Action::Grapple)).unwrap();
+            let press = gate.last_key.unwrap();
+            assert!(press.down);
             gate.poll(now, focused, emergency).unwrap();
             assert!(gate.stop.is_some());
+            let release = gate.last_key.unwrap();
+            assert!(!release.down && release.at_us >= press.at_us);
             gate.apply(frame(5, Action::Jump)).unwrap();
         }
         assert_eq!(emitted, [true, false]);
@@ -165,7 +169,7 @@ fn cleanup_on_suspension_stale_capture_results_or_drop() {
                     s.captured = 4;
                 }
                 gate.apply(s).unwrap();
-                assert!(!gate.held);
+                assert!(!gate.held());
             }
         }
         assert_eq!(emitted, [true, false]);
@@ -184,11 +188,12 @@ fn failed_up_is_retried_and_failed_down_is_not_owned() {
         arm(&mut gate);
         gate.apply(frame(3, Action::Jump)).unwrap();
         assert!(gate.apply(frame(4, Action::Release)).is_err());
-        assert!(gate.held);
+        assert!(gate.held());
+        assert!(gate.last_key.unwrap().down);
     }
     assert_eq!(events, [true, false, false]);
     let mut gate = Gate::new(true, |_| anyhow::bail!("rejected"));
     arm(&mut gate);
     assert!(gate.apply(frame(3, Action::Jump)).is_err());
-    assert!(!gate.held);
+    assert!(gate.last_key.is_none());
 }

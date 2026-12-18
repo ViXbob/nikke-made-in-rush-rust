@@ -1,4 +1,4 @@
-//! Single training restart. Only the explicit --restart path can enter here.
+//! Explicit starts from the event menus or a verified training result.
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,24 +26,41 @@ use crate::{
     capture,
     control::{Action, State, fresh},
     physics::REFERENCE,
-    vision::{Detector, Input, Scene, Size},
+    vision::{Detector, Input, Scene, Size, menu},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Button {
+    Restart,
+    Start,
+    SettingsStart,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Wait,
-    Click,
+    Click(Button),
     Arm,
 }
 
 #[derive(Default)]
 pub(super) struct Restart {
     score: Option<i32>,
+    from_menu: bool,
+    opened: Option<u64>,
+    candidate: Option<Button>,
     matches: u8,
     clicked: Option<u64>,
 }
 
 impl Restart {
+    pub fn from_menu() -> Self {
+        Self {
+            from_menu: true,
+            ..Self::default()
+        }
+    }
+
     pub fn new(score: Option<i32>) -> Self {
         Self {
             score,
@@ -61,7 +78,7 @@ impl Restart {
         if let Some(start) = self.clicked {
             ensure!(
                 now.saturating_sub(start) < 12_000_000,
-                "training did not start after restart"
+                "no grounded run after START"
             );
             // Running requires three supported poses. Old results, loading
             // screens and the countdown cannot arm or request another click.
@@ -69,24 +86,60 @@ impl Restart {
                 && action == Action::Wait
                 && scene.total_score < 0
                 && scene.training_restart == 0
+                && scene.menu == 0
                 && scene.fragments == 0
                 && (90..=100).contains(&scene.hp);
             return Ok(if ready { Step::Arm } else { Step::Wait });
         }
-        ensure!(
-            state == State::GameOver
-                && scene.training_restart == 1
-                && scene.total_score >= 0
-                && scene.overflow == 0
-                && *self.score.get_or_insert(scene.total_score) == scene.total_score,
-            "expected a stable MADE IN RUSH training result with a restart button"
-        );
+        let button = if self.from_menu {
+            if let Some(opened) = self.opened {
+                let elapsed = now.saturating_sub(opened);
+                ensure!(elapsed < 5_000_000, "status settings not recognized");
+                // The title can still be visible while the panel slides in.
+                if elapsed < 500_000 || scene.menu != menu::SETTINGS {
+                    self.matches = 0;
+                    return Ok(Step::Wait);
+                }
+            }
+            ensure!(
+                matches!(scene.menu, menu::TITLE | menu::SETTINGS)
+                    && scene.total_score < 0
+                    && scene.training_restart == 0
+                    && scene.fragments < 0
+                    && scene.overflow == 0
+                    && state == State::Suspended
+                    && action == Action::Wait,
+                "expected the MADE IN RUSH title or status settings"
+            );
+            if scene.menu == menu::TITLE {
+                Button::Start
+            } else {
+                Button::SettingsStart
+            }
+        } else {
+            ensure!(
+                state == State::GameOver
+                    && scene.training_restart == 1
+                    && scene.total_score >= 0
+                    && scene.overflow == 0
+                    && *self.score.get_or_insert(scene.total_score) == scene.total_score,
+                "expected a stable MADE IN RUSH training result with a restart button"
+            );
+            Button::Restart
+        };
+        if self.candidate.replace(button) != Some(button) {
+            self.matches = 0;
+        }
         self.matches += 1;
         if self.matches < 5 {
             return Ok(Step::Wait);
         }
-        self.clicked = Some(now);
-        Ok(Step::Click)
+        if button == Button::Start {
+            self.opened = Some(now);
+        } else {
+            self.clicked = Some(now);
+        }
+        Ok(Step::Click(button))
     }
 }
 
@@ -160,19 +213,24 @@ pub(super) fn focus(window: Window) -> Result<()> {
     Ok(())
 }
 
-fn target(rect: RECT, size: (u32, u32)) -> Result<POINT> {
+fn target(rect: RECT, size: (u32, u32), button: Button) -> Result<POINT> {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     ensure!(
         w > 0 && h > 0 && (w as u32, h as u32) == size,
         "capture and window bounds differ"
     );
+    let (x, y) = match button {
+        Button::Restart => (552, 657),
+        Button::Start => (480, 560),
+        Button::SettingsStart => (480, 684),
+    };
     Ok(POINT {
-        x: rect.left + w * 552 / 960,
-        y: rect.top + h * 657 / 740,
+        x: rect.left + w * x / 960,
+        y: rect.top + h * y / 740,
     })
 }
 
-pub(super) fn click(window: Window, size: (u32, u32), captured: u64) -> Result<()> {
+pub(super) fn click(window: Window, size: (u32, u32), captured: u64, button: Button) -> Result<()> {
     // DWM uses physical pixels. Match its coordinate space for hit testing
     // even when Windows virtualizes the capture worker's desktop at 200%.
     // SAFETY: the previous context is restored on this thread on all returns.
@@ -182,12 +240,12 @@ pub(super) fn click(window: Window, size: (u32, u32), captured: u64) -> Result<(
         !previous.is_null(),
         "cannot enter physical screen coordinates"
     );
-    let result = click_physical(window, size, captured);
+    let result = click_physical(window, size, captured, button);
     unsafe { SetThreadDpiAwarenessContext(previous) };
     result
 }
 
-fn click_physical(window: Window, size: (u32, u32), captured: u64) -> Result<()> {
+fn click_physical(window: Window, size: (u32, u32), captured: u64, button: Button) -> Result<()> {
     let hwnd = window.as_raw_hwnd();
     let mut rect = RECT::default();
     // SAFETY: DWM writes a RECT in physical pixels, matching the capture.
@@ -200,7 +258,7 @@ fn click_physical(window: Window, size: (u32, u32), captured: u64) -> Result<()>
         )
     };
     ensure!(hr >= 0, "cannot read NIKKE window bounds");
-    let point = target(rect, size)?;
+    let point = target(rect, size, button)?;
     let valid = || {
         ensure!(
             capture::focused(window) && !keyboard::interrupted(),

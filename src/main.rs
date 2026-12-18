@@ -21,7 +21,7 @@ enum Command {
     CheckSpace,
     /// Run live GPU detection with optional recording.
     Capture(session::CaptureOptions),
-    /// Preview live decisions. Control requires --send-input and F8 or --restart.
+    /// Preview live decisions. Control requires --send-input and F8, --restart or --start.
     Play(session::PlayOptions),
     /// Run the same GPU detector on a recording without opening the game.
     Replay(session::ReplayOptions),

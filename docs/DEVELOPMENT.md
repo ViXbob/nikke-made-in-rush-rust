@@ -49,6 +49,16 @@ compatible GPU for synthetic image tests. It runs with NIKKE closed.
   [main.rs](../tests/integration/main.rs). Run it with
   `cargo test --release --locked --test integration`.
 
+To check the [live annotations](PLAY.md#per-frame-annotations) without
+opening NIKKE, run the following test with both full manual runs available.
+It passes the recorded frames through CUDA, the controller and the live
+CSV writer, then checks every frame number, timestamp and object count.
+It sends no input and removes its temporary CSVs on success.
+
+```powershell
+cargo test --release --locked live_annotations_on_recordings -- --ignored --nocapture
+```
+
 ## Implementation notes
 
 ### Build and detection

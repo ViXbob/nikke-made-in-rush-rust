@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 };
 
 use crate::control::{Action, State, fresh};
+use crate::{capture, space::Change};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -106,7 +107,8 @@ pub(super) struct Gate<F: FnMut(bool) -> Result<()>> {
     enabled: bool,
     armed: bool,
     arm_was_down: bool,
-    held: bool,
+    /// Last successful dispatch, including releases between frames by the watchdog.
+    pub last_key: Option<Change>,
     last: Option<u64>,
     pub stop: Option<&'static str>,
 }
@@ -118,7 +120,7 @@ impl<F: FnMut(bool) -> Result<()>> Gate<F> {
             emit,
             armed: false,
             arm_was_down: true,
-            held: false,
+            last_key: None,
             last: None,
             stop: None,
         }
@@ -128,10 +130,17 @@ impl<F: FnMut(bool) -> Result<()>> Gate<F> {
         self.armed
     }
 
+    fn held(&self) -> bool {
+        self.last_key.is_some_and(|key| key.down)
+    }
+
     fn set(&mut self, down: bool) -> Result<()> {
-        if self.held != down {
+        if self.held() != down {
             (self.emit)(down)?;
-            self.held = down;
+            self.last_key = Some(Change {
+                at_us: capture::clock_us(),
+                down,
+            });
         }
         Ok(())
     }
@@ -196,10 +205,10 @@ impl<F: FnMut(bool) -> Result<()>> Gate<F> {
         if state == State::Suspended {
             return self.set(false);
         }
-        if action.press() && !self.held && busy {
+        if action.press() && !self.held() && busy {
             return self.halt("binding already held");
         }
-        if action == Action::Hold && !self.held {
+        if action == Action::Hold && !self.held() {
             return self.halt("missed key transition");
         }
         self.set(action.down())

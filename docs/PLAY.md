@@ -2,8 +2,9 @@
 
 [Build on Windows](../README.md#build-on-windows) and run these commands
 from the repository root. The controller targets the 960 × 740 analysis
-layout at 60 FPS. Open the minigame first. Start a run manually or use
-the [automatic restart](#automatic-training-restart) from a training result.
+layout at 60 FPS. Open the minigame first. Start a run manually, use
+the [event menu](#start-from-the-event-menu) or request an
+[automatic restart](#automatic-training-restart) from a training result.
 
 ## Review decisions offline
 
@@ -152,6 +153,24 @@ The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
 Space. Omit `--preview` to skip pixel readback and drawing.
 
+## Start from the event menu
+
+`--start` requests one run with the current stats and tools. It clicks
+the visible START buttons on the Chinese event title and **状态设置**
+screens. You can also begin with **状态设置** already open. The buttons
+have no mode label. **The score may count toward rankings.** For a
+verified training restart, use the [result screen](#automatic-training-restart).
+
+```powershell
+.\target\release\rush.exe play --send-input --start --seconds 240
+```
+
+Each button requires five consecutive matches, foreground ownership
+and an unobstructed click target. The player never changes the stats or
+clicks another menu after the lower START. It waits up to 12 seconds
+for a fresh grounded run. F12 or loss of focus stops the session.
+`--start` cannot be combined with `--restart` or `--runs`.
+
 ## Automatic training restart
 
 Leave the Chinese training results screen open with the orange
@@ -178,6 +197,75 @@ Automatic starts from an open training card worked in live testing.
 Consecutive attempts under one launch remain unverified. One follow-up
 start lost focus and another timed out. The controller now requires a
 stable result for two seconds before starting another attempt.
+
+## Per-frame annotations
+
+`play --send-input` saves CSV files automatically under
+`recordings/play-<time>-<process>/`. The terminal prints the path.
+Choose a new directory with `--data DIR` or disable this export with
+`--no-data`. Read-only play collects data only when given `--data`.
+The following command observes the NIKKE window without sending input.
+
+```powershell
+.\target\release\rush.exe play --seconds 30 --data recordings\observe-01
+```
+
+Each attempt has its own `run-01`, `run-02` or `run-03` folder. Join
+`frames.csv` to `objects.csv` by `frame` within a single attempt. Use a
+left join to retain frames with zero detections. The CSV files contain
+automatic detector estimates. They do not contain images or manual
+keystrokes.
+
+| File | Contents |
+| --- | --- |
+| `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
+| `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
+| `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
+
+The object schema matches [replay detections](REPLAY.md#object-data).
+Positions use the 960 × 740 image, including margins. `player` marks
+Ade's face and `feet` marks her feet. Coins are individual `gold` and
+`silver` boxes. Other detections include `floor`, `gap`, `laser`,
+`anchor`, `hook`, `fragment`, `shield`, `bubble` and `magnet`.
+Track IDs restart each attempt. A missing detection ends a track.
+
+- `frame` starts at zero after GPU warm-up. The live player samples
+  at up to 60 Hz. Use successive `capture_us` values to find gaps.
+  `observed_us` marks callback entry and `processed_us` follows the
+  input check. These are monotonic microseconds. Windows presentation
+  timestamps can lead the callback clock slightly.
+- `face_x`, `face_y`, `feet_x`, `feet_y`, `hook_x` and `hook_y` give the
+  centers used by the controller. Empty coordinates or gauges mean
+  unavailable. `visible_gold` and `visible_silver` count boxes in that
+  frame. `gold` and `silver` are collected totals from the HUD. `overflow`
+  counts candidates beyond the 128-object buffer.
+- `action`, `reason` and `proposed_down` describe the policy. `armed`
+  and `key_down` describe the input gate. `last_key_us` changes only
+  after Windows accepts a press or release. A watchdog release can occur
+  after the last frame, so check `runs.csv` for the final state.
+- `starting` includes any old score card while preparing a run. `menu`
+  is 1 on the title, 2 on status settings and 0 otherwise. `click`
+  identifies a successfully dispatched button. Use `verified_score` in
+  `runs.csv` for the outcome. The separate result check happens after
+  play ends.
+
+A worker writes the files on a separate thread. If the disk fails or the
+four-second queue fills, the player stops and reports an incomplete
+export. With preview off, annotations require no pixel readback.
+
+To inspect the last observed grapple or transfer in PowerShell, select
+the frame first and then read the objects seen at that instant.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+$shot = Import-Csv "$run\frames.csv" |
+    Where-Object { $_.action -in 'Grapple', 'Transfer' } |
+    Select-Object -Last 1
+if ($shot) {
+    $shot | Select-Object frame, action, reason, face_y, anchor_x, key_down
+    Import-Csv "$run\objects.csv" | Where-Object frame -eq $shot.frame
+}
+```
 
 ## Reading the live log
 
