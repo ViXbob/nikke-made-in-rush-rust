@@ -2,12 +2,14 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
 use crate::control::{Action, Controller, Decision, State};
 use crate::physics::{self, Frame, Press};
 use crate::recording::{self, Sample};
+use crate::session::{csv, p99};
 use crate::vision::{Scene, Size};
 
 pub(super) struct Decisions {
@@ -21,6 +23,7 @@ pub(super) struct Decisions {
     releases: usize,
     suspended: usize,
     held: bool,
+    control_us: Vec<u64>,
 }
 
 impl Decisions {
@@ -32,7 +35,8 @@ impl Decisions {
         let mut csv = BufWriter::new(recording::create_output(path)?);
         writeln!(
             csv,
-            "frame,observed_us,state,action,reason,down,speed_px_s,anchor_x,landing_x,clear,rush,shield,magnet_visible"
+            "frame,observed_us,state,action,reason,down,speed_px_s,anchor_x,landing_x,clear,rush,shield,magnet_visible,{}",
+            csv::PLAN
         )?;
         Ok(Self {
             policy: Controller::default(),
@@ -45,17 +49,20 @@ impl Decisions {
             releases: 0,
             suspended: 0,
             held: false,
+            control_us: Vec::new(),
         })
     }
 
     pub fn observe(&mut self, scene: &Scene, sample: &Sample) -> Result<Decision> {
         let i = self.frames.len();
+        let start = Instant::now();
         let d = self.policy.step(
             scene,
             sample.timestamp_us,
             sample.observed_us,
             sample.space.is_some(),
         );
+        self.control_us.push(start.elapsed().as_micros() as u64);
         if d.action.press() {
             ensure!(!self.held, "duplicate press at frame {i}");
             self.presses.push((
@@ -103,9 +110,9 @@ impl Decisions {
         self.manual_down &= sample.space.is_some();
         let (x, clear) = d.landing.unzip();
         let field = |v: Option<i32>| v.map(|x| x.to_string()).unwrap_or_default();
-        writeln!(
+        write!(
             self.csv,
-            "{i},{},{:?},{:?},{},{},{},{},{},{},{},{},{}",
+            "{i},{},{:?},{:?},{},{},{},{},{},{},{},{},{},",
             sample.observed_us,
             d.state,
             d.action,
@@ -119,6 +126,8 @@ impl Decisions {
             d.shield,
             d.magnet_visible
         )?;
+        csv::write_plan(&mut self.csv, &d)?;
+        writeln!(self.csv)?;
         Ok(d)
     }
 
@@ -151,6 +160,10 @@ impl Decisions {
 
     pub fn finish(mut self) -> Result<()> {
         self.csv.flush()?;
+        println!(
+            "Controller p99: {:.3} ms",
+            p99(std::mem::take(&mut self.control_us))
+        );
         println!(
             "Decision preview: {} frames, {} suspended or game over, {} presses, {} releases, held at end: {}",
             self.frames.len(),

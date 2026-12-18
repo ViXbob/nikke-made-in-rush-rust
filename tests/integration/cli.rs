@@ -63,6 +63,22 @@ fn input_is_exclusive_to_play_and_decisions_require_a_sequence() {
         &["play", "--send-input", "--runs", "3"],
         &["play", "--send-input", "--restart", "--runs", "4"],
         &["play", "--send-input", "--restart", "--runs", "0"],
+        &[
+            "play",
+            "--send-input",
+            "--restart",
+            "--stop-score",
+            "400000",
+        ],
+        &[
+            "play",
+            "--send-input",
+            "--restart",
+            "--runs",
+            "2",
+            "--stop-score",
+            "0",
+        ],
         &["replay", "missing.rush", "--restart"],
         &[
             "replay",

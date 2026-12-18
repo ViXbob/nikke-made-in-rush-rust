@@ -1,0 +1,462 @@
+//! Receding-horizon control. Branch at input and contact events, in
+//! seconds relative to the newest frame. Never queue a predicted key.
+mod world;
+
+use super::{Action, Decision, route};
+use crate::physics::{self, Frame, INPUT_DELAY, Prediction, ROOT_X};
+use crate::vision::{Scene, kind::*};
+use world::{Outcome, World};
+
+const HORIZON: f64 = 2.;
+const WIDTH: usize = 8;
+const TICK: f64 = 1. / 60.;
+// The manual recordings give 95 ms across all shots. The twelve
+// transfers in live-13 took a median of 134 ms to settle.
+const GRAPPLE_DELAY: f64 = 0.095;
+const TRANSFER_DELAY: f64 = 0.134;
+const COOLDOWN: f64 = 0.060;
+// Missing a proven trigger can cost an entire heal (10 HP). This prior
+// is smaller than one unshielded hit, and cannot rescue a fatal branch.
+const MISSED_WINDOW: f64 = 30.;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plan {
+    pub next: Action,
+    pub delay_ms: u16,
+    pub expanded: usize,
+    pub depth: u8,
+    pub utility: i32,
+    pub risk: i32,
+}
+
+impl Plan {
+    pub fn now(self) -> Action {
+        if self.delay_ms == 0 {
+            self.next
+        } else if self.next == Action::Release {
+            Action::Hold
+        } else {
+            Action::Wait
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Path {
+    start: f64,
+    model: Prediction,
+    margin: f64,
+    swing: bool,
+}
+
+impl Path {
+    fn feet(self, t: f64) -> f64 {
+        self.model.feet_y(t - self.start)
+    }
+
+    fn contact(self) -> f64 {
+        self.start + self.model.seconds
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Ground,
+    Attached(Path, f64, f64), // earliest safe release, calibrated deadline
+    Air(Path, f64),           // first allowed shot
+    End,
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    stage: Stage,
+    t: f64,
+    outcome: Outcome,
+    first: Option<(Action, f64)>,
+    depth: u8,
+    timing_cost: f64,
+}
+
+impl Node {
+    fn choose(&mut self, action: Action, t: f64) {
+        self.first.get_or_insert((action, t));
+        self.depth += 1;
+    }
+
+    fn value(self) -> f64 {
+        self.outcome.utility() - self.timing_cost
+    }
+}
+
+struct Search<'a> {
+    world: World<'a>,
+    jump: Option<(Prediction, f64)>,
+    current: Decision,
+    // At t=0 only observed poses can authorize a shot.
+    shot: Option<Action>,
+    beam: Vec<Node>,
+    best: Option<Node>,
+    expanded: usize,
+}
+
+impl<'a> Search<'a> {
+    fn new(scene: &'a Scene, speed: f64, current: Decision) -> Self {
+        Self {
+            world: World::new(scene, speed),
+            jump: physics::trajectory(speed, None),
+            current,
+            shot: None,
+            beam: Vec::with_capacity(WIDTH * 6),
+            best: None,
+            expanded: 0,
+        }
+    }
+
+    fn run(mut self, stage: Stage) -> Option<Plan> {
+        let mut frontier = vec![Node {
+            stage,
+            t: 0.,
+            outcome: Outcome::new(self.world.scene),
+            first: None,
+            depth: 0,
+            timing_cost: 0.,
+        }];
+        while !frontier.is_empty() {
+            for n in frontier.drain(..) {
+                match n.stage {
+                    Stage::Ground => self.ground(n),
+                    Stage::Attached(p, min, due) => self.release(n, p, min, due),
+                    Stage::Air(p, ready) => self.air(n, p, ready),
+                    Stage::End => unreachable!(),
+                }
+            }
+            self.beam.sort_by(|a, b| b.value().total_cmp(&a.value()));
+            self.beam.truncate(WIDTH);
+            std::mem::swap(&mut self.beam, &mut frontier);
+        }
+        // With no surviving visible path the controller retains its
+        // calibrated recovery rule, e.g. a lamp still beyond a clipped gap.
+        let best = self.best?;
+        let (next, delay) = best.first?;
+        Some(Plan {
+            next,
+            delay_ms: (delay * 1000.).ceil() as u16,
+            expanded: self.expanded,
+            depth: best.depth,
+            utility: best.value().round() as i32,
+            risk: best.outcome.risk.round() as i32,
+        })
+    }
+
+    fn offer(&mut self, n: Node) {
+        self.expanded += 1;
+        if n.outcome.fatal {
+            return;
+        }
+        if n.t >= HORIZON || matches!(n.stage, Stage::End) {
+            if self.best.is_none_or(|old| n.value() > old.value()) {
+                self.best = Some(n);
+            }
+        } else {
+            self.beam.push(n);
+        }
+    }
+
+    fn ground(&mut self, n: Node) {
+        let w = &self.world;
+        let cue_now = self.jump.is_some_and(|(model, margin)| {
+            let landing = route::project(w.scene, w.speed, n.t + model.seconds, margin);
+            route::takeoff_at(
+                w.scene,
+                w.speed,
+                Some(landing),
+                self.current.anchor,
+                self.current.rush,
+                ROOT_X + w.distance(n.t),
+            )
+            .is_some()
+        });
+        let mut walk = n;
+        if cue_now {
+            walk.timing_cost += MISSED_WINDOW;
+        }
+        if walk.first.is_none() {
+            walk.choose(Action::Wait, 0.);
+        }
+        w.travel(&mut walk.outcome, n.t, HORIZON, None);
+        walk.stage = Stage::End;
+        self.offer(walk);
+        let Some((model, margin)) = self.jump else {
+            return;
+        };
+        for ticks in [0, 1, 3, 6, 9, 12, 18, 24, 30, 36] {
+            let t = n.t + f64::from(ticks) * TICK;
+            let w = &self.world;
+            let root = ROOT_X + w.distance(t);
+            if t >= HORIZON || root >= 751 {
+                break;
+            }
+            let p = Path {
+                start: t,
+                model,
+                margin,
+                swing: false,
+            };
+            let landing = route::project(w.scene, w.speed, p.contact(), margin);
+            let lamp = self.current.anchor.filter(|&x| x > root + 100);
+            let cue = route::takeoff_at(
+                w.scene,
+                w.speed,
+                Some(landing),
+                lamp,
+                self.current.rush,
+                root,
+            );
+            // Allow a standalone prop to justify a detour only with a
+            // complete, unobstructed landing interval and a reachable apex.
+            let bonus = || {
+                landing.clear
+                    && w.scene.objects().iter().any(|m| {
+                        let (x, y) = m.center();
+                        matches!(m.kind, CHOCOLATE | SHIELD | MAGNET | FRAGMENT)
+                            && y < 490
+                            && x.abs_diff(root + w.distance(0.26)) <= 45
+                    })
+            };
+            let edge = !landing.clear && w.edge_obstacle(p, root);
+            if cue.is_none() && !edge && !bonus() {
+                continue;
+            }
+            let mut tap = n;
+            tap.choose(Action::Jump, t);
+            // The jump model already contains the key-to-motion delay.
+            // Feet are still on the floor until that delay expires.
+            w.travel(&mut tap.outcome, n.t, t + INPUT_DELAY, None);
+            tap.t = t + INPUT_DELAY;
+            tap.stage = Stage::Air(p, t + 0.100 + COOLDOWN);
+            // Favor the earliest calibrated cue over a marginal coin gain.
+            // A deliberate optional detour must pay for the extra tap.
+            tap.timing_cost += if cue.is_some() || edge { 0. } else { 5. };
+            if ticks > 0 {
+                tap.timing_cost += 4. + f64::from(ticks) * 0.25;
+                if cue_now {
+                    tap.timing_cost += MISSED_WINDOW;
+                }
+            }
+            self.offer(tap);
+        }
+    }
+
+    fn release(&mut self, n: Node, p: Path, min: f64, due: f64) {
+        // No causal release-to-height model yet. Earlier release buys
+        // cooldown time for another shot, without changing the fitted arc.
+        for ticks in [0, 1, 3, 5] {
+            let t = (due - f64::from(ticks) * TICK).max(min).max(n.t);
+            let mut coast = n;
+            coast.choose(Action::Release, t);
+            self.world
+                .travel(&mut coast.outcome, n.t, t.min(HORIZON), Some(p));
+            coast.t = t;
+            coast.timing_cost += (due - t) * 2. / TICK;
+            coast.stage = Stage::Air(p, t + COOLDOWN);
+            self.offer(coast);
+            if t <= min || t <= n.t {
+                break;
+            }
+        }
+    }
+
+    fn air(&mut self, n: Node, p: Path, ready: f64) {
+        let w = &self.world;
+        let contact = p.contact().max(n.t);
+        let landing = route::project(w.scene, w.speed, contact, p.margin);
+        let mut coast = n;
+        if coast.first.is_none() {
+            coast.choose(Action::Wait, 0.);
+            if self.shot.is_some() {
+                coast.timing_cost += MISSED_WINDOW;
+            }
+        }
+        w.travel(&mut coast.outcome, n.t, contact.min(HORIZON), Some(p));
+        coast.stage = Stage::End;
+        if contact <= HORIZON {
+            if landing.clear {
+                // Three grounding samples are required before another tap.
+                coast.t = (contact + 2. * TICK).min(HORIZON);
+                w.travel(&mut coast.outcome, contact, coast.t, None);
+                coast.stage = Stage::Ground;
+            } else {
+                // Gaps and hits are real outcomes. An incomplete interval
+                // or offscreen contact only increases uncertainty.
+                w.travel(&mut coast.outcome, contact, HORIZON, None);
+                coast.outcome.risk += 18.;
+            }
+        }
+        // A delayed tap cannot make a clipped gap safe merely by pushing
+        // its contact beyond the viewport. Keep searching for a lamp.
+        let open_gap = !p.swing
+            && landing.x >= 746
+            && self
+                .world
+                .scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == GAP && m.right >= 746);
+        if !open_gap {
+            self.offer(coast);
+        }
+        if landing.clear && !self.current.rush {
+            return;
+        }
+        let Some(lamp) = self.current.anchor else {
+            return;
+        };
+        let action = if p.swing {
+            Action::Transfer
+        } else {
+            Action::Grapple
+        };
+        let mut tried = 0;
+        for tick in 0..=60 {
+            let t = ready.max(n.t) + f64::from(tick) * TICK;
+            let w = &self.world;
+            let x = lamp - w.distance(t);
+            if t >= contact || t >= HORIZON || x < 397 {
+                break;
+            }
+            let mut face = p.feet(t).round() as i32 - 35;
+            if p.swing
+                && n.first.is_none()
+                && let Some((_, y)) = self.current.frame.face
+            {
+                // While descending, anchor the short projection to the
+                // measured pose. The fitted swing can be several ticks late.
+                face = y + (p.feet(t) - p.feet(0.)).round() as i32;
+            }
+            let possible = if t == 0. {
+                self.shot == Some(action)
+            } else if p.swing {
+                t > p.start + p.model.seconds * 0.65 && route::transfer_ready(x, face, w.speed)
+            } else {
+                route::grapple_ready(x, face, w.speed, t - p.start)
+            };
+            if !possible {
+                continue;
+            }
+            let mut shot = n;
+            shot.choose(action, t);
+            let delay = if p.swing {
+                TRANSFER_DELAY
+            } else {
+                GRAPPLE_DELAY
+            };
+            shot.t = (t + delay).min(HORIZON);
+            w.travel(&mut shot.outcome, n.t, shot.t, Some(p));
+            // The lamp predicts a possible latch, never evidence of a real
+            // hook. Replan on the observed third settled hook sample.
+            // On live-13 the settled hook trailed the projected lamp
+            // center by ~50 px on first shots and ~60 px on transfers.
+            let hook = lamp - w.distance(shot.t) - if p.swing { 60 } else { 50 };
+            shot.outcome.risk += 6.;
+            if self.current.rush {
+                // Stay on the elevated Rush coin path while it is active.
+                shot.timing_cost -= 12.;
+            }
+            if let Some((model, margin)) = physics::trajectory(w.speed, Some(hook)) {
+                let swing = Path {
+                    start: shot.t,
+                    model,
+                    margin,
+                    swing: true,
+                };
+                let due = (swing.contact() - 0.462).clamp(t + 0.45, t + 0.82);
+                shot.stage = Stage::Attached(swing, t + 0.45, due);
+            } else {
+                shot.outcome.risk += 18. + 4.;
+                shot.stage = Stage::End;
+            }
+            // Avoid trading a viable launch window for a few distant coins.
+            if tried > 0 {
+                shot.timing_cost += MISSED_WINDOW;
+            }
+            self.offer(shot);
+            tried += 1;
+            if tried == 3 {
+                break;
+            }
+        }
+    }
+}
+
+pub(super) fn ground(scene: &Scene, d: Decision, speed: f64) -> Option<Plan> {
+    let search = Search::new(scene, speed, d);
+    search.jump?;
+    search.run(Stage::Ground)
+}
+
+// A skipped frame can carry the lamp through the entire firing window.
+// Only advance a shot over a visible hazard with a measured descent and
+// a lamp that will be aligned at input time, but late one tick later.
+pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed: f64) -> bool {
+    let [a, b, f] = *recent;
+    let (Some((_, first)), Some((_, prev)), Some((_, face)), Some(last)) =
+        (a.face, b.face, f.face, b.anchor)
+    else {
+        return false;
+    };
+    let dt = f.t - a.t;
+    // The bottom of the swing can hit a laser before settling. Over a
+    // gap, prefer the observed alignment unless a capture skipped a tick.
+    let skipped = f64::from(last - x) > 1.5 * TICK * speed;
+    if x <= 610
+        || !(0.015..=0.080).contains(&dt)
+        || first >= prev
+        || prev >= face
+        || !(1..=55).contains(&(last - x))
+        || !scene.objects().iter().any(|m| {
+            (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
+        })
+    {
+        return false;
+    }
+    let vy = (f64::from(face - first) / dt).min(1100.);
+    let aligned = |dt: f64| {
+        route::transfer_ready(
+            x - (dt * speed).round() as i32,
+            face + (dt * vy).round() as i32,
+            speed,
+        )
+    };
+    aligned(INPUT_DELAY) && !aligned(INPUT_DELAY + TICK)
+}
+
+pub(super) fn airborne(
+    scene: &Scene,
+    d: Decision,
+    speed: f64,
+    elapsed: f64,
+    swing: Option<(Prediction, f64)>,
+    shot: Option<Action>,
+    release: Option<(f64, f64)>,
+) -> Option<Plan> {
+    let mut search = Search::new(scene, speed, d);
+    let (model, margin) = swing.or(search.jump)?;
+    let p = Path {
+        start: -elapsed,
+        model,
+        margin,
+        swing: swing.is_some(),
+    };
+    if p.contact() <= 0. {
+        return None;
+    }
+    search.shot = shot;
+    search.run(match release {
+        Some((min, due)) => Stage::Attached(p, min, due),
+        None => Stage::Air(p, 0.),
+    })
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/planner.rs"]
+mod tests;

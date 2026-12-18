@@ -24,6 +24,7 @@ fn decision_replays() -> Result<()> {
         let trace = fs::read_to_string(&path)?;
         fs::remove_file(&path)?;
         let summary = String::from_utf8(result.stdout)?;
+        assert!(summary.contains("Controller p99:"), "{summary}");
         assert!(summary.contains("held at end: false"), "{summary}");
         let transfer = summary
             .lines()
@@ -55,12 +56,38 @@ fn decision_replays() -> Result<()> {
         let mut clear_jumps = 0;
         let mut results = false;
         let mut interruptions = 0;
+        let mut sequences = 0;
+        let mut delayed = 0;
+        assert!(
+            trace
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("plan_next,plan_delay_ms,plan_nodes,plan_depth,plan_utility,plan_risk")
+        );
         assert_eq!(trace.lines().count(), expected + 1);
         for (i, line) in trace.lines().skip(1).enumerate() {
             let row: Vec<_> = line.split(',').collect();
+            assert_eq!(row.len(), 19);
             assert_eq!(row[0].parse::<usize>()?, i);
             let now = row[1].parse::<u64>()?;
             let (state, action) = (row[2], row[3]);
+            if !row[13].is_empty() {
+                let delay: u16 = row[14].parse()?;
+                assert!(row[15].parse::<usize>()? > 0);
+                sequences += usize::from(row[16].parse::<usize>()? >= 3);
+                delayed += usize::from(row[13] == "Jump" && delay > 0);
+                let expected = if delay == 0 {
+                    row[13]
+                } else if row[13] == "Release" {
+                    "Hold"
+                } else {
+                    "Wait"
+                };
+                assert_eq!(action, expected, "plan diverged at {i}");
+            } else {
+                assert!(row[14..].iter().all(|v| v.is_empty()));
+            }
             let down = row[5] == "true";
             results |= state == "GameOver";
             if results || state == "Suspended" {
@@ -93,6 +120,10 @@ fn decision_replays() -> Result<()> {
             assert_eq!(down, pressed.is_some());
         }
         assert!(results && interruptions > 0 && pressed.is_none(), "{name}");
+        assert!(
+            sequences > 0 && delayed > 0,
+            "missing predictive routes on {name}"
+        );
         assert!(
             clear_jumps >= 9
                 && summary.contains(&format!(

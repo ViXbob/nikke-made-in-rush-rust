@@ -7,6 +7,22 @@ use anyhow::Result;
 
 use crate::{recording, tracking::Tracker, vision::kind};
 
+pub(super) const PLAN: &str =
+    "plan_next,plan_delay_ms,plan_nodes,plan_depth,plan_utility,plan_risk";
+
+pub(super) fn write_plan(out: &mut impl Write, d: &crate::control::Decision) -> Result<()> {
+    if let Some(p) = d.plan {
+        write!(
+            out,
+            "{:?},{},{},{},{},{}",
+            p.next, p.delay_ms, p.expanded, p.depth, p.utility, p.risk
+        )?;
+    } else {
+        write!(out, ",,,,,")?;
+    }
+    Ok(())
+}
+
 pub(super) fn create(path: &Path, header: &str) -> Result<BufWriter<File>> {
     let mut out = BufWriter::new(recording::create_output(path)?);
     writeln!(out, "{header}")?;

@@ -1,5 +1,6 @@
 //! Causal Space policy shared by replay, live preview and live control.
 //! Recorded key transitions are never inputs to this module.
+mod planner;
 mod route;
 
 #[cfg(test)]
@@ -56,6 +57,7 @@ pub(crate) struct Decision {
     pub magnet_visible: bool,
     pub anchor: Option<i32>,
     pub landing: Option<(i32, bool)>,
+    pub plan: Option<planner::Plan>,
 }
 
 impl Decision {
@@ -71,7 +73,7 @@ struct Swing {
     confirmed: f64,
     // A latch outside the calibration range is still an observation.
     // Do not use an extrapolated landing for it.
-    prediction: Option<(f64, f64)>,
+    prediction: Option<(physics::Prediction, f64)>,
     // A transfer can latch while a pickup effect covers the entire pose.
     highest: Option<i32>,
     // Only a tracked exit at the left boundary can start recovery.
@@ -85,8 +87,8 @@ impl Swing {
         if rush {
             0.455
         } else {
-            self.prediction.map_or(0.640, |(dt, _)| {
-                (self.confirmed - start + dt - 0.462).clamp(0.45, 0.82)
+            self.prediction.map_or(0.640, |(p, _)| {
+                (self.confirmed - start + p.seconds - 0.462).clamp(0.45, 0.82)
             })
         }
     }
@@ -144,6 +146,7 @@ impl Controller {
             magnet_visible: scene.find(MAGNET).is_some(),
             anchor: next_anchor(scene),
             landing: None,
+            plan: None,
         };
         self.recent.rotate_left(1);
         self.recent[2] = frame;
@@ -199,7 +202,7 @@ impl Flight {
             prediction: f
                 .hook
                 .zip(f.motion.speed)
-                .and_then(|((x, _), v)| physics::landing(v, Some(x))),
+                .and_then(|((x, _), v)| physics::trajectory(v, Some(x))),
             highest: f.face.map(|p| p.1),
             following_heal: false,
         });
@@ -281,8 +284,8 @@ impl Flight {
                 && route::healing_descent(scene, recent, next_anchor(scene)))
             .then_some(y);
         };
-        let (duration, _) = swing.prediction?;
-        if f.hook.is_some() || f.t - swing.confirmed >= duration {
+        let (p, _) = swing.prediction?;
+        if f.hook.is_some() || f.t - swing.confirmed >= p.seconds {
             return None;
         }
         if !swing.following_heal {
@@ -363,8 +366,8 @@ impl Flight {
         }
         let estimate = speed.and_then(|v| {
             let (remaining, margin) = if let Some(s) = &self.swing {
-                let (duration, margin) = s.prediction?;
-                (s.confirmed + duration - now, margin)
+                let (p, margin) = s.prediction?;
+                (s.confirmed + p.seconds - now, margin)
             } else {
                 let (duration, margin) = physics::landing(v, None)?;
                 (self.launch.unwrap_or(now) + duration - now, margin)
@@ -382,8 +385,28 @@ impl Flight {
                 return out.set(State::Jumping, Action::Hold, "jump-tap");
             }
             if let Some(swing) = &self.swing {
-                if held >= swing.hold_time(start, out.rush) {
+                let due = swing.hold_time(start, out.rush) - held;
+                if due <= 0. {
                     return self.release(out, State::Releasing, "swing-release");
+                }
+                if !healing
+                    && !out.rush
+                    && let Some(v) = speed
+                    && swing.prediction.is_some()
+                {
+                    let min = (0.45 - held).max(0.);
+                    out.plan = planner::airborne(
+                        scene,
+                        out,
+                        v,
+                        now - swing.confirmed,
+                        swing.prediction,
+                        None,
+                        Some((min, due)),
+                    );
+                    if out.plan.is_some_and(|p| p.now() == Action::Release) {
+                        return self.release(out, State::Releasing, "planned-release");
+                    }
                 }
                 return out.set(
                     State::Grappling,
@@ -402,8 +425,17 @@ impl Flight {
             let Some(v) = speed else {
                 return out.set(State::Running, Action::Wait, "measure-speed");
             };
-            if ready && let Some(why) = takeoff(scene, v, estimate, out.anchor, out.rush) {
-                return self.press(out, Action::Jump, why);
+            if ready {
+                let cue = takeoff(scene, v, estimate, out.anchor, out.rush);
+                out.plan = planner::ground(scene, out, v);
+                if out.plan.map_or(cue.is_some(), |p| p.now() == Action::Jump) {
+                    let why = cue.unwrap_or(if estimate.is_some_and(|l| l.clear) {
+                        "pickup-route"
+                    } else {
+                        "edge-obstacle"
+                    });
+                    return self.press(out, Action::Jump, why);
+                }
             }
             return out.set(State::Running, Action::Wait, "approach");
         }
@@ -436,20 +468,32 @@ impl Flight {
             if can_fire
                 && descending
                 && (!healing || route::healing_descent(scene, recent, out.anchor))
-                && out
-                    .anchor
-                    .zip(speed)
-                    .is_some_and(|(x, v)| transfer_ready(x, tracked_y, v))
+                && let Some((x, v)) = out.anchor.zip(speed)
             {
-                return self.press(
-                    out,
-                    Action::Transfer,
-                    if healing {
+                let aligned = transfer_ready(x, tracked_y, v);
+                let closing = !healing && planner::closing_transfer(scene, recent, x, v);
+                let shot = (aligned || closing).then_some(Action::Transfer);
+                if swing.prediction.is_some() && !healing {
+                    out.plan = planner::airborne(
+                        scene,
+                        out,
+                        v,
+                        now - swing.confirmed,
+                        swing.prediction,
+                        shot,
+                        None,
+                    );
+                }
+                if shot.is_some() && out.plan.is_none_or(|p| p.now() == Action::Transfer) {
+                    let why = if healing {
                         "healing-transfer"
+                    } else if closing {
+                        "closing-transfer"
                     } else {
                         "next-chandelier"
-                    },
-                );
+                    };
+                    return self.press(out, Action::Transfer, why);
+                }
             }
             return out.set(
                 if descending {
@@ -461,35 +505,12 @@ impl Flight {
                 "coast",
             );
         }
-        // A distant shot needs a lower launch. Hooks passed above the
-        // lamp at (anchor X, face Y) = (609, 417) and (684, 452) live.
-        // Widen the window on descent, within the measured jump deadline.
-        let face = tracked_y;
-        let (reach, lowest) = if elapsed >= 0.380 && face >= 458 {
-            (700, 475)
-        } else if elapsed >= 0.380 && face >= 440 {
-            (660, 465)
-        } else if elapsed >= 0.305 && face >= 428 {
-            (610, 465)
-        } else if elapsed >= 0.305 {
-            (580, 465)
-        } else {
-            (520, 465)
-        };
-        // The earliest observed second press was at 197 ms. At high
-        // speed the anchor may cross the near limit within one callback.
-        // Allow the measured 28 ms timing jitter only in that case.
-        let closing = out
-            .anchor
-            .zip(speed)
-            .is_some_and(|(x, v)| f64::from(x) - v * 0.028 <= 397.0);
-        if can_fire
-            && (0.169..=0.425).contains(&elapsed)
-            && (elapsed >= 0.197 || closing)
-            && (395..=lowest).contains(&face)
-            && out.anchor.is_some_and(|x| (397..=reach).contains(&x))
-        {
-            return self.press(out, Action::Grapple, "chandelier");
+        if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
+            let shot = route::grapple_ready(x, tracked_y, v, elapsed).then_some(Action::Grapple);
+            out.plan = planner::airborne(scene, out, v, elapsed, None, shot, None);
+            if shot.is_some() && out.plan.is_none_or(|p| p.now() == Action::Grapple) {
+                return self.press(out, Action::Grapple, "chandelier");
+            }
         }
         out.set(
             if elapsed < 0.265 {

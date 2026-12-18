@@ -1,7 +1,7 @@
 # MADE IN RUSH
 
 The [project plan](docs/PLAN.md) targets 700,000 points in one run.
-Phase 4 shares one CUDA detector and one Rust decision engine between
+Phase 5 shares one CUDA detector and one Rust beam search planner between
 replay and live play. A CPU vision fallback is future work.
 
 ## Build and test
@@ -19,8 +19,8 @@ cargo test --release --locked
 
 The default suite needs CUDA and runs with NIKKE closed. With the four
 manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
-from runs 10, 12 and 13, run `cargo test --release --locked -- --include-ignored`.
-For just the four manual recordings, append `--skip healing_during_`.
+from runs 10, 12, 13 and 16, run `cargo test --release --locked -- --include-ignored`.
+For just the four manual recordings, append `--skip control::transfer_tests::`.
 
 ## Implementation
 

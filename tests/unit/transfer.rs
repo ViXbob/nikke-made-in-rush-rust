@@ -6,17 +6,23 @@ use crate::vision::{Detector, Input, Mark, kind};
 use anyhow::Result;
 use std::{fs, path::Path};
 
-fn replay_clip(
+fn replay_observations(
     dir: &Path,
-    file: &str,
+    file: Option<&str>,
     start: usize,
     expected: usize,
     unchanged_until: usize,
     mut check: impl FnMut(usize, &Controller, Decision),
 ) -> Result<()> {
-    let mut clip = Replay::open(&dir.join(file))?;
-    let mut gpu = Detector::new(clip.format.size, None)?;
-    let mut pixels = vec![0; clip.format.size.bytes()];
+    let mut video = if let Some(file) = file {
+        let clip = Replay::open(&dir.join(file))?;
+        let gpu = Detector::new(clip.format.size, None)?;
+        let pixels = vec![0; clip.format.size.bytes()];
+        Some((clip, gpu, pixels))
+    } else {
+        assert_eq!(expected, 0);
+        None
+    };
     let mut controller = Controller::default();
     // Restore the rest of the run from its boxes, including the approach.
     let frames = fs::read_to_string(dir.join("frames.csv"))?;
@@ -58,24 +64,27 @@ fn replay_clip(
             s.overflow = field("overflow").parse()?;
             s
         } else {
-            let sample = clip.next(Some(&mut pixels))?.expect("missing clip frame");
+            let (clip, gpu, pixels) = video.as_mut().unwrap();
+            let sample = clip.next(Some(pixels))?.expect("missing clip frame");
             assert_eq!(
                 (sample.timestamp_us, sample.observed_us),
                 (capture, observed)
             );
             count += 1;
-            gpu.detect(Input::Replay(&pixels), None)?
+            gpu.detect(Input::Replay(pixels), None)?
         };
         let d = controller.step(&scene, capture, observed, field("focused") == "true");
         if (start..unchanged_until).contains(&i) {
             assert_eq!(format!("{:?}", d.action), field("action"), "frame {i}");
         }
-        if segment.contains(&i) {
+        if i >= start {
             check(i, &controller, d);
         }
     }
     assert_eq!(count, expected);
-    assert!(clip.next(None)?.is_none());
+    if let Some((mut clip, _, _)) = video {
+        assert!(clip.next(None)?.is_none());
+    }
     assert!(controller.flight.held.is_none());
     Ok(())
 }
@@ -83,9 +92,9 @@ fn replay_clip(
 #[test]
 #[ignore = "requires live-10 annotations, damage-006502.rush and CUDA"]
 fn healing_during_transfer() -> Result<()> {
-    replay_clip(
+    replay_observations(
         Path::new("recordings/live-10/run-01"),
-        "damage-006502.rush",
+        Some("damage-006502.rush"),
         6466,
         41,
         6476,
@@ -112,9 +121,9 @@ fn healing_during_transfer() -> Result<()> {
 #[test]
 #[ignore = "requires live-12 annotations, healing-005170.rush and CUDA"]
 fn healing_during_swing() -> Result<()> {
-    replay_clip(
+    replay_observations(
         Path::new("recordings/live-12/run-01"),
-        "healing-005170.rush",
+        Some("healing-005170.rush"),
         5135,
         105,
         5184,
@@ -159,9 +168,9 @@ fn healing_during_swing() -> Result<()> {
 #[test]
 #[ignore = "requires live-13 annotations, healing-004202.rush and CUDA"]
 fn healing_during_a_successful_landing() -> Result<()> {
-    replay_clip(
+    replay_observations(
         Path::new("recordings/live-13/run-01"),
-        "healing-004202.rush",
+        Some("healing-004202.rush"),
         4167,
         126,
         4293,
@@ -183,4 +192,66 @@ fn healing_during_a_successful_landing() -> Result<()> {
             _ => {}
         },
     )
+}
+
+#[test]
+#[ignore = "requires live-13 annotations, damage-007001.rush and CUDA"]
+fn closing_windows_over_a_laser_and_the_final_gap() -> Result<()> {
+    let mut shots = Vec::new();
+    replay_observations(
+        Path::new("recordings/live-13/run-01"),
+        Some("damage-007001.rush"),
+        6966,
+        124,
+        6993,
+        |i, _, d| {
+            if d.reason == "closing-transfer" {
+                assert_eq!(d.action, Action::Transfer);
+                assert_eq!(d.plan.unwrap().now(), Action::Transfer);
+                shots.push((i, d.anchor.unwrap()));
+            }
+            if i > 7401 {
+                assert!(!d.action.press(), "retry at {i}");
+            }
+        },
+    )?;
+    // The clip covers the laser. The final gap is in the remaining boxes.
+    assert_eq!(shots, [(6993, 616), (7401, 619)]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-16 observations"]
+fn high_speed_obstacles_before_the_last_gap() -> Result<()> {
+    let mut takeoff = None;
+    let mut checked = 0;
+    replay_observations(
+        Path::new("recordings/live-16/run-01"),
+        None,
+        0,
+        0,
+        6042,
+        |i, _, d| {
+            if i == 6042 {
+                assert_eq!((d.action, d.reason), (Action::Jump, "edge-obstacle"));
+                assert_eq!(d.landing, Some((712, false)));
+                assert!(d.shield && d.plan.unwrap().risk > 0);
+                takeoff = Some(d.frame.t);
+            }
+            if i == 6049 {
+                assert_eq!(d.action, Action::Release);
+            }
+            // Check only the terrain. The logged player did not take this route.
+            if let Some(t) = takeoff
+                && (0.453..=0.553).contains(&(d.frame.t - t))
+            {
+                assert!(
+                    d.frame.support.is_some() && !d.frame.obstacle && d.frame.laser_top.is_none()
+                );
+                checked += 1;
+            }
+        },
+    )?;
+    assert_eq!(checked, 6);
+    Ok(())
 }

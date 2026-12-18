@@ -77,6 +77,27 @@ pub(super) fn transfer_ready(anchor: i32, face: i32, speed: f64) -> bool {
     (305.0..=370.0).contains(&aligned_y)
 }
 
+// The high end of the range is reachable only on the descending half.
+// Hooks passed above the lamp at (609, 417) and (684, 452) live.
+pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64) -> bool {
+    let (reach, lowest) = if elapsed >= 0.380 && face >= 458 {
+        (700, 475)
+    } else if elapsed >= 0.380 && face >= 440 {
+        (660, 465)
+    } else if elapsed >= 0.305 && face >= 428 {
+        (610, 465)
+    } else if elapsed >= 0.305 {
+        (580, 465)
+    } else {
+        (520, 465)
+    };
+    let closing = f64::from(x) - speed * 0.028 <= 397.0;
+    (0.169..=0.425).contains(&elapsed)
+        && (elapsed >= 0.197 || closing)
+        && (395..=lowest).contains(&face)
+        && (397..=reach).contains(&x)
+}
+
 fn arc_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
     // Any collectible can replace a coin, including the highest one.
     // A coin grid also has diagonal neighbors, but no isolated peak.
@@ -116,12 +137,24 @@ pub(super) fn takeoff(
     anchor: Option<i32>,
     rush: bool,
 ) -> Option<&'static str> {
+    takeoff_at(scene, speed, landing, anchor, rush, ROOT_X)
+}
+
+// Keep the original coordinates of all marks when considering a later tap.
+pub(super) fn takeoff_at(
+    scene: &Scene,
+    speed: f64,
+    landing: Option<Landing>,
+    anchor: Option<i32>,
+    rush: bool,
+    root: i32,
+) -> Option<&'static str> {
     let hazard = scene
         .objects()
         .iter()
-        .filter(|m| matches!(m.kind, GAP | LASER | OBSTACLE) && m.right > ROOT_X)
+        .filter(|m| matches!(m.kind, GAP | LASER | OBSTACLE) && m.right > root)
         .min_by_key(|m| m.left);
-    let target = ROOT_X + (0.27 * speed) as i32;
+    let target = root + (0.27 * speed) as i32;
     let arc_ready = || arc_crest(scene.objects(), target - 18, target + 44).is_some();
     if let Some(m) = hazard {
         if m.kind == OBSTACLE {
@@ -135,7 +168,7 @@ pub(super) fn takeoff(
             }
             return (m.center().0 <= target + 32).then_some("obstacle");
         }
-        let lead = f64::from(m.left - ROOT_X) / speed;
+        let lead = f64::from(m.left - root) / speed;
         let laser = m.kind == LASER;
         if lead > if laser { 0.280 } else { 0.220 } {
             return None;
@@ -165,7 +198,7 @@ pub(super) fn takeoff(
         }
         return Some(if laser { "laser-route" } else { "gap-route" });
     }
-    if rush && anchor.is_some_and(|x| x >= 620) {
+    if rush && anchor.is_some_and(|x| x - root + ROOT_X >= 620) {
         return Some("rush-anchor");
     }
     if landing.is_some_and(|l| l.clear) && arc_ready() {

@@ -49,9 +49,12 @@ pub struct PlayOptions {
     /// Click START on the title and status settings for one run. The score may count.
     #[arg(long, requires = "send_input", conflicts_with_all = ["restart", "runs"])]
     start: bool,
-    /// Maximum training attempts (1-3). Stop early at 200,000 points.
+    /// Maximum training attempts (1-3). Stop early at 200,000 points by default.
     #[arg(long, requires = "restart", value_parser = clap::value_parser!(u32).range(1..=3))]
     runs: Option<u32>,
+    /// End the training batch at this verified score or higher.
+    #[arg(long, requires = "runs", value_parser = clap::value_parser!(i32).range(1..))]
+    stop_score: Option<i32>,
     /// Shared jump and grapple binding. Defaults to Space. Also accepts A-Z.
     #[arg(long, requires = "send_input", value_parser = keyboard::binding)]
     key: Option<u16>,
@@ -100,8 +103,15 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
             .then(|| annotations::Session::create(options.data.take()))
             .transpose()?;
     let automatic = options.restart || options.start;
-    if automatic {
-        restart::focus(window)?;
+    if automatic && let Err(error) = restart::focus(window) {
+        if let Some(data) = &mut data {
+            let stop = annotations::Stop {
+                reason: "startup focus cancelled",
+                last_key: None,
+            };
+            data.finish(1, &stop, None)?;
+        }
+        return Err(error);
     }
     let runs = options.runs.unwrap_or(1);
     let mut previous_score = None;
@@ -114,8 +124,10 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
             break;
         };
         println!("Training result {attempt}/{runs}  score {score}");
-        if score >= 200_000 {
-            println!("Phase 4 target reached.");
+        if score >= options.stop_score.unwrap_or(200_000) {
+            if runs > 1 {
+                println!("Training stop score reached.");
+            }
             break;
         }
         previous_score = Some(score);
@@ -439,7 +451,12 @@ fn play_once(
                 .map_err(|_| anyhow::anyhow!("preview worker panicked"))??;
         }
         result?;
-        if !automatic || !matches!(stop.reason, "unknown-screen" | "result screen") {
+        if !automatic
+            || !matches!(
+                stop.reason,
+                "unknown-screen" | "result screen" | "stationary"
+            )
+        {
             return Ok(None);
         }
         let score = restart::result(window)?;
@@ -451,5 +468,7 @@ fn play_once(
     if let Some(data) = data {
         data.finish(attempt, &stop, score.as_ref().ok().copied().flatten())?;
     }
-    score
+    // Scrolling can stop before the game renders the card. Log the
+    // read-only result, but a stationary stop must end the whole batch.
+    score.map(|s| s.filter(|_| stop.reason != "stationary"))
 }

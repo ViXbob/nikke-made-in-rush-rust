@@ -148,8 +148,10 @@ impl<R: Read + Seek> Replay<R> {
         };
         let source = read_size()?;
         let size = read_size()?.validate()?;
+        // Older recordings retain their original aspect-rounded height.
         ensure!(
-            Size::normalized(source.width, source.height)? == size,
+            Size::normalized(source.width, source.height)? == size
+                || Size::proportional(source.width, source.height)? == size,
             "invalid recording geometry"
         );
         let compressed = vec![0; get_maximum_output_size(size.bytes())];

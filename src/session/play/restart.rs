@@ -199,10 +199,23 @@ pub(super) fn result(window: Window) -> Result<Option<i32>> {
 
 pub(super) fn focus(window: Window) -> Result<()> {
     if !capture::focused(window) {
+        // An elevated process can start while Windows is still switching
+        // back from the UAC desktop. Let the transition settle before our
+        // one foreground request. No key or mouse input is enabled here.
+        let settle = Instant::now() + Duration::from_millis(250);
+        while !capture::focused(window) && Instant::now() < settle {
+            ensure!(!keyboard::interrupted(), "startup interrupted");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if !capture::focused(window) {
         // SAFETY: request foreground for the selected game window once.
         unsafe { SetForegroundWindow(window.as_raw_hwnd()) };
-        let end = Instant::now() + Duration::from_millis(1200);
-        while !capture::focused(window) && Instant::now() < end && !keyboard::interrupted() {
+        // Windows can decline the request. Give the user time to focus
+        // the game manually before startup. Never reacquire during play.
+        let end = Instant::now() + Duration::from_secs(20);
+        while !capture::focused(window) && Instant::now() < end {
+            ensure!(!keyboard::interrupted(), "startup interrupted");
             thread::sleep(Duration::from_millis(20));
         }
     }

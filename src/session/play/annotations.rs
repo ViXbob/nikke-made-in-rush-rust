@@ -87,7 +87,7 @@ const HEADER: &str = concat!(
     "state,action,reason,proposed_down,speed_px_s,anchor_x,landing_x,clear,rush,shield,magnet_visible,",
     "face_x,face_y,feet_x,feet_y,hook_x,hook_y,grounded,left,right,y,support,",
     "metres,gold,silver,hp_pct,rush_pct,fragments,total_score,training_restart,menu,",
-    "scroll_px_s,visible_gold,visible_silver,objects,overflow"
+    "scroll_px_s,visible_gold,visible_silver"
 );
 
 fn field(value: Option<impl ToString>) -> String {
@@ -166,15 +166,15 @@ impl Frame {
             s.training_restart,
             s.menu
         )?;
-        writeln!(
+        write!(
             out,
-            "{},{},{},{},{}",
+            "{},{},{},",
             field(tracker.scroll),
             count(kind::GOLD),
             count(kind::SILVER),
-            s.objects().len(),
-            s.overflow
         )?;
+        csv::write_plan(out, &d)?;
+        writeln!(out, ",{},{}", s.objects().len(), s.overflow)?;
         Ok(())
     }
 }
@@ -183,7 +183,10 @@ pub(super) struct Writer(JoinHandle<Result<()>>);
 
 impl Writer {
     pub fn start(dir: &Path, options: ClipOptions) -> Result<(SyncSender<Frame>, Self)> {
-        let mut frames = csv::create(&dir.join("frames.csv"), HEADER)?;
+        let mut frames = csv::create(
+            &dir.join("frames.csv"),
+            &format!("{HEADER},{},objects,overflow", csv::PLAN),
+        )?;
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
         let mut clips = options
             .enabled()

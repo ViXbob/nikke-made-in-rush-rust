@@ -21,6 +21,17 @@ impl Size {
     }
 
     pub fn normalized(width: u32, height: u32) -> Result<Self> {
+        let mut size = Self::proportional(width, height)?;
+        // The fixed-size title bar can shift the scaled height by a row
+        // after a resize. Resample directly to the detector's reference
+        // grid in this narrow range. Never enlarge the source.
+        if width > 960 && height >= 740 && size.height.abs_diff(740) == 1 {
+            size.height = 740;
+        }
+        Ok(size)
+    }
+
+    pub(crate) fn proportional(width: u32, height: u32) -> Result<Self> {
         ensure!(
             (128..=16384).contains(&width) && (128..=16384).contains(&height),
             "invalid source dimensions {width}x{height}"

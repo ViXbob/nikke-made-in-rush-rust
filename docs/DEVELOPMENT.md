@@ -17,7 +17,7 @@ nikke-coin-rush-rust/
 │   ├── main.rs        # CLI parsing and command dispatch
 │   ├── lib.rs         # Shared library entry point
 │   ├── session/       # Capture, replay, guarded live play and export
-│   ├── control/       # Shared movement states and route decisions
+│   ├── control/       # Movement states, route timing and beam search
 │   ├── capture.rs     # Window selection, D3D11 frames and timestamps
 │   ├── space.rs       # Focused Space events
 │   ├── recording.rs   # Recording format, reader and writer
@@ -73,9 +73,12 @@ compiles the D3D11 bridge. The build does not invoke `nvcc` or
 `cudafe++.exe`. The capture adapter must support CUDA.
 
 A reusable CUDA-registered D3D11 texture feeds the normalization kernel.
-It averages BGRA pixels into RGBA at a maximum width of 960 pixels,
-preserving aspect ratio. All coordinates include the captured borders
-and title bar. A 2764 × 2130 capture becomes 960 × 740.
+It averages BGRA pixels into RGBA at a maximum width of 960 pixels.
+The aspect ratio sets the height. When downscaling a wider window would
+yield 739 or 741 rows, the kernel samples 740 rows directly so the
+detector can use the calibrated grid. The source must have at least 740
+rows. Both 2764 × 2130 and 2669 × 2059 become 960 × 740, including the
+borders and title bar. Older recordings retain the size in their header.
 
 The scene kernels use a centered 960 × 740 reference layout. They check
 the counter plates, identify the floor by both rims and the base, and
@@ -106,7 +109,7 @@ the file.
 
 ## Local recordings
 
-The full suite uses the four recordings below and training runs 10, 12 and 13.
+The full suite uses the four recordings below and training runs 10, 12, 13 and 16.
 All recordings stay local and are excluded from Git.
 
 ```powershell
@@ -131,13 +134,23 @@ The successful landing test uses `frames.csv`, `objects.csv` and
 `healing-004202.rush` under `recordings/live-13/run-01/`. It compares
 all 126 clip actions against the live decisions, including 18 holds using
 the healing crosses, the planned release and the return to the platform.
+The closing-window test also uses `damage-007001.rush` from that run.
+It runs CUDA on frames 6966–7089, then checks the final gap using the
+remaining logged boxes. The shots at 6993 and 7401 are predictions.
+
+The high-speed obstacle test uses `frames.csv` and `objects.csv` from
+`recordings/live-16/run-01/`. The shield absorbed the collision without
+a sudden HP change, so there is no damage clip. The test compares all
+actions before frame 6042, checks the new tap and tests six observations
+around the predicted contact for floor support and hazards.
 
 ```powershell
-cargo test --release --locked healing_during_ -- --ignored
+cargo test --release --locked control::transfer_tests:: -- --ignored
+cargo test --release --locked control::planner::
 ```
 
 With only the four manual recordings available, use
-`cargo test --release --locked -- --include-ignored --skip healing_during_`.
+`cargo test --release --locked -- --include-ignored --skip control::transfer_tests::`.
 
 The tests cover the jump spark over a platform, a two-sided gap, grapple
 and pickup positions, false anchors among coins, obscured terrain in the
@@ -147,7 +160,9 @@ the model on both runs and checks the built-in coefficients and timing
 allowances. See [Physics](PHYSICS.md#refit-and-validate) to repeat the fit.
 The [decision regression](../tests/integration/decisions.rs) runs the
 read-only CLI on both long recordings and checks the proposed key
-transitions, suspension behavior and landing evidence.
+transitions, suspension behavior, planning delays, multi-action routes
+and landing evidence. The CLI reports controller p99 separately from
+CUDA p99. It times the complete decision call on every observation.
 
 | Clip | Frames | Player | Contact point | Frames with a gap | Frames with a laser |
 | --- | ---: | ---: | ---: | ---: | ---: |

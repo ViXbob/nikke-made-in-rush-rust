@@ -4,8 +4,8 @@ The goal is to reach **700,000 points (70w) in one run** of MADE IN RUSH, the
 minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
 screen and save the run for review.
 
-**Phase 4** uses one CUDA vision pipeline for live capture and replay on
-the RTX 4090. The [basic controller](PLAY.md) uses a
+**Phase 5** uses one CUDA vision pipeline for live capture and replay on
+the RTX 4090. The [predictive controller](PLAY.md#predictive-planning) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
 opt-in. The [best automatic training score](PLAY.md#training-runs-with-automatic-restart)
 is **307,555 points**, above the Phase 4 target of 200,000–300,000.
@@ -223,9 +223,11 @@ proposals. Confirm any automatic score on a separate live results screen.
 
 ### Phase 5 — Predictive planning
 
-Use model predictive control with beam search over the next few seconds.
-Evaluate waiting, jumping now or after a short delay, grappling, releasing
-at different times, and transferring to another chandelier.
+The [planner](PLAY.md#predictive-planning) searches up to two seconds
+ahead with a beam of eight routes. It evaluates waiting, jumping now or
+after a short delay, grappling, releasing at different times, and
+transferring to another chandelier. Only visible terrain contributes
+landing evidence.
 
 1. Estimate the state at the time the next input will take effect.
 2. Simulate candidate sequences and reject fatal outcomes whenever a
@@ -246,6 +248,10 @@ Tune weights from recorded outcomes. Avoid counting a pickup's immediate
 points twice when estimating its future value.
 
 **Target milestone** — 400,000–500,000 points.
+
+The [first Phase 5 training attempt](PLAY.md#phase-5-training-result)
+scored 241,810. The subsequent obstacle correction has passed replay
+checks and awaits live validation.
 
 ### Phase 6 — High-score optimization
 

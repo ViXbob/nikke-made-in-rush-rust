@@ -30,11 +30,19 @@ struct Model {
     swing: [[f64; 2]; KNOTS],
 }
 
-#[derive(Clone, Copy)]
-struct Prediction {
-    seconds: f64,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Prediction {
+    pub seconds: f64,
     hook: Option<f64>,
 }
+
+impl Prediction {
+    pub fn feet_y(self, elapsed: f64) -> f64 {
+        reference::CALIBRATED.feet_y(self, elapsed)
+    }
+}
+
+pub(crate) const INPUT_DELAY: f64 = reference::CALIBRATED.delay;
 
 impl Model {
     fn launch_velocity(&self) -> f64 {
@@ -100,10 +108,12 @@ fn forecast(speed: f64, hook: Option<f64>) -> Result<(Prediction, f64)> {
     Ok((p, margin))
 }
 
+pub(crate) fn trajectory(speed: f64, hook: Option<i32>) -> Option<(Prediction, f64)> {
+    forecast(speed, hook.map(f64::from)).ok()
+}
+
 pub(crate) fn landing(speed: f64, hook: Option<i32>) -> Option<(f64, f64)> {
-    forecast(speed, hook.map(f64::from))
-        .ok()
-        .map(|(p, margin)| (p.seconds, margin))
+    trajectory(speed, hook).map(|(p, margin)| (p.seconds, margin))
 }
 
 pub fn predict(options: Forecast) -> Result<()> {

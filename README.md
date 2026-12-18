@@ -3,7 +3,8 @@
 Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE. The goal is
 **700,000 points in one run**.
 
-**Phase 4 adds basic automatic play.** Start with a
+**Phase 5 adds predictive planning.** The [planner](docs/PLAY.md#predictive-planning)
+compares routes through the visible scene before each input. Start with a
 [decision replay](docs/PLAY.md) to inspect proposed jumps, grapples and
 transfers. Capture and replay remain read-only. Live control requires
 `play --send-input` and F8 in NIKKE, an explicit

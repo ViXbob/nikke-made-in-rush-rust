@@ -49,6 +49,18 @@ fn example() -> (Vec<u8>, Packet) {
 }
 
 #[test]
+fn accepts_saved_and_resampled_window_heights_only() {
+    for height in [739, 740, 741, 742] {
+        let mut header = b"RUSH0002".to_vec();
+        for dimension in [2669u32, 2059, 960, height] {
+            header.extend(dimension.to_le_bytes());
+        }
+        let recording = Replay::new(Cursor::new(header));
+        assert_eq!(recording.is_ok(), matches!(height, 740 | 741));
+    }
+}
+
+#[test]
 fn lossless_round_trip_and_skip() {
     let (bytes, packet) = example();
     let mut reader = Replay::new(Cursor::new(&bytes)).unwrap();

@@ -166,12 +166,17 @@ __device__ bool training_restart(View v) {
     return title >= 16 && label >= 115 && label <= 300;
 }
 
-// 状态设置 heading, stat controls, and the white START on the lower banner.
+// A 2669 x 2059 capture shifts the 状态设置 heading down one row.
+// All heading samples must agree on the same offset.
+__device__ bool settings_heading(View v, int dy) {
+    return v(323, 72 + dy).x <= 40 && v(402, 72 + dy).x <= 40 && v(375, 75 + dy).x <= 40 &&
+           v(330, 73 + dy).z >= 210 && v(336, 73 + dy).z >= 210 && v(350, 75 + dy).z >= 210 &&
+           v(367, 75 + dy).z >= 210 && v(380, 75 + dy).z >= 210 && v(388, 75 + dy).z >= 210;
+}
+
 // The plus/minus buttons are landmarks only. Never target them.
 __device__ bool settings_start(View v) {
-    if (v(323, 72).x > 40 || v(402, 72).x > 40 || v(375, 75).x > 40 ||
-        v(330, 73).z < 210 || v(336, 73).z < 210 || v(350, 75).z < 210 ||
-        v(367, 75).z < 210 || v(380, 75).z < 210 || v(388, 75).z < 210) return false;
+    if (!settings_heading(v, 0) && !settings_heading(v, 1)) return false;
     if (v(419, 115).z < 210 || v(424, 149).z < 210 || v(434, 182).z < 210 ||
         v(470, 118).z < 210 || v(477, 147).z < 210 || v(487, 172).z < 210) return false;
     const int white[] = {420, 440, 447, 455, 475, 501, 513, 534, 540, 547, 553};
@@ -210,8 +215,11 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     __shared__ bool results;
     __shared__ unsigned score[184];
     if (i == 0) {
+        // The upper gold border can straddle rows after downscaling.
+        uchar4 rim = v(372, 112);
+        if (rim.x <= 180) rim = v(372, 113);
         results = v(361, 392).z > 205 && v(370, 548).z > 205 && v(490, 545).z > 205 && v(478, 460).x < 85 &&
-                  v(470, 557).x < 100 && v(372, 112).x > 180 && v(372, 112).z < 131;
+                  v(470, 557).x < 100 && rim.x > 180 && rim.z < 131;
         s->total_score = -1;
     }
     __syncthreads();

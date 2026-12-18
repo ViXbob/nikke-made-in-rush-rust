@@ -1,4 +1,4 @@
-# Phase 4 · Basic automatic play
+# Phase 5 · Predictive automatic play
 
 [Build on Windows](../README.md#build-on-windows) and run these commands
 from the repository root. The controller targets the 960 × 740 analysis
@@ -42,6 +42,55 @@ by `frame`. Use the full sequence because `--frame` discards motion history.
 - `obstacle` is a jump over a red table or rabbit detected directly
   above the floor. Both arc and obstacle jumps require clear landing
   space. Lasers and obstacles block the landing even on continuous floor.
+- `edge-obstacle` is a separate candidate when only the far end of the
+  landing interval extends beyond the viewport. It requires uninterrupted
+  floor through the visible right edge, two visible ticks beyond expected
+  contact, no gaps or lasers ahead and vertical clearance over every
+  obstacle across the timing margin. It retains `clear=false` and the
+  planner charges the uncertainty penalty.
+
+## Predictive planning
+
+At each decision the [planner](../src/control/planner.rs) keeps up to
+eight candidate sequences per step. It looks up to two seconds ahead,
+branching on taps, shots, releases and landings. Only the first action
+can affect Space. A planned delay means wait or keep holding until
+the next observation, which starts a new search.
+
+- A tap starts with the fitted 20 ms delay. The search checks the
+  ground up to liftoff and uses the [fitted trajectory](PHYSICS.md#motion-model)
+  to compare immediate and later jumps. A standalone prop can justify
+  a detour only when the full landing interval is clear.
+- The [scene model](../src/control/planner/world.rs) checks pickups in
+  travel order and counts each detection once per route. A gap on foot
+  or a hit that exhausts HP eliminates the route. A shield absorbs one
+  hit. An unknown landing carries a penalty. Delaying a jump until its
+  predicted landing disappears beyond a clipped gap cannot prove safety.
+- Weights use one silver coin as one unit. Gold earns two. A hit costs
+  10 HP and an extra 18 units. Chocolate restores up to 10 HP, valued at
+  three units per HP recovered. A remaining shield is worth 24, a magnet
+  12 and a fragment eight, rising to 30 for the fourth. Missing a viable
+  calibrated timing window costs 30. These are route preferences. The
+  final score comes from the result card.
+- A possible hook uses a provisional position based on lamp motion.
+  The first-shot estimate uses 95 ms to settle and a 50 px offset left
+  of the lamp. The transfer estimate uses 134 ms and 60 px, based on
+  the 307,555 run. Actual control still requires three settled observations
+  to confirm attachment. Earlier releases can make the next shot available
+  after the 60 ms cooldown. The fit cannot establish how much an early
+  release changes height, so the search keeps the same swing curve.
+- `closing-transfer` anticipates a narrow shot over a laser or after a
+  skipped tick over a gap. The lamp and face must be moving and the
+  projected shot must align at input time and miss one tick later.
+  The healing-cross recovery keeps its stricter observation requirements.
+
+Both decision and live frame CSVs include `plan_next`, `plan_delay_ms`,
+`plan_nodes`, `plan_depth`, `plan_utility` and `plan_risk`. These report
+the first proposed action and delay, candidates evaluated, actions in
+the chosen sequence, relative utility and risk penalty. Empty fields
+mean the controller had no plan to apply, for example during a fixed
+jump tap, outside calibration or while following a hidden hook. Normal
+input limits, focus checks and release deadlines still apply.
 
 ## Replay results
 
@@ -55,6 +104,14 @@ proposal with the closest unused manual press of the same kind within
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `real-01.rush` | 5,912 | 37 | 29 | 13 | 75 / 79 | 57 / 75 |
 | `real-02.rush` | 8,439 | 47 | 40 | 24 | 107 / 111 | 87 / 107 |
+
+Phase 5 changed one transfer in the two replays. On run 1 the shot
+moved from frame 3394 to 3395, reducing its difference from the manual
+press from 8.5 to 4.3 ms. Run 2 retained every action. The planner
+returned a route on 2,208 and 3,135 observations respectively, including
+98 and 106 sequences of at least three actions. Controller p99 was
+0.031 ms and 0.023 ms respectively, excluding CUDA, logging and input
+dispatch.
 
 The action columns count proposals. Of 234 recorded presses, the
 [Phase 3 classifier](PHYSICS.md#results) identified 197 and left 37
@@ -206,6 +263,36 @@ lost the pose over the gap and stopped after four stationary observations.
 The last frame reported 1,458 gold. The result card showed 1,450 gold,
 611 silver and 3,511 coin points. Use the result card for the final totals.
 
+Replaying the 307,555 observations with Phase 5 advances the shot over
+the laser from frame 6995 to 6993 and adds a transfer at frame 7401
+over the final gap. The laser clip covers the first change. The last
+gap uses the saved detector boxes. Neither recording shows whether a
+different shot would succeed.
+
+### Phase 5 training result
+
+The first menu-start trial ended on a **241,810** training card at
+1,852 metres with 2,642 coin points. The detector confirmed 29 grapples
+and eight transfers. All 71 presses had releases. The controller saved
+6,197 observations and 103,096 object rows. Processing from callback
+entry through the input check took 5.33 ms at p99 with clip capture
+enabled. No sustained HP change triggered a clip.
+
+At frame 6042 the predicted landing was X = 712 with a 43 px margin.
+The floor ended at X = 751 in the image. The controller rejected the
+jump because four pixels of the margin were offscreen. Ade reached a
+row of three obstacles and the visible shield disappeared at frame
+6057. The detector then lost her pose repeatedly. The jump at 6101
+cleared the short gap. Frames 6151–6168 lacked a pose during the next
+takeoff window. When the pose returned at 6169 the floor ended at
+X = 285, already behind Ade.
+
+The subsequent offline change treats overlapping obstacles as one
+collision and proposes `edge-obstacle` at 6042. The recorded floor under
+Ade was clear across all six samples in the landing window. Live success
+is unverified. The score reader also checks the second row of the gold
+rim when the first is dim. A read-only check confirmed the result.
+
 ## Preview live
 
 Open a run in NIKKE. This command previews decisions for 30 seconds.
@@ -249,10 +336,18 @@ verified training restart, use the [result screen](#automatic-training-restart).
 ```
 
 Each button requires five consecutive matches, foreground ownership
-and an unobstructed click target. The player never changes the stats or
+and an unobstructed click target. At 2669 × 2059 the settings heading
+sits one row lower in the analysis image. All its samples must agree
+on the same offset. The stat controls, START lettering and button
+colors must still match. The player never changes the stats or
 clicks another menu after the lower START. It waits up to 12 seconds
 for a fresh grounded run. F12 or loss of focus stops the session.
 `--start` cannot be combined with `--restart` or `--runs`.
+
+For either automatic start, the player allows Windows to finish the UAC
+transition and requests focus once. If Windows declines, the player waits
+up to 20 seconds for NIKKE to receive focus before the first click. F12
+cancels this wait. Losing focus after startup stops the session.
 
 ## Automatic training restart
 
@@ -270,16 +365,21 @@ the button and checks that NIKKE owns that point before sending one click.
 It waits up to 12 seconds for a grounded player with high HP and no
 fragments. No F8 or manual Space press is needed.
 
-Add `--runs 3` for up to three training runs. The time limit applies to
+Add `--runs 3` for up to three training runs in one process. An elevated
+launch requests Windows approval once for the batch. To stop early at
+the Phase 5 target use `--runs 3 --stop-score 400000`. The default
+stop score remains 200,000. The time limit applies to
 each attempt. At the end of a run the controller releases input and waits
-up to six seconds for a stable result. It ends the session at **200,000**
-points, on an unverified result, or if the card changes before the next
+up to six seconds for a stable result. It ends the session at the chosen
+score, on an unverified result, or if the card changes before the next
 click. Press **F12** or switch away from NIKKE to stop all attempts.
 
 Automatic starts from an open training card worked in live testing.
 Consecutive attempts under one launch remain unverified. One follow-up
 start lost focus and another timed out. The controller now requires a
 stable result for two seconds before starting another attempt.
+A stationary stop also permits a final read-only score check and ends
+the batch regardless of the score.
 
 ## Per-frame annotations
 

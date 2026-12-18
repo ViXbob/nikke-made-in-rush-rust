@@ -58,6 +58,20 @@ fn event_buttons_require_their_own_panel_and_label() -> Result<()> {
         gpu.detect(Input::Replay(&pixels), None)?.menu,
         menu::SETTINGS
     );
+    let row = 960 * 4;
+    pixels.copy_within(65 * row..85 * row, 66 * row);
+    assert_eq!(
+        gpu.detect(Input::Replay(&pixels), None)?.menu,
+        menu::SETTINGS
+    );
+    // A mix of glyphs from two rows must not match either complete title.
+    point(&mut pixels, 350, 76, [0; 4]);
+    point(&mut pixels, 350, 75, white);
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    point(&mut pixels, 350, 76, white);
+    point(&mut pixels, 420, 670, [0; 4]);
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    point(&mut pixels, 420, 670, white);
     pixels[65 * 960 * 4..86 * 960 * 4].fill(0);
     assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
     Ok(())
@@ -65,6 +79,10 @@ fn event_buttons_require_their_own_panel_and_label() -> Result<()> {
 
 #[test]
 fn handles_native_and_untrusted_sizes() {
+    assert_eq!(Size::normalized(2669, 2059).unwrap().height, 740);
+    assert_eq!(Size::normalized(1920, 1478).unwrap().height, 740);
+    assert_eq!(Size::normalized(1920, 1484).unwrap().height, 742);
+    assert_eq!(Size::normalized(960, 739).unwrap().height, 739);
     assert_eq!(
         Size::normalized(2764, 2130).unwrap(),
         Size {
@@ -133,7 +151,7 @@ fn gpu_detects_lit_and_dimmed_platforms_and_rejects_partial_stripes() -> Result<
 #[test]
 fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
-    for (text, expected) in [("232445", 232445), ("106789", 106789)] {
+    for (text, expected) in [("232445", 232445), ("106789", 106789), ("241810", 241810)] {
         let mut rgba = vec![0; SIZE.bytes()];
         let mut set = |x: i32, y: i32, color: [u8; 4]| {
             let i = (y * 960 + x) as usize * 4;
@@ -143,7 +161,12 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
         for (x, y) in [(361, 392), (370, 548), (490, 545)] {
             set(x, y, [255; 4]);
         }
-        set(372, 112, gold);
+        if text == "241810" {
+            set(372, 112, [85, 68, 24, 255]);
+            set(372, 113, gold);
+        } else {
+            set(372, 112, gold);
+        }
         // Draw slanted bars with the three horizontal strokes followed by
         // the two left and two right strokes. Keep this fixture independent
         // of the CUDA reader's bit numbering.
