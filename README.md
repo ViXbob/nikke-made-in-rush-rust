@@ -257,8 +257,19 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-Tests include a CUDA run on synthetic bright and dim platform samples.
-They require a compatible GPU.
+All test code lives under [tests/](tests/). The default suite needs a
+compatible GPU for synthetic image tests. It runs with NIKKE closed.
+
+- [Unit tests](tests/unit/) exercise private module behavior. Each source
+  module loads its test file with `#[cfg(test)]` and `#[path]`. Run them
+  with `cargo test --release --locked --lib`.
+- [Integration tests](tests/integration/) exercise the public detector,
+  recordings and the compiled CLI. Cargo builds one target from
+  [main.rs](tests/integration/main.rs). Run it with
+  `cargo test --release --locked --test integration`.
+
+See the [project structure](PLAN.md#5-project-structure) for the Rust,
+native and CUDA source locations.
 
 ### Local recordings
 
@@ -266,7 +277,9 @@ Run `cargo test --release --locked -- --include-ignored` when all four
 recordings are available. The tests cover the jump spark over a platform,
 a two-sided gap, grapple and pickup positions, false anchors among coins,
 obscured terrain in the Rush wipe, HUD counters in the short clips and the
-result cards from the two longer runs. All files stay local under `recordings/`.
+result cards from the two longer runs. The physics regression also refits
+the model on both runs and checks the built-in coefficients and timing
+allowances. All recordings stay local under `recordings/`.
 
 | Clip | Frames | Player | Contact point | Frames with a gap | Frames with a laser |
 | --- | ---: | ---: | ---: | ---: | ---: |

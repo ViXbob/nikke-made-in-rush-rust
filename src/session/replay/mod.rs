@@ -1,0 +1,193 @@
+//! Replay timing, CUDA verification and optional export.
+mod output;
+
+use std::io;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+
+use super::{KeyStats, p99};
+use crate::recording::{self, Replay};
+use crate::tracking::Tracker;
+use crate::view::{Info, Viewer};
+use crate::vision::{Detector, Input, kind};
+
+#[derive(Args)]
+pub struct ReplayOptions {
+    file: PathBuf,
+    /// Read only this zero-based frame.
+    #[arg(long, conflicts_with_all = ["step", "realtime"])]
+    frame: Option<usize>,
+    /// Save the selected normalized RGBA frame as a new PNG.
+    #[arg(long, requires = "frame")]
+    png: Option<PathBuf>,
+    /// Print each frame and wait for Enter, or q to finish.
+    #[arg(long, conflicts_with = "realtime")]
+    step: bool,
+    /// Use the original intervals between frames.
+    #[arg(long)]
+    realtime: bool,
+    /// Check the original platform edge against the stored Phase 1 result.
+    #[arg(long)]
+    verify: bool,
+    /// Run a second CUDA pass and check all current detections for repeatability.
+    #[arg(long)]
+    verify_scene: bool,
+    /// Export a row per detected object with track ID, bounds and velocity.
+    #[arg(long, value_name = "FILE")]
+    detections: Option<PathBuf>,
+    /// Save an annotated MP4, or an annotated PNG with --frame.
+    #[arg(long, value_name = "FILE", conflicts_with = "step")]
+    annotated: Option<PathBuf>,
+    /// Show the annotated replay at the recorded cadence.
+    #[arg(long, conflicts_with_all = ["step", "frame"])]
+    preview: bool,
+    /// Export frame timestamps, observed Space state, and GPU results.
+    #[arg(long, value_name = "FILE")]
+    csv: Option<PathBuf>,
+}
+
+pub fn run(options: ReplayOptions) -> Result<()> {
+    let mut file = Replay::open(&options.file)?;
+    let size = file.format.size;
+    let mut detector = Detector::new(size, None)?;
+    if let Some(path) = &options.annotated {
+        let ext = if options.frame.is_some() {
+            "png"
+        } else {
+            "mp4"
+        };
+        ensure!(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case(ext)),
+            "use --annotated FILE.mp4 for a replay or --frame N --annotated FILE.png for one frame"
+        );
+        ensure!(!path.exists(), "{} already exists", path.display());
+    }
+    let (movie, still) = if options.frame.is_none() {
+        (options.annotated.as_deref(), None)
+    } else {
+        (None, options.annotated.as_deref())
+    };
+    let mut viewer = (options.preview || options.annotated.is_some())
+        .then(|| Viewer::new(options.preview, movie))
+        .transpose()?;
+    let mut recording_start = None;
+    let mut rgba = vec![0; size.bytes()];
+    let mut tracker = Tracker::default();
+    let mut timings = Vec::new();
+    let mut coverage = [0usize; kind::BUBBLE as usize + 1];
+    let mut output = output::FrameOutput::open(&options, file.legacy)?;
+    let mut index = 0;
+    let mut keys = KeyStats::default();
+    let mut first = None;
+    let (mut checked, mut hits, mut changed) = (0, 0, 0);
+    loop {
+        let select = options.frame.is_none_or(|n| n == index);
+        let Some(sample) = file
+            .next(select.then_some(&mut rgba))
+            .with_context(|| format!("read frame {index}"))?
+        else {
+            break;
+        };
+        let elapsed = sample.timestamp_us - *recording_start.get_or_insert(sample.timestamp_us);
+        if !select {
+            index += 1;
+            continue;
+        }
+        let (t0, start) = first.get_or_insert_with(|| (sample.timestamp_us, Instant::now()));
+        let offset = sample.timestamp_us - *t0;
+        if options.realtime || options.preview {
+            ensure!(
+                offset <= 3_600_000_000,
+                "recorded playback duration exceeds one hour"
+            );
+            thread::sleep(Duration::from_micros(offset).saturating_sub(start.elapsed()));
+        }
+        let before = Instant::now();
+        let scene = detector.detect(Input::Replay(&rgba), None)?;
+        if checked > 0 {
+            timings.push(before.elapsed().as_micros() as u64);
+        }
+        if options.verify_scene {
+            ensure!(
+                scene.overflow == 0,
+                "detection buffer full in frame {index}"
+            );
+            ensure!(
+                scene == detector.detect(Input::Replay(&rgba), None)?,
+                "CUDA scene changed on repeat at frame {index}"
+            );
+        }
+        tracker.update(&scene, size, sample.timestamp_us);
+        if let Some(v) = &mut viewer {
+            let observed = sample.space.filter(|&held| held || !file.legacy);
+            let info = Info::new(index, elapsed, observed, false, &tracker);
+            v.draw(&rgba, size, &scene, info, offset, still)?;
+        }
+        for (k, total) in coverage.iter_mut().enumerate().skip(1) {
+            *total += usize::from(scene.find(k as i32).is_some());
+        }
+        let edge = scene.edge;
+        let matches = edge == sample.edge;
+        checked += 1;
+        hits += usize::from(edge.support > 0);
+        changed += usize::from(!matches);
+        keys.observe(&sample);
+        output.write(index, &sample, &scene, &tracker, matches)?;
+        if let Some(path) = &options.png {
+            recording::save_png(path, size, &rgba)?;
+        }
+        if options.frame.is_some() {
+            break;
+        }
+        if options.step {
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line)? == 0 || line.trim() == "q" {
+                break;
+            }
+        }
+        index += 1;
+    }
+    output.finish()?;
+    if let Some(v) = viewer {
+        v.finish()?;
+    }
+    ensure!(
+        checked > 0,
+        "no requested frames in {}",
+        options.file.display()
+    );
+    println!(
+        "Replayed {checked} frames ({}x{}), {hits} with platform, {changed} changed detections",
+        size.width, size.height
+    );
+    keys.report(file.legacy);
+    if checked > 1 {
+        println!(
+            "Frames with detections  {}",
+            coverage
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(k, n)| format!("{} {n}", kind::name(k as i32)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
+            p99(timings)
+        );
+    }
+    if options.verify_scene {
+        println!("Identical CUDA scene results on both passes of {checked} frames.");
+    }
+    ensure!(
+        !options.verify || changed == 0,
+        "replay verification failed"
+    );
+    Ok(())
+}

@@ -1,0 +1,48 @@
+//! Exercise the shipped command parser without activating game capture.
+use std::process::Command;
+
+#[test]
+fn offline_forecasts_use_the_requested_motion() {
+    for (args, expected) in [
+        (
+            &["--speed", "740"][..],
+            "From ground press, estimated landing in 503 ms",
+        ),
+        (
+            &["--speed", "740", "--hook-x", "430"][..],
+            "From confirmed attachment, estimated landing in 1034 ms",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rush"))
+            .arg("predict")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(stdout.starts_with(expected), "{stdout}");
+        let mut rows = stdout
+            .lines()
+            .skip_while(|s| *s != "elapsed_ms,travel_px,feet_y");
+        assert!(rows.next().is_some());
+        assert_eq!(rows.count(), 17);
+    }
+}
+
+#[test]
+fn rejects_step_and_preview_before_opening_a_replay() {
+    let result = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .args(["replay", "missing.rush", "--step", "--preview"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains("--step") && error.contains("--preview"),
+        "{error}"
+    );
+}

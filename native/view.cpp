@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <new>
-#include "../kernels/terrain.h"
+#include "terrain.h"
 
 namespace {
 using Microsoft::WRL::ComPtr;

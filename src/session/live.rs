@@ -1,4 +1,5 @@
-use std::io::{self, BufWriter, Write};
+//! Capture pacing, input sampling, preview and the recording worker.
+use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -7,15 +8,17 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use clap::Args;
 
 use crate::capture;
-use crate::recording::{self, Format, Packet, Recorder, Replay, Sample};
+use crate::recording::{self, Format, Packet, Recorder, Sample};
 use crate::space::Reader;
 use crate::tracking::Tracker;
-use crate::view::{self, Info, PreviewFrame, Viewer};
-use crate::vision::{Detector, Edge, Input, Size, kind};
+use crate::view::{self, Info, PreviewFrame};
+use crate::vision::{Detector, Edge, Input, Size};
+
+use super::{KeyStats, p99};
 
 #[derive(Args)]
 pub struct CaptureOptions {
@@ -42,41 +45,6 @@ pub struct CaptureOptions {
     preview: bool,
 }
 
-#[derive(Args)]
-pub struct ReplayOptions {
-    file: PathBuf,
-    /// Read only this zero-based frame.
-    #[arg(long, conflicts_with_all = ["step", "realtime"])]
-    frame: Option<usize>,
-    /// Save the selected normalized RGBA frame as a new PNG.
-    #[arg(long, requires = "frame")]
-    png: Option<PathBuf>,
-    /// Print each frame and wait for Enter, or q to finish.
-    #[arg(long, conflicts_with = "realtime")]
-    step: bool,
-    /// Use the original intervals between frames.
-    #[arg(long)]
-    realtime: bool,
-    /// Check the original platform edge against the stored Phase 1 result.
-    #[arg(long)]
-    verify: bool,
-    /// Run a second CUDA pass and check all current detections for repeatability.
-    #[arg(long)]
-    verify_scene: bool,
-    /// Export a row per detected object with track ID, bounds and velocity.
-    #[arg(long, value_name = "FILE")]
-    detections: Option<PathBuf>,
-    /// Save an annotated MP4, or an annotated PNG with --frame.
-    #[arg(long, value_name = "FILE", conflicts_with = "step")]
-    annotated: Option<PathBuf>,
-    /// Show the annotated replay at the recorded cadence.
-    #[arg(long,conflicts_with_all=["step","frame"])]
-    preview: bool,
-    /// Export frame timestamps, observed Space state, and GPU results.
-    #[arg(long, value_name = "FILE")]
-    csv: Option<PathBuf>,
-}
-
 #[derive(Default)]
 struct Stats {
     callbacks: usize,
@@ -88,48 +56,6 @@ struct Stats {
     hits: usize,
     dropped: usize,
     last_edge: Option<Edge>,
-}
-
-#[derive(Default)]
-struct KeyStats {
-    focused: usize,
-    down: usize,
-    presses: usize,
-    releases: usize,
-}
-
-impl KeyStats {
-    fn observe(&mut self, sample: &Sample) {
-        self.focused += usize::from(sample.space.is_some());
-        self.down += usize::from(sample.space == Some(true));
-        for change in &sample.changes {
-            if change.down {
-                self.presses += 1;
-            } else {
-                self.releases += 1;
-            }
-        }
-    }
-
-    fn report(self, legacy: bool) {
-        if self.focused == 0 && self.presses + self.releases == 0 {
-            println!("No Space observations for these frames.");
-            return;
-        }
-        println!(
-            "Space detected in {} of {} focused frames",
-            self.down, self.focused
-        );
-        if !legacy {
-            println!(
-                "Space transitions: {} presses, {} releases",
-                self.presses, self.releases
-            );
-        }
-        if self.down + self.presses + self.releases == 0 {
-            println!("No confirmed Space events. Key timing is unavailable for this clip.");
-        }
-    }
 }
 
 const FPS: u64 = 60;
@@ -168,14 +94,6 @@ impl Cadence {
         self.next_slot = slot + 1;
         true
     }
-}
-
-fn p99(mut values: Vec<u64>) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_unstable();
-    values[(values.len() * 99).div_ceil(100) - 1] as f64 / 1000.0
 }
 
 impl Stats {
@@ -230,7 +148,7 @@ fn write_recording(path: PathBuf, packets: mpsc::Receiver<Packet>) -> Result<()>
     Ok(())
 }
 
-pub fn live(options: CaptureOptions) -> Result<()> {
+pub fn run(options: CaptureOptions) -> Result<()> {
     let window = capture::game_window()?;
     let duration = Duration::from_secs(options.seconds.into());
     let mut worker = None;
@@ -422,389 +340,6 @@ pub fn live(options: CaptureOptions) -> Result<()> {
     Ok(())
 }
 
-pub fn replay(options: ReplayOptions) -> Result<()> {
-    let mut file = Replay::open(&options.file)?;
-    let size = file.format.size;
-    let mut detector = Detector::new(size, None)?;
-    if let Some(path) = &options.annotated {
-        let ext = if options.frame.is_some() {
-            "png"
-        } else {
-            "mp4"
-        };
-        ensure!(
-            path.extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case(ext)),
-            "use --annotated FILE.mp4 for a replay or --frame N --annotated FILE.png for one frame"
-        );
-        ensure!(!path.exists(), "{} already exists", path.display());
-    }
-    let (movie, still) = if options.frame.is_none() {
-        (options.annotated.as_deref(), None)
-    } else {
-        (None, options.annotated.as_deref())
-    };
-    let mut viewer = (options.preview || options.annotated.is_some())
-        .then(|| Viewer::new(options.preview, movie))
-        .transpose()?;
-    let mut recording_start = None;
-    let mut rgba = vec![0; size.bytes()];
-    let mut tracker = Tracker::default();
-    let mut timings = Vec::new();
-    let mut coverage = [0usize; kind::BUBBLE as usize + 1];
-    let mut objects = options
-        .detections
-        .as_deref()
-        .map(recording::create_output)
-        .transpose()?
-        .map(BufWriter::new);
-    if let Some(out) = &mut objects {
-        writeln!(
-            out,
-            "frame,capture_us,track_id,kind,left,top,right,bottom,confidence,vx_px_s,vy_px_s"
-        )?;
-    }
-    let mut csv = options
-        .csv
-        .as_deref()
-        .map(recording::create_output)
-        .transpose()?
-        .map(BufWriter::new);
-    if let Some(out) = csv.as_mut() {
-        writeln!(
-            out,
-            "frame,capture_us,observed_us,space,left,right,y,support,match,space_events_us,metres,gold,silver,hp_pct,rush_pct,fragments,scroll_px_s,objects,overflow,total_score"
-        )?;
-    }
-    let mut index = 0;
-    let mut keys = KeyStats::default();
-    let mut first = None;
-    let (mut checked, mut hits, mut changed) = (0, 0, 0);
-    loop {
-        let select = options.frame.is_none_or(|n| n == index);
-        let Some(sample) = file
-            .next(select.then_some(&mut rgba))
-            .with_context(|| format!("read frame {index}"))?
-        else {
-            break;
-        };
-        let elapsed = sample.timestamp_us - *recording_start.get_or_insert(sample.timestamp_us);
-        if !select {
-            index += 1;
-            continue;
-        }
-        let (t0, start) = first.get_or_insert_with(|| (sample.timestamp_us, Instant::now()));
-        let offset = sample.timestamp_us - *t0;
-        if options.realtime || options.preview {
-            ensure!(
-                offset <= 3_600_000_000,
-                "recorded playback duration exceeds one hour"
-            );
-            thread::sleep(Duration::from_micros(offset).saturating_sub(start.elapsed()));
-        }
-        let before = Instant::now();
-        let scene = detector.detect(Input::Replay(&rgba), None)?;
-        if checked > 0 {
-            timings.push(before.elapsed().as_micros() as u64);
-        }
-        if options.verify_scene {
-            ensure!(
-                scene.overflow == 0,
-                "detection buffer full in frame {index}"
-            );
-            ensure!(
-                scene == detector.detect(Input::Replay(&rgba), None)?,
-                "CUDA scene changed on repeat at frame {index}"
-            );
-        }
-        tracker.update(&scene, size, sample.timestamp_us);
-        if let Some(v) = &mut viewer {
-            let observed = sample.space.filter(|&held| held || !file.legacy);
-            let info = Info::new(index, elapsed, observed, false, &tracker);
-            v.draw(&rgba, size, &scene, info, offset, still)?;
-        }
-        for (k, total) in coverage.iter_mut().enumerate().skip(1) {
-            *total += usize::from(scene.find(k as i32).is_some());
-        }
-        if let Some(out) = &mut objects {
-            for t in &tracker.tracks {
-                let m = t.mark;
-                let speed = t
-                    .velocity
-                    .map_or_else(|| ",".to_owned(), |(vx, vy)| format!("{vx},{vy}"));
-                writeln!(
-                    out,
-                    "{index},{},{},{},{},{},{},{},{},{speed}",
-                    sample.timestamp_us,
-                    t.id,
-                    kind::name(m.kind),
-                    m.left,
-                    m.top,
-                    m.right,
-                    m.bottom,
-                    m.quality
-                )?;
-            }
-        }
-        let edge = scene.edge;
-        let matches = edge == sample.edge;
-        checked += 1;
-        hits += usize::from(edge.support > 0);
-        changed += usize::from(!matches);
-        keys.observe(&sample);
-        let key = match sample.space {
-            None => "",
-            Some(true) => "down",
-            Some(false) if file.legacy => "not_detected",
-            Some(false) => "up",
-        };
-        let events = sample
-            .changes
-            .iter()
-            .map(|event| format!("{}@{}", if event.down { "down" } else { "up" }, event.at_us))
-            .collect::<Vec<_>>()
-            .join("|");
-        if let Some(out) = csv.as_mut() {
-            let val = |n: i32| if n < 0 { String::new() } else { n.to_string() };
-            writeln!(
-                out,
-                "{index},{},{},{key},{},{},{},{},{matches},{events},{},{},{},{},{},{},{},{},{},{}",
-                sample.timestamp_us,
-                sample.observed_us,
-                edge.left,
-                edge.right,
-                edge.y,
-                edge.support,
-                val(scene.metres),
-                val(scene.gold),
-                val(scene.silver),
-                val(scene.hp),
-                val(scene.rush),
-                val(scene.fragments),
-                tracker.scroll.map(|v| v.to_string()).unwrap_or_default(),
-                scene.objects().len(),
-                scene.overflow,
-                val(scene.total_score)
-            )?;
-        }
-        if options.step || options.frame.is_some() {
-            if scene.total_score >= 0 {
-                println!("Total score {}", scene.total_score);
-            }
-            let reading = |n: i32| {
-                if n < 0 {
-                    "--".to_owned()
-                } else {
-                    n.to_string()
-                }
-            };
-            let gauge = if scene.rush >= 0 {
-                format!("Rush {}%", scene.rush)
-            } else if scene.hp >= 0 {
-                format!("HP {}%", scene.hp)
-            } else {
-                "HUD unavailable".to_owned()
-            };
-            println!(
-                "Distance {} m, gold {}, silver {}, {gauge}, fragments {}. {} objects.",
-                reading(scene.metres),
-                reading(scene.gold),
-                reading(scene.silver),
-                reading(scene.fragments),
-                scene.objects().len()
-            );
-            for mark in scene.objects() {
-                println!(
-                    "{} {:?} {}..{} q{}",
-                    kind::name(mark.kind),
-                    mark.center(),
-                    mark.left,
-                    mark.right,
-                    mark.quality
-                );
-            }
-            println!(
-                "frame {index} @ {} us, Space {}, events=[{events}], {edge:?}, matches={matches}",
-                sample.timestamp_us,
-                if key.is_empty() { "unobserved" } else { key }
-            );
-        }
-        if let Some(path) = &options.png {
-            recording::save_png(path, size, &rgba)?;
-        }
-        if options.frame.is_some() {
-            break;
-        }
-        if options.step {
-            let mut line = String::new();
-            if io::stdin().read_line(&mut line)? == 0 || line.trim() == "q" {
-                break;
-            }
-        }
-        index += 1;
-    }
-    if let Some(out) = csv.as_mut() {
-        out.flush()?;
-    }
-    if let Some(out) = objects.as_mut() {
-        out.flush()?;
-    }
-    if let Some(v) = viewer {
-        v.finish()?;
-    }
-    ensure!(
-        checked > 0,
-        "no requested frames in {}",
-        options.file.display()
-    );
-    println!(
-        "Replayed {checked} frames ({}x{}), {hits} with platform, {changed} changed detections",
-        size.width, size.height
-    );
-    keys.report(file.legacy);
-    if checked > 1 {
-        println!(
-            "Frames with detections  {}",
-            coverage
-                .iter()
-                .enumerate()
-                .skip(1)
-                .map(|(k, n)| format!("{} {n}", kind::name(k as i32)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        println!(
-            "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
-            p99(timings)
-        );
-    }
-    if options.verify_scene {
-        println!("Identical CUDA scene results on both passes of {checked} frames.");
-    }
-    ensure!(
-        !options.verify || changed == 0,
-        "replay verification failed"
-    );
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn brief_focus_changes_reset_the_early_stop_timer() {
-        let now = Instant::now();
-        let mut away = None;
-        let mut check = |seconds, focus| {
-            away_for_five_seconds(&mut away, now + Duration::from_secs(seconds), focus)
-        };
-        assert!(!check(0, false));
-        assert!(!check(4, true));
-        assert!(!check(5, false));
-        assert!(!check(9, false));
-        assert!(check(10, false));
-    }
-
-    #[test]
-    fn paces_144_hz_without_drift_or_repeated_timestamps() {
-        let mut gate = Cadence::default();
-        let mut stats = Stats::default();
-        let accepted = (0..144)
-            .filter(|i| gate.take(i * 1_000_000 / 144, &mut stats))
-            .count();
-        assert_eq!(accepted, 60);
-        assert!(!gate.take(143 * 1_000_000 / 144, &mut stats));
-        assert!(!gate.take(1, &mut stats));
-        assert_eq!(stats.stale, 2);
-    }
-
-    #[test]
-    fn accepts_60_hz_and_skips_missed_slots() {
-        let mut gate = Cadence::default();
-        let mut stats = Stats::default();
-        for t in [0, 16666, 33333, 50002, 100000] {
-            assert!(gate.take(t, &mut stats));
-        }
-        assert!(!gate.take(100100, &mut stats));
-    }
-
-    #[test]
-    #[ignore = "requires the local four-second space-validation.rush clip"]
-    fn manual_space_events() -> Result<()> {
-        let mut replay = Replay::open(std::path::Path::new("recordings/space-validation.rush"))?;
-        assert!(!replay.legacy);
-        let mut stats = KeyStats::default();
-        let mut held = false;
-        let mut last = 0;
-        while let Some(sample) = replay.next(None)? {
-            if stats.focused == 0 {
-                assert!(sample.changes.first().is_some_and(|event| event.down));
-            }
-            for change in &sample.changes {
-                assert_ne!(held, change.down);
-                assert!(last < change.at_us && change.at_us <= sample.observed_us);
-                last = change.at_us;
-                held = change.down;
-            }
-            assert_eq!(sample.space, Some(held), "frame {}", stats.focused);
-            stats.observe(&sample);
-        }
-        assert_eq!((stats.focused, stats.down), (240, 100));
-        assert_eq!((stats.presses, stats.releases), (7, 6));
-        assert!(held);
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "requires the local 12-second manual-run.rush calibration clip"]
-    fn labeled_gameplay_frames() -> Result<()> {
-        let mut replay = Replay::open(std::path::Path::new("recordings/manual-run.rush"))?;
-        let size = replay.format.size;
-        assert_eq!((size.width, size.height), (960, 740));
-        let mut gpu = Detector::new(size, None)?;
-        let mut pixels = vec![0; size.bytes()];
-        // Manually inspected full floors, exposed ends, gaps, and Rush flashes.
-        // Old detector results are not ground truth for the revised kernel.
-        let labels = [
-            (76, Some((209, 751))),
-            (210, Some((209, 751))),
-            (270, None),
-            (330, Some((209, 751))),
-            (360, Some((209, 640))),
-            (395, Some((674, 751))),
-            (450, Some((209, 751))),
-            (510, None),
-            (550, None),
-            (561, Some((209, 751))),
-            (583, None),
-            (597, None),
-            (600, None),
-            (606, None),
-            (702, Some((209, 751))),
-        ];
-        let mut index = 0;
-        for (target, expected) in labels {
-            while index < target {
-                replay.next(None)?.context("missing frame")?;
-                index += 1;
-            }
-            replay
-                .next(Some(&mut pixels))?
-                .context("missing labeled frame")?;
-            let edge = gpu.detect(Input::Replay(&pixels), None)?.edge;
-            if let Some((left, right)) = expected {
-                assert!(
-                    edge.left.abs_diff(left) <= 3
-                        && edge.right.abs_diff(right) <= 3
-                        && edge.y.abs_diff(582) <= 2,
-                    "frame {target}: {edge:?}"
-                );
-            } else {
-                assert_eq!(edge.support, 0, "frame {target}: {edge:?}");
-            }
-            index += 1;
-        }
-        Ok(())
-    }
-}
+#[path = "../../tests/unit/session/live.rs"]
+mod tests;

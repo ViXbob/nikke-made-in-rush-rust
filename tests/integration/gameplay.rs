@@ -1,70 +1,11 @@
+//! Optional regressions against local .rush recordings.
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::recording::Replay;
-use crate::vision::{Detector, Input, Scene, Size, kind::*};
-
-const SIZE: Size = Size {
-    width: 960,
-    height: 740,
-};
-
-fn point(s: &Scene, kind: i32, x: i32, y: i32, tolerance: i32) {
-    let m = s
-        .find(kind)
-        .unwrap_or_else(|| panic!("missing {}", name(kind)));
-    let (u, v) = m.center();
-    assert!(
-        (u - x).abs() <= tolerance && (v - y).abs() <= tolerance,
-        "expected {} at ({x},{y}), got {m:?}",
-        name(kind)
-    );
-}
-
-#[test]
-fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()> {
-    let mut gpu = Detector::new(SIZE, None)?;
-    for (text, expected) in [("232445", 232445), ("106789", 106789)] {
-        let mut rgba = vec![0; SIZE.bytes()];
-        let mut set = |x: i32, y: i32, color: [u8; 4]| {
-            let i = (y * 960 + x) as usize * 4;
-            rgba[i..i + 4].copy_from_slice(&color);
-        };
-        let gold = [249, 189, 34, 255];
-        for (x, y) in [(361, 392), (370, 548), (490, 545)] {
-            set(x, y, [255; 4]);
-        }
-        set(372, 112, gold);
-        // Draw slanted bars with the three horizontal strokes followed by
-        // the two left and two right strokes. Keep this fixture independent
-        // of the CUDA reader's bit numbering.
-        let strokes = [
-            "tbulrv", "rv", "tmblr", "tmbrv", "murv", "tmbuv", "tmbulv", "trv", "tmbulrv", "tmburv",
-        ];
-        for (i, ch) in text.bytes().enumerate() {
-            let shape = strokes[(ch - b'0') as usize];
-            for y in 0i32..21 {
-                for x in -10i32..=10 {
-                    let lit = (shape.contains('t') && y < 3)
-                        || (shape.contains('b') && y >= 17)
-                        || (shape.contains('m') && (8..=11).contains(&y))
-                        || (x <= -7 && shape.contains(if y <= 9 { 'u' } else { 'l' }))
-                        || (x >= 7 && shape.contains(if y <= 9 { 'r' } else { 'v' }));
-                    if lit {
-                        set(420 + i as i32 * 24 + x + (10 - y) / 5, 517 + y, gold);
-                    }
-                }
-            }
-        }
-        let s = gpu.detect(Input::Replay(&rgba), None)?;
-        assert_eq!(s.total_score, expected);
-        assert!(s.objects().is_empty());
-        rgba[(392 * 960 + 361) * 4..][..4].fill(0);
-        assert_eq!(gpu.detect(Input::Replay(&rgba), None)?.total_score, -1);
-    }
-    Ok(())
-}
+use super::{SIZE, point, span};
+use rush::recording::Replay;
+use rush::vision::{Detector, Input, Scene, kind::*};
 
 #[test]
 #[ignore = "uses the two local full-length manual runs"]
@@ -94,73 +35,55 @@ fn full_run_results() -> Result<()> {
     Ok(())
 }
 
-fn span(s: &Scene, kind: i32, l: i32, r: i32) {
-    assert!(
-        s.objects()
-            .iter()
-            .any(|m| m.kind == kind && m.left.abs_diff(l) <= 4 && m.right.abs_diff(r) <= 4),
-        "missing {} at {l}..{r}",
-        name(kind)
-    );
-}
-
 #[test]
-fn synthetic_cuda_components_and_terrain() -> Result<()> {
-    let mut gpu = Detector::new(SIZE, None)?;
-    let mut rgba = vec![255; SIZE.bytes()];
-    let blank = gpu.detect(Input::Replay(&rgba), None)?;
-    assert!(blank.objects().is_empty());
-    assert_eq!(blank.hp, -1);
-
-    // Two dark-rimmed coins, a bright patch of scenery without a
-    // rim, and a hazard above a platform bordering an exposed gap.
-    rgba.fill(0);
-    let mut set = |x: i32, y: i32, c: [u8; 4]| {
-        let i = (y * 960 + x) as usize * 4;
-        rgba[i..i + 4].copy_from_slice(&c);
-    };
-    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
-        set(x, y, [255; 4]);
-    }
-    set(425, 53, [205, 168, 52, 255]);
-    for x in 209..751 {
-        if !(420..610).contains(&x) {
-            set(x, 594, [148, 34, 30, 255]);
-            set(x, 597, [239, 184, 67, 255]);
+#[ignore = "requires the local 12-second manual-run.rush calibration clip"]
+fn labeled_gameplay_frames() -> Result<()> {
+    let mut replay = Replay::open(Path::new("recordings/manual-run.rush"))?;
+    let size = replay.format.size;
+    assert_eq!((size.width, size.height), (960, 740));
+    let mut gpu = Detector::new(size, None)?;
+    let mut pixels = vec![0; size.bytes()];
+    // Manually inspected full floors, exposed ends, gaps, and Rush flashes.
+    // Old detector results are not ground truth for the revised kernel.
+    let labels = [
+        (76, Some((209, 751))),
+        (210, Some((209, 751))),
+        (270, None),
+        (330, Some((209, 751))),
+        (360, Some((209, 640))),
+        (395, Some((674, 751))),
+        (450, Some((209, 751))),
+        (510, None),
+        (550, None),
+        (561, Some((209, 751))),
+        (583, None),
+        (597, None),
+        (600, None),
+        (606, None),
+        (702, Some((209, 751))),
+    ];
+    let mut index = 0;
+    for (target, expected) in labels {
+        while index < target {
+            replay.next(None)?.context("missing frame")?;
+            index += 1;
+        }
+        replay
+            .next(Some(&mut pixels))?
+            .context("missing labeled frame")?;
+        let edge = gpu.detect(Input::Replay(&pixels), None)?.edge;
+        if let Some((left, right)) = expected {
+            assert!(
+                edge.left.abs_diff(left) <= 3
+                    && edge.right.abs_diff(right) <= 3
+                    && edge.y.abs_diff(582) <= 2,
+                "frame {target}: {edge:?}"
+            );
         } else {
-            set(x, 597, [19, 11, 5, 255]);
+            assert_eq!(edge.support, 0, "frame {target}: {edge:?}");
         }
-        if (300..380).contains(&x) {
-            for y in 561..572 {
-                set(x, y, [44, 215, 35, 255]);
-            }
-        }
+        index += 1;
     }
-    for (cx, c) in [
-        (441, [210, 155, 42, 255]),
-        (479, [125, 142, 146, 255]),
-        (620, [210, 155, 42, 255]),
-    ] {
-        for dy in -20..=20 {
-            for dx in -20..=20 {
-                let rr = dx * dx + dy * dy;
-                if rr <= 225 {
-                    set(cx + dx, 414 + dy, c);
-                } else if cx == 620 {
-                    set(cx + dx, 414 + dy, [95, 52, 42, 255]);
-                }
-            }
-        }
-    }
-    let scene = gpu.detect(Input::Replay(&rgba), None)?;
-    assert_eq!(scene, gpu.detect(Input::Replay(&rgba), None)?);
-    point(&scene, GOLD, 441, 414, 1);
-    point(&scene, SILVER, 479, 414, 1);
-    assert_eq!(scene.objects().iter().filter(|m| m.kind == GOLD).count(), 1);
-    span(&scene, LASER, 300, 380);
-    span(&scene, FLOOR, 209, 420);
-    span(&scene, GAP, 420, 610);
-    span(&scene, FLOOR, 610, 751);
     Ok(())
 }
 

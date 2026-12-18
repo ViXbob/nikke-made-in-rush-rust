@@ -252,31 +252,32 @@ points twice when estimating its future value.
 
 **Target milestone** — 600,000 points, then a verified run of 700,000 or more.
 
-## 5. Proposed project structure
+## 5. Project structure
 
 ```text
 nikke-coin-rush-rust/
-├── Cargo.toml
-├── PLAN.md
-├── config.toml
-├── assets/templates/
-├── recordings/
-├── kernels/
-│   ├── segmentation.cu
-│   ├── terrain.cu
-│   └── matching.cu
+├── build.rs           # Compile native bridges and embed CUDA PTX
+├── kernels/           # CUDA kernels and shared detection layout
+├── native/            # D3D11/CUDA interop and Windows video rendering
+├── recordings/        # Local gameplay, annotated replays and CSV exports
 ├── src/
-│   ├── main.rs
-│   ├── config.rs
-│   ├── capture/       # Window selection, D3D11 frames, timestamps
-│   ├── vision/        # CUDA kernels, D3D11 interop, HUD detections
-│   ├── physics/       # Jump, grapple, collision
-│   ├── planner/       # State, search, scoring
-│   ├── input/         # Preview, dispatch, emergency stop
-│   ├── replay/        # Recording and playback
-│   └── debug/         # Overlay and timing diagnostics
+│   ├── main.rs        # CLI parsing and command dispatch
+│   ├── lib.rs         # Shared library entry point
+│   ├── session/       # Live recording, replay, export and checks
+│   ├── capture.rs     # Window selection, D3D11 frames and timestamps
+│   ├── space.rs       # Focused Space events
+│   ├── recording.rs   # Recording format, reader and writer
+│   ├── vision.rs      # Rust interface to the CUDA detector
+│   ├── tracking.rs    # Track associations and frame velocities
+│   ├── view.rs        # Preview and annotated video interface
+│   └── physics/       # Observations, motion, fitting and prediction
 └── tests/
+    ├── unit/          # Private module tests
+    └── integration/   # Public API, gameplay and CLI tests
 ```
+
+Later phases will add planning and input control alongside the current
+read-only modules.
 
 ## 6. Performance budget
 

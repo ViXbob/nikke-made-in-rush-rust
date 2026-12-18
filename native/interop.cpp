@@ -6,9 +6,9 @@
 #include <cstdio>
 #include <new>
 
-using Microsoft::WRL::ComPtr;
-
 #include "terrain.h"
+
+using Microsoft::WRL::ComPtr;
 
 namespace {
 struct Detector {

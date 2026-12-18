@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=kernels/terrain.cu");
-    println!("cargo:rerun-if-changed=kernels/interop.cpp");
-    println!("cargo:rerun-if-changed=src/view.cpp");
+    println!("cargo:rerun-if-changed=native/interop.cpp");
+    println!("cargo:rerun-if-changed=native/view.cpp");
     println!("cargo:rerun-if-changed=kernels/terrain.h");
     println!("cargo:rerun-if-changed=kernels/scene.cuh");
     println!("cargo:rerun-if-changed=kernels/hud.cuh");
@@ -19,10 +19,11 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .include(toolkit.join("include"))
+        .include("kernels")
         .flag("/utf-8")
         .flag("/std:c++17")
-        .file("kernels/interop.cpp")
-        .file("src/view.cpp")
+        .file("native/interop.cpp")
+        .file("native/view.cpp")
         .compile("rush_interop");
     for lib in [
         "gdi32",
