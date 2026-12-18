@@ -4,6 +4,11 @@ The goal is to reach **700,000 points (70w) in one run** of MADE IN RUSH, the
 minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
 screen and save the run for review.
 
+**Event scope** — Build one CUDA vision pipeline for the RTX 4090. Live
+capture and replay use the same kernels. Rust handles state tracking,
+physics, planning, and input. The first milestone is detecting a platform
+edge in a captured frame on the GPU.
+
 This is a development plan. The score milestones and latency budgets are
 targets. No gameplay or performance measurements have been collected yet.
 
@@ -42,12 +47,12 @@ should work with input disabled.
 Windows game window                  Recorded frames and timestamps
         |                                         |
         v                                         |
-   D3D11 capture                                  |
+   D3D11 capture                         Upload replay frame
         |                                         |
-        +--------------> Latest frame <------------+
+        +--------------> GPU texture <------------+
                               |
                               v
-                  CPU or CUDA vision
+                      CUDA vision
                               |
                               v
                   Timestamped detections
@@ -65,10 +70,11 @@ Windows game window                  Recorded frames and timestamps
                  Preview or input controller
 ```
 
-Process the newest available frame and discard stale ones. Carry the capture
-timestamp through the pipeline so the planner can compensate for elapsed
-time. Show detected terrain, items, anchor points, predicted landings, and
-the selected action in the debug view.
+During live capture, process the newest available frame and discard stale
+ones. In replay, process every requested frame in timestamp order. Pass the
+original timestamp to the planner so it can account for elapsed time.
+Show detected terrain, items, anchor points, predicted landings, and the
+selected action in the debug view.
 
 ## 3. Technology stack and NVIDIA acceleration
 
@@ -81,12 +87,10 @@ calibrating vision.
 | --- | --- |
 | Orchestration, state, physics, and planning | Rust with `glam` for geometry |
 | Window capture | `windows-capture` and Direct3D 11 |
-| CPU reference implementation | `image`, `imageproc`, and Rust template matching, with OpenCV if needed |
 | GPU vision | CUDA 13.2 kernels built with `nvcc -arch=sm_89`, `cudarc` with `cuda-13020`, and a small D3D11 interop wrapper |
 | Scheduling | `crossbeam-channel` with bounded buffering and a newest-frame policy |
 | Input | Windows API with focus checks and a stop hotkey |
 | Debugging and configuration | `egui`, `tracing`, `serde`, and TOML |
-| Optional inference | ONNX Runtime via `ort` with TensorRT FP16 if conventional detection misses critical objects |
 | Optional recording | NVENC for compressed recordings |
 
 ### GPU data flow
@@ -101,36 +105,41 @@ calibrating vision.
    matching, then unmap it before D3D11 reuses it.
 4. Return compact detections to Rust, including coordinates, classes, and
    confidence. Keep full frames on the GPU during normal operation.
-5. Compare the CPU and GPU paths on identical recordings and under live
-   capture. Choose the path that preserves accuracy and gives the lowest
-   99th-percentile capture-to-action latency.
+
+At startup, verify that a test frame reaches CUDA and produces a valid
+result. If CUDA or D3D11 interop fails, report the failing operation,
+release any held input, and suspend control.
 
 Build references include the [`cudarc` feature list](https://docs.rs/crate/cudarc/latest/features)
 and the [CUDA 13.2 compiler guide](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-compiler-driver-nvcc/index.html).
 
 ## 4. Development phases
 
-### Phase 1 — Capture and replay
+### Phase 1 — D3D11 capture, CUDA, and replay
 
-- Identify the game window and playfield. Normalize coordinates across
-  resolutions and display scaling.
+- Identify the game window and playfield. Normalize coordinates for the
+  target resolution and display scaling.
+- Connect D3D11 capture to CUDA immediately. Run a kernel that locates a
+  platform edge and return its coordinates to Rust. Check the result on
+  a captured frame before adding more detectors.
 - Capture at 60 FPS where supported. Record frame timestamps, window size,
   and the timing of manual presses and releases during calibration.
 - Gather examples of gaps, hazards, chained grapples, pickups, Rush Mode,
   and failures. Keep some complete runs separate for validation.
-- Build a replay command that can step through individual frames or play
-  at the original speed with input disabled.
+- Upload recorded frames in the same texture format used by live capture
+  and run the same CUDA kernels. Support frame stepping and playback at
+  the original speed with input disabled.
 
-**Deliverable** — A Rust recorder and reproducible offline replay.
+**Deliverable** — A platform edge detected on the GPU in both live capture
+and offline replay.
 
-### Phase 2 — Computer vision
+### Phase 2 — CUDA detection
 
-- Detect Ade's position, feet, and movement state, ground edges, platforms,
-  damage zones, gaps, chandelier anchors, coins, and special items.
-- Read HP, score, fragment count, and active effects from the HUD.
-- Start with color masks, connected components, template matching, and
-  tracking across frames. Implement the CPU baseline first so the CUDA
-  implementation has a reference.
+- Use CUDA color masks, connected components, and template matching to
+  locate Ade's feet, platform edges, gaps, damage zones, and chandelier
+  anchors first. Track movement across frames in Rust.
+- Add coins, special items, and HUD readings for HP, score, fragment count,
+  and active effects once the landing and grapple detections are reliable.
 - Render detections and confidence over replay frames. Save missed hazards
   and false detections as regression cases.
 
@@ -225,7 +234,7 @@ nikke-coin-rush-rust/
 │   ├── main.rs
 │   ├── config.rs
 │   ├── capture/       # Window selection, D3D11 frames, timestamps
-│   ├── vision/        # CPU and CUDA detectors, interop, HUD
+│   ├── vision/        # CUDA kernels, D3D11 interop, HUD detections
 │   ├── physics/       # Jump, grapple, collision
 │   ├── planner/       # State, search, scoring
 │   ├── input/         # Preview, dispatch, emergency stop
@@ -256,10 +265,14 @@ and disabled. A high average frame rate can hide occasional late jumps.
 
 ## 7. Validation
 
-Compare CPU and GPU detections on the same labeled recordings. Use replay
-to verify detection and prediction against observed movement. A recording
-cannot show the outcome of a different action, so validate alternate routes
-with the calibrated model and confirm actual scores on the results screen.
+Check CUDA detections against manually labeled frames from held-out runs.
+Measure platform-edge and anchor position errors, missed hazards, and false
+positives. Replay failures after each kernel change. Measure frame age and
+p99 latency under live capture so the timing includes D3D11 synchronization.
+
+Compare predicted landings with observed movement. A recording cannot show
+the outcome of a different action, so validate alternate routes with the
+calibrated model and confirm actual scores on the results screen.
 
 Evaluate at least 20 runs per candidate version where practical. Record
 client settings, upgrades, active tools, score, and cause of failure.
@@ -284,13 +297,13 @@ lists the end of MADE IN RUSH as December 23, 2026 at 03:59 China time.
 
 | Day | Priority |
 | --- | --- |
-| 1 | Capture, replay, labeled samples, and baseline detection |
-| 2 | Physics calibration, basic movement, and CPU/GPU comparison |
+| 1 | Verify D3D11 to CUDA capture, detect platform edges, and replay labeled frames |
+| 2 | Detect hazards and anchors, automate basic jumps, and measure live latency |
 | 3 | Chained grapples and predictive planning |
 | 4 | Score tuning, regression tests, and measured runs |
 
-Defer reinforcement learning and a full GUI. Prioritize the replay tool,
-accurate landings, and reliable timing.
+Defer TensorRT inference, reinforcement learning, and a full GUI until
+after the event. Prioritize accurate landings and reliable timing.
 
 ## 9. Calibration checklist
 
@@ -298,5 +311,12 @@ accurate landings, and reliable timing.
 - [ ] Record the game window resolution, display scaling, and actual frame rate.
 - [ ] Capture a complete run, ideally at 60 FPS, including grapples and Rush Mode.
 - [ ] Record current HP, defense, recovery, and unlocked spy tools.
-- [ ] Start with capture and vision together so each detector can be checked
-      against repeatable footage.
+- [ ] Confirm that the same CUDA detector locates a labeled platform edge
+      in live capture and replay.
+
+## 10. Future milestone — CPU fallback
+
+After the event, add a CPU vision fallback for machines without compatible
+CUDA hardware. Evaluate it against the same labeled recordings. Defer
+backend selection, CPU-specific dependencies, and comparative benchmarks
+until that milestone.
