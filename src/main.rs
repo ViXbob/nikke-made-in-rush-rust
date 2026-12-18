@@ -1,6 +1,7 @@
 mod capture;
 #[cfg(test)]
 mod phase2_tests;
+mod physics;
 mod recording;
 mod session;
 mod space;
@@ -34,6 +35,10 @@ enum Command {
     Capture(session::CaptureOptions),
     /// Run the same GPU detector on a recording without opening the game.
     Replay(session::ReplayOptions),
+    /// Fit motion on two independent manual runs and cross-check their landings.
+    Calibrate(physics::Options),
+    /// Inspect a trajectory using the calibrated model without opening NIKKE.
+    Predict(physics::Forecast),
 }
 
 fn main() -> Result<()> {
@@ -41,6 +46,8 @@ fn main() -> Result<()> {
         Command::CheckSpace => space::check(capture::game_window()?),
         Command::Capture(options) => session::live(options),
         Command::Replay(options) => session::replay(options),
+        Command::Calibrate(options) => physics::calibrate(options),
+        Command::Predict(options) => physics::predict(options),
         Command::Check => capture::run(
             capture::game_window()?,
             Duration::from_secs(15),

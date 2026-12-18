@@ -9,16 +9,17 @@ capture and replay use the same kernels. Rust handles state tracking,
 physics, planning, and input. The first milestone is detecting a platform
 edge in a captured frame on the GPU.
 
-Phase 2 adds CUDA scene detection, Rust motion tracking, annotated replay
-and a read-only preview. Two short clips and two longer manual runs provide
-test data. Automated input and the 700,000-point score are future milestones.
+Phase 3 calibrates the jump and grapple predictor on two manual runs. CUDA
+scene detection, motion tracking, annotated replay and prediction are
+read-only. Automated input and the 700,000-point score are future milestones.
 See [README.md](README.md) for commands and validation limits.
 
 ## 1. Gameplay and scoring
 
-Ade runs automatically. Tap **Space** to jump. Hold **Space** while airborne
-to fire the rope toward a chandelier. Release timing changes the landing. HP
-drains even during a clean run, so a high score depends on both survival
+Ade runs automatically. Tap **Space** to jump. In the recorded runs, a
+second press and hold while airborne fired the rope. The effect of changing
+release time still needs controlled trials. HP drains even during a clean
+run, so a high score depends on both survival
 and pickup selection.
 
 | Mechanic | Player strategy |
@@ -194,6 +195,13 @@ Compare predicted landing times and positions with held-out examples.
 **Deliverable** — A predictor with measured landing errors and a timing
 margin for safe decisions.
 
+**Measured results** — The two-run validation covered 28 jumps and 61
+grapples with visible landings. The p95 absolute time errors were 15.8 ms
+and 30.5 ms respectively. Start with 50 ms and 66.7 ms timing allowances
+and keep checking for a visible landing surface. See [PHYSICS.md](PHYSICS.md)
+for position errors, exclusions and collision evidence. A confirmed
+attachment is required before using the grapple model.
+
 ### Phase 4 — Basic automatic play
 
 Track running, jumping, grappling, releasing, falling, and game-over states.
@@ -355,6 +363,10 @@ after the event. Prioritize accurate landings and reliable timing.
 - [x] Export and decode both Phase 2 replays. Check all 960 frames for
       repeatable detections, counter progression and valid bounds.
 - [x] Calibrate final-score recognition and test it on a separate run.
+- [x] Fit the jump arc and a grapple trajectory table using both runs.
+- [x] Swap training and validation runs to measure time and travel errors.
+- [ ] Compare single holds, second presses and early releases at matched
+      takeoff points. Check narrow platform and laser contact boundaries.
 - [ ] Correct inconsistent in-game distance and gold readings.
 - [ ] Label the chocolate pickup and calibrate its detector.
 - [x] Confirm that the same CUDA detector locates the starting platform

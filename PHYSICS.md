@@ -1,0 +1,127 @@
+# Phase 3 · Landing calibration
+
+The predictor estimates when Ade will reach floor height and how far the
+world will move. It assumes the measured speed persists and there is no
+new attachment. Always check for a platform at the predicted location.
+A forecast alone cannot establish that a route is safe.
+
+## Results
+
+The calibration used both 60 FPS manual runs at 960 × 740. For each
+validation pass, the coefficients came entirely from the other run.
+The [built-in profile](src/physics/reference.rs) then used both runs.
+Both clips informed development of the detector and event rules, so a
+new run would provide a stronger independent check.
+
+| Held-out run | Motion | Landings | Median time error | p95 time error | Travel samples | Median travel error | p95 travel error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Jump | 13 | 5.8 ms | 12.9 ms | 10 | 3.6 px | 10.9 px |
+| 2 | Jump | 15 | 5.7 ms | 15.8 ms | 9 | 5.8 px | 34.0 px |
+| 1 | Grapple | 25 | 8.6 ms | 31.9 ms | 22 | 3.7 px | 22.8 px |
+| 2 | Grapple | 36 | 11.4 ms | 27.0 ms | 21 | 8.0 px | 24.8 px |
+
+Errors are absolute. Percentiles use the nearest index in the sorted
+observations, counting from zero. Across both folds, the worst timing
+errors were 21.3 ms for jumps and 32.8 ms for grapples. The p95 vertical
+errors were 14.8 px over 858 jump samples and 37.7 px over 3,750 grapple
+samples. The largest grapple error reached 82 px. The rotating sprite
+makes vertical clearance less certain than landing time.
+
+Of 234 presses, 93 showed takeoff from the ground, 104 showed a latched
+hook and 37 remained unconfirmed. Of those 104 grapples, 35 transferred
+to another chandelier, eight had no clear contact within 1.65 s
+and 61 landed on a visible floor. Nineteen of those landings
+followed a chain transfer. Landing error measures the observable completed
+flights only. These counts do not establish an attachment success rate.
+
+## What the timestamps mean
+
+Space events and `observed_us` share the recorder's monotonic clock.
+The Windows frame timestamps can lead the callback timestamp in these
+files. The analysis uses elapsed callback time for image measurements,
+including scroll and landing. The measured delay starts when the recorder
+receives the key and ends at the first matching image. Input dispatch
+latency and physical display latency remain unmeasured.
+
+| Observation | Samples | Median | p95 |
+| --- | ---: | ---: | ---: |
+| Interval between active callbacks | 13,422 | 16.2 ms | 28.2 ms |
+| Ground press to jump pose | 93 | 20.2 ms | 32.5 ms |
+| Airborne press to visible hook on confirmed attachments | 104 | 31.2 ms | 51.9 ms |
+| Airborne press to confirmed attachment | 104 | 95.3 ms | 143.9 ms |
+
+A landing requires airborne evidence followed by three supported frames
+with the lower contact near the platform. The first of the three supplies
+the contact time. A hook must move left while staying near Y = 288 for
+three observations. The last supplies the prediction time and hook X.
+A new confirmed attachment ends the preceding flight. Lost focus,
+unrecognized scenes and long gaps interrupt observation.
+
+## Prediction
+
+The scroll estimate uses at least ten measured intervals in the last
+600 ms. It prioritizes platform and laser boundaries and chandelier
+centers. Pickups can move independently under magnet effects, so they
+serve as secondary evidence. Forecast speed uses observations available
+at the reference frame. The travel check sums the subsequent measured
+shifts without filling gaps. There were 62 complete horizontal comparisons
+out of 89 landings. These are image-based estimates of world displacement.
+
+**Jump.** From a ground press, the median contact time was 502.8 ms,
+including 20.2 ms to the takeoff pose. The fitted foot trajectory starts
+at Y = 591, rises 151.3 px and returns to that level. With seconds after
+takeoff and positive Y pointing down, the initial velocity was −1,254
+px/s and the effective gravity was 5,196 px/s². The fit uses the middle
+60% of each jump to reduce the effect of pose changes. Isolated jump
+holds ranged from 76 to 247 ms.
+
+**Grapple.** Once the hook settles, fit remaining time from its observed
+X and the positive scroll speed. The fitted equation uses seconds and
+reference pixels.
+
+```text
+remaining = 0.640328 + (hook_x - 138.448894) / speed
+travel = speed × remaining
+```
+
+The constants describe an empirical relationship. The predictor uses a
+17-point table of foot positions, interpolated by elapsed fraction and
+adjusted for hook X. Each point uses a robust line fit across completed
+swings. The supported hook X range is 359–523. The surrounding chandelier
+center differed from the hook by −73 to +65 px at confirmation, so the
+two coordinates cannot be interchanged.
+
+At the forecast frame the measured speeds ranged from 508 to 998 px/s
+across all classified motions. The built-in predictor uses the ranges
+observed for completed flights, rounded outward to 508–878 px/s for jumps
+and 584–977 px/s for grapples. It rejects extrapolation beyond these ranges.
+
+## Decisions and limits
+
+- **Space sequence.** All 65 observed jump-to-hook transitions used a
+  distinct second press, 197–423 ms after the first (median 306 ms).
+  A continuous hold from takeoff remains untested. Successful attachments
+  had pre-press chandelier centers 110–412 px ahead of X = 287. Treat this
+  as the observed spread, since hook trajectory and vertical pose also vary.
+- **Release.** Attached holds lasted 397–944 ms. In 38 of 61 completed
+  grapples the release preceded the highest detected face position.
+  Release to contact ranged from 290 to 670 ms (median 462 ms). For run 1
+  presses at frames 590 and 941, the same confirmed hook X of 413 and
+  similar speeds produced contact times within 4 ms despite a 93 ms hold
+  difference. Predict from the latch and recheck during the swing. The
+  data cannot isolate how an earlier release would change the trajectory.
+- **Timing.** Pooling the held-out errors gives p95 values of 15.8 ms
+  for jumps and 30.5 ms for grapples. Add the p95 callback interval and
+  round up to whole 60 Hz ticks. This yields provisional allowances of
+  **50 ms for a jump** and **66.7 ms for a confirmed grapple**. At 740 px/s
+  these correspond to 37 px and 49 px of world travel. Live control will
+  also need a budget for dispatch and current frame age.
+- **Collision evidence.** In run 2 frame 3376, Ade landed at the lip of a
+  platform beginning at X = 281. The nominal player X was 287. Grounded
+  foot detections varied by up to 34 px at p95. In frames 4427–4428 the
+  feet moved from Y = 508 to 563 while crossing the laser mask starting
+  at Y = 553, and visible HP went from 71% to 60%. These examples constrain
+  the visible transition. Exact hitbox edges require more near misses.
+
+See [the replay commands](README.md#refit-and-validate) to reproduce the
+measurements.

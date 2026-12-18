@@ -1,7 +1,7 @@
-# MADE IN RUSH • Phase 2
+# MADE IN RUSH • Phase 3
 
 Capture the Windows NIKKE window, detect the player and scenery on CUDA,
-and inspect detections on a live preview or an annotated replay.
+and predict jump and grapple landings from recorded manual play.
 **This version only observes.** It sends no keyboard or mouse input. It
 does not attempt a score or control the game.
 
@@ -39,6 +39,56 @@ The preview and export use the same drawing code. Previewing a live
 capture adds a pixel readback and a one-frame queue for drawing. A slow
 display skips updates. Capture without recording or preview reads back
 only the detections. No Space reader runs for a preview alone.
+
+### Predict a landing
+
+The built-in [physics profile](src/physics/reference.rs) uses both long
+manual runs. The first example starts at a ground press. The second starts
+on the third frame of a confirmed hook attachment, using the hook's X on
+that frame. Use the positive speed of the moving world in 960 × 740 pixels
+per second. The commands run offline and do not require the recordings.
+
+```powershell
+.\target\release\rush.exe predict --speed 740
+.\target\release\rush.exe predict --speed 740 --hook-x 430
+```
+
+At that speed a jump takes about 503 ms and covers 372 px. The example
+grapple has about 1,034 ms and 765 px of travel remaining. The output
+includes a timing allowance and 17 trajectory samples. The forecasts
+assume constant scrolling and no further attachment. A platform may be
+outside the viewport at the time of prediction.
+
+### Refit and validate
+
+Use two different `RUSH0002` recordings with Space timing. The current
+calibration targets the 960 × 740 analysis layout. Each run needs at least
+three isolated jumps, five complete grapples and varied hook positions
+and speeds. Use fresh output names on each invocation.
+
+```powershell
+.\target\release\rush.exe calibrate recordings\real-01.rush recordings\real-02.rush --csv recordings\validation.csv --traces recordings\trajectories.csv
+cargo test --release --locked recorded_physics -- --ignored
+```
+
+The command replays CUDA detections from the original files. It trains
+on one run, predicts the other, swaps the two, and finally prints the
+pooled coefficients. Recalibration leaves the built-in profile unchanged.
+The regression test checks that both runs reproduce that profile.
+
+- `--csv` records every Space press. `reference_frame` is the last sample
+  before a jump press or the hook confirmation frame. Times are relative
+  to the press for a jump and confirmation for a grapple. Horizontal
+  travel includes the time from the reference frame to the press.
+- `--traces` pairs each predicted foot Y with the observation at the
+  same elapsed time on completed flights. Y increases downwards.
+- A blank value means insufficient evidence. A `transfer` leads into a
+  new attachment. A `no_contact` row lacks a confirmed landing within
+  the observation window. An `unconfirmed` press has neither a clear
+  jump nor a settled hook. These rows do not count toward landing error.
+
+See [the measurements and limitations](PHYSICS.md) before using predictions
+for decisions.
 
 ### Interpreting the overlay and CSV files
 
