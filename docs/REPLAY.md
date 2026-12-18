@@ -1,0 +1,116 @@
+# Replay and export
+
+[Build the CLI](../README.md#build-on-windows) and use the clip from
+[Record manual play](CAPTURE.md#record-manual-play) or substitute another
+local `.rush` file. Run these commands in a standard PowerShell from the
+repository root. Replay requires CUDA. You can close NIKKE.
+Choose a new path for each output file.
+
+## Inspect a recording
+
+```powershell
+.\target\release\rush.exe replay recordings\run01.rush --verify --csv recordings\run01.csv
+.\target\release\rush.exe replay recordings\run01.rush --frame 60 --png recordings\frame60.png
+.\target\release\rush.exe replay recordings\run01.rush --step
+.\target\release\rush.exe replay recordings\run01.rush --realtime
+```
+
+Frame numbers start at zero. `--png` saves the selected frame without
+annotations. Replay runs as fast as possible by default. `--step` prints
+the detections for each frame and waits for Enter or `q`. Use `--realtime`
+to preserve the recorded intervals.
+
+## Verify detections
+
+- `--verify` compares the platform edge and supporting pixel count with
+  the result saved during capture. Skip this check for the original
+  [manual-run.rush](DEVELOPMENT.md#platform-labels) clip, which predates
+  the revised detector.
+- `--verify-scene` runs the current CUDA detector twice on each selected
+  frame and fails on any disagreement or object buffer overflow. This
+  tests repeatability. To judge accuracy, compare detections against
+  labeled frames.
+
+## Preview and export
+
+The preview plays at the recorded cadence. Preview and export use the
+same drawing code. Use `--annotated` alone for a video or pair it with
+`--frame` for a PNG. Windows Media Foundation encodes H.264 video at
+1152 × 768 with the original frame times.
+
+```powershell
+.\target\release\rush.exe replay recordings\run01.rush --preview
+.\target\release\rush.exe replay recordings\run01.rush --annotated recordings\review01.mp4
+.\target\release\rush.exe replay recordings\run01.rush --frame 60 --annotated recordings\review60.png
+.\target\release\rush.exe replay recordings\run01.rush --verify-scene --csv recordings\frames01.csv --detections recordings\objects01.csv
+```
+
+## Read the overlay
+
+The center shows the playable area. The side panels summarize movement,
+the HUD and visible objects. The numbers on tags are match scores from
+0 to 100. They indicate supporting evidence, without a calibrated
+probability of correctness.
+
+| Mark | Measurement |
+| --- | --- |
+| Mint face box and cross | Ade's head and estimated lower contact point. The latter can move relative to her feet during a spin. |
+| Mint horizontal line | Top of each supported platform span. |
+| Dashed red line | A gap with visible background beneath the floor level. An unmarked interval is unknown. |
+| Red brackets | A green laser barrier. The colored region approximates the hazard. |
+| Blue cross and gold brackets | Chandelier center and visible grapple hook. These can differ during a swing. |
+| Gold and silver corners | Individual coins whose color and rim passed the checks. |
+| Violet brackets | Map fragment, shield pickup or magnet. The shield bubble around Ade is tracked separately. |
+
+## Read the CSV files
+
+Join `--csv` (one row per frame) to `--detections` (one row per object)
+using `frame` and `capture_us`. `capture_us` is the Windows frame timestamp.
+`observed_us` is the callback time on the recorder's clock. Both values
+are in microseconds. Use [Space timing](#read-the-key-timing) with
+`observed_us` to measure the delay between a key press and visible motion.
+
+### Frame data
+
+`left`, `right`, `y` and `support` describe the longest supported platform
+span. `match` compares this edge to the saved result. The object CSV shows
+multiple platforms and gaps.
+
+The HP and Rush bars share a location. Only the visible value is reported.
+The Rush icon represents a completed set of four fragments. Empty numeric
+fields mean unavailable. During play, `metres`, `gold` and `silver` come
+from the top of the screen. On the result card, `total_score` comes
+directly from the gold digits under TOTAL SCORE. It stays blank during
+play and when the digits are unreadable. The chocolate pickup still needs
+a labeled example.
+
+### Object data
+
+Bounds include the title bar and side margins of the normalized image.
+Right and bottom coordinates are exclusive. Track IDs and velocities use
+adjacent observations. Positive X goes right and positive Y goes down.
+A missing observation ends the object's track.
+A repeated timestamp or gap over 100 ms resets tracking. A single selected
+frame has no velocity history.
+
+In the frame CSV, `scroll_px_s` is the median horizontal velocity of
+matched coins, items and anchors. Leftward movement gives a negative
+velocity. [Landing prediction](PHYSICS.md#predict-a-landing) takes a
+positive speed. The GPU buffer holds 128 objects per frame. The
+`overflow` column counts additional candidates.
+
+## Read the key timing
+
+The recorder uses [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/using-raw-input)
+while NIKKE is active. It discards other keys and suppresses repeat events.
+The CSV column `space` shows the tracked state (`down` or `up`) at sampling.
+A blank means there was no observation. Losing focus clears the hold
+without inventing a release. A clip can also end during a hold.
+
+`space_events_us` lists transitions since the previous saved sample,
+including taps that fit between two frames. For example,
+`down@1000|up@6500` represents a 5.5 ms hold. Times are in microseconds
+on the same monotonic clock as `observed_us`. They measure when the
+recorder received the events. Use the frames to measure when the game
+reacted. Legacy `RUSH0001` clips have no event list. Their
+`not_detected` samples cannot establish when Space was pressed or released.

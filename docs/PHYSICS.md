@@ -1,15 +1,68 @@
-# Phase 3 · Landing calibration
+# Landing prediction and calibration
 
 The predictor estimates when Ade will reach floor height and how far the
 world will move. It assumes the measured speed persists and there is no
 new attachment. Always check for a platform at the predicted location.
 A forecast alone cannot establish that a route is safe.
 
+## Predict a landing
+
+[Build the CLI](../README.md#build-on-windows) and run these commands
+from the repository root. The built-in model works without recordings.
+Use the positive speed of the moving world in pixels per second at
+960 × 740. The first example starts at a ground press. The second starts
+on the third frame of a confirmed attachment, using the hook's X on that
+frame.
+
+```powershell
+.\target\release\rush.exe predict --speed 740
+.\target\release\rush.exe predict --speed 740 --hook-x 430
+```
+
+At that speed a jump takes about 503 ms and covers 372 px. The example
+grapple has about 1,034 ms and 765 px of travel remaining. The output
+includes a timing allowance and 17 trajectory samples. A platform may
+still be outside the viewport at the time of prediction.
+
+## Refit and validate
+
+Use two independent [manual runs](CAPTURE.md#record-a-full-run) in
+`RUSH0002` format with Space timing and a 960 × 740 analysis layout.
+Each run needs at least three isolated jumps and five complete grapples
+with scroll measurements. Vary hook positions and speeds. Substitute
+your input filenames as needed and choose fresh output names.
+
+```powershell
+.\target\release\rush.exe calibrate recordings\real-01.rush recordings\real-02.rush --csv recordings\validation.csv --traces recordings\trajectories.csv
+```
+
+The command replays CUDA detections from the original files. It trains
+on one run, predicts the other, swaps the two, and finally prints the
+pooled coefficients. Recalibration leaves the built-in profile unchanged.
+
+- `--csv` records every Space press. `reference_frame` is the last sample
+  before a jump press or the hook confirmation frame. Times are relative
+  to the press for a jump and confirmation for a grapple. Horizontal
+  travel includes the time from the reference frame to the press.
+- `--traces` pairs each predicted foot Y with the observation at the
+  same elapsed time on completed flights. Y increases downwards.
+- A blank value means insufficient evidence. A `transfer` leads into a
+  new attachment. A `no_contact` row lacks a confirmed landing within
+  the observation window. An `unconfirmed` press has neither a clear
+  jump nor a settled hook. These rows do not count toward landing error.
+
+To check the built-in profile against the two original
+[local recordings](DEVELOPMENT.md#local-recordings), run the regression test.
+
+```powershell
+cargo test --release --locked recorded_physics -- --ignored
+```
+
 ## Results
 
 The calibration used both 60 FPS manual runs at 960 × 740. For each
 validation pass, the coefficients came entirely from the other run.
-The [built-in profile](src/physics/reference.rs) then used both runs.
+The [built-in profile](../src/physics/reference.rs) then used both runs.
 Both clips informed development of the detector and event rules, so a
 new run would provide a stronger independent check.
 
@@ -57,7 +110,7 @@ three observations. The last supplies the prediction time and hook X.
 A new confirmed attachment ends the preceding flight. Lost focus,
 unrecognized scenes and long gaps interrupt observation.
 
-## Prediction
+## Motion model
 
 The scroll estimate uses at least ten measured intervals in the last
 600 ms. It prioritizes platform and laser boundaries and chandelier
@@ -122,6 +175,3 @@ and 584–977 px/s for grapples. It rejects extrapolation beyond these ranges.
   feet moved from Y = 508 to 563 while crossing the laser mask starting
   at Y = 553, and visible HP went from 71% to 60%. These examples constrain
   the visible transition. Exact hitbox edges require more near misses.
-
-See [the replay commands](README.md#refit-and-validate) to reproduce the
-measurements.

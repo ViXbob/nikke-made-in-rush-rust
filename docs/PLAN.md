@@ -1,26 +1,25 @@
-# MADE IN RUSH auto player in Rust
+# MADE IN RUSH project plan
 
 The goal is to reach **700,000 points (70w) in one run** of MADE IN RUSH, the
 minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
 screen and save the run for review.
 
-**Event scope** — Build one CUDA vision pipeline for the RTX 4090. Live
-capture and replay use the same kernels. Rust handles state tracking,
-physics, planning, and input. The first milestone is detecting a platform
-edge in a captured frame on the GPU.
+**Phase 3** uses one CUDA vision pipeline for live capture
+and replay on the RTX 4090. Rust tracks motion and predicts landings using
+a [model calibrated on two manual runs](PHYSICS.md#results). The program
+is read-only. Planning and input control are future work.
 
-Phase 3 calibrates the jump and grapple predictor on two manual runs. CUDA
-scene detection, motion tracking, annotated replay and prediction are
-read-only. Automated input and the 700,000-point score are future milestones.
-See [README.md](README.md) for commands and validation limits.
+See the [README](../README.md) for commands and the
+[development guide](DEVELOPMENT.md) for the source layout and regression
+tests. The [calibration checklist](#8-calibration-checklist) tracks open
+questions.
 
 ## 1. Gameplay and scoring
 
 Ade runs automatically. Tap **Space** to jump. In the recorded runs, a
 second press and hold while airborne fired the rope. The effect of changing
 release time still needs controlled trials. HP drains even during a clean
-run, so a high score depends on both survival
-and pickup selection.
+run, so a high score depends on both survival and pickup selection.
 
 | Mechanic | Player strategy |
 | --- | --- |
@@ -38,7 +37,7 @@ Use the [GameWith mechanics guide](https://gamewith.jp/nikke/article/show/517326
 and a [664,720-point run](https://www.youtube.com/watch?v=YWbfN4np7yY) as
 references. Calibrate timings, item effects, and scoring on the target client.
 
-## 2. Architecture
+## 2. Planned architecture
 
 Use screen capture and ordinary input events. Keep game memory, network
 traffic, and anti-cheat systems outside the design. NIKKE publishes
@@ -90,12 +89,12 @@ delivery intervals.
 
 | Component | Proposed implementation |
 | --- | --- |
-| Orchestration, state, physics, and planning | Rust with `glam` for geometry |
+| Orchestration, state, physics, and planning | Rust with `glam` proposed for geometry |
 | Window capture | `windows-capture` and Direct3D 11 |
 | GPU vision | `cudarc` with `cuda-13020` and NVRTC at build time for `compute_89`, embedded PTX, and a D3D11 interop wrapper built with MSVC |
 | Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
 | Input | Observe Space presses and releases through Windows Raw Input while NIKKE has focus. Add a configurable jump and grapple binding and a stop hotkey in the control phase. |
-| Debugging and configuration | `egui`, `tracing`, `serde`, and TOML |
+| Debugging and configuration | Current CLI and native preview, with `egui`, `tracing`, `serde` and TOML proposed for later phases |
 | Recording | Lossless LZ4 blocks of normalized RGBA pixels, frame timestamps, and timestamped Space events |
 
 ### GPU data flow
@@ -252,36 +251,9 @@ points twice when estimating its future value.
 
 **Target milestone** — 600,000 points, then a verified run of 700,000 or more.
 
-## 5. Project structure
+## 5. Performance budget
 
-```text
-nikke-coin-rush-rust/
-├── build.rs           # Compile native bridges and embed CUDA PTX
-├── kernels/           # CUDA kernels and shared detection layout
-├── native/            # D3D11/CUDA interop and Windows video rendering
-├── recordings/        # Local gameplay, annotated replays and CSV exports
-├── src/
-│   ├── main.rs        # CLI parsing and command dispatch
-│   ├── lib.rs         # Shared library entry point
-│   ├── session/       # Live recording, replay, export and checks
-│   ├── capture.rs     # Window selection, D3D11 frames and timestamps
-│   ├── space.rs       # Focused Space events
-│   ├── recording.rs   # Recording format, reader and writer
-│   ├── vision.rs      # Rust interface to the CUDA detector
-│   ├── tracking.rs    # Track associations and frame velocities
-│   ├── view.rs        # Preview and annotated video interface
-│   └── physics/       # Observations, motion, fitting and prediction
-└── tests/
-    ├── unit/          # Private module tests
-    └── integration/   # Public API, gameplay and CLI tests
-```
-
-Later phases will add planning and input control alongside the current
-read-only modules.
-
-## 6. Performance budget
-
-At 60 FPS, frames arrive about every 16.67 ms. The revised NVIDIA target
+At 60 FPS, frames arrive about every 16.67 ms. The proposed budget
 allocates 4 ms to processing. Capture delay and graphics synchronization
 must be measured separately and included in end-to-end results.
 
@@ -299,7 +271,7 @@ input dispatch. Also measure input-to-visible-response delay, frame age,
 and dropped frames. Check results with recording and the overlay enabled
 and disabled. A high average frame rate can hide occasional late jumps.
 
-## 7. Validation
+## 6. Validation
 
 Check CUDA detections against manually labeled frames from held-out runs.
 Measure platform-edge and anchor position errors, missed hazards, and false
@@ -326,7 +298,7 @@ Report sample counts, false positives, and missed hazards alongside the
 percentages. These targets depend on the calibrated physics, available
 upgrades, and item distribution.
 
-## 8. Tentative four-day schedule
+## 7. Tentative four-day schedule
 
 If targeting the Chinese event, the [official event notice](https://www.taptap.cn/moment/876402504575747771)
 lists the end of MADE IN RUSH as December 23, 2026 at 03:59 China time.
@@ -341,13 +313,16 @@ lists the end of MADE IN RUSH as December 23, 2026 at 03:59 China time.
 Defer TensorRT inference, reinforcement learning, and a full GUI until
 after the event. Prioritize accurate landings and reliable timing.
 
-## 9. Calibration checklist
+## 8. Calibration checklist
 
 - [x] Locate the Windows `nikke` window and confirm keyboard controls.
       Both jump and grapple use Space.
 - [x] Record the initial client size (2760 × 2070), display scaling (200%),
       and configured frame rate (60 FPS).
 - [x] Confirm max HP, defense, and recovery upgrades and all four spy tools unlocked.
+- [x] Confirm that the same CUDA detector locates the starting platform
+      in live capture and replay. All 120 frames of the two-second paused
+      test matched at 960 × 740, with the top edge at row 582.
 - [x] Measure a 12-second manual clip with jumps, grapples, and Rush Mode.
       Capture processed 720 frames at 59.99 FPS, with zero recording drops.
       The original detector took 3.589 ms at p99 from callback entry to
@@ -370,11 +345,8 @@ after the event. Prioritize accurate landings and reliable timing.
       takeoff points. Check narrow platform and laser contact boundaries.
 - [ ] Correct inconsistent in-game distance and gold readings.
 - [ ] Label the chocolate pickup and calibrate its detector.
-- [x] Confirm that the same CUDA detector locates the starting platform
-      in live capture and replay. All 120 frames of the two-second paused
-      test matched at 960 × 740, with the top edge at row 582.
 
-## 10. Future milestone — CPU fallback
+## 9. Future milestone — CPU fallback
 
 After the event, add a CPU vision fallback for machines without compatible
 CUDA hardware. Evaluate it against the same labeled recordings. Defer

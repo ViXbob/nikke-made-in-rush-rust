@@ -1,0 +1,168 @@
+# Development and testing
+
+Start with the [Windows build instructions](../README.md#build-on-windows).
+Run commands from the repository root. The [project plan](PLAN.md)
+covers the architecture, performance targets and later phases.
+
+## Project structure
+
+```text
+nikke-coin-rush-rust/
+├── build.rs           # Compile native bridges and embed CUDA PTX
+├── docs/              # Guides, calibration results and plan
+├── kernels/           # CUDA kernels and shared detection layout
+├── native/            # D3D11/CUDA interop and Windows video rendering
+├── recordings/        # Local gameplay, annotated replays and CSV exports
+├── src/
+│   ├── main.rs        # CLI parsing and command dispatch
+│   ├── lib.rs         # Shared library entry point
+│   ├── session/       # Live recording, replay, export and checks
+│   ├── capture.rs     # Window selection, D3D11 frames and timestamps
+│   ├── space.rs       # Focused Space events
+│   ├── recording.rs   # Recording format, reader and writer
+│   ├── vision.rs      # Rust interface to the CUDA detector
+│   ├── tracking.rs    # Track associations and frame velocities
+│   ├── view.rs        # Preview and annotated video interface
+│   └── physics/       # Observations, motion, fitting and prediction
+└── tests/
+    ├── unit/          # Private module tests
+    └── integration/   # Public API, gameplay and CLI tests
+```
+
+## Run the tests
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+```
+
+All test code lives under [tests/](../tests/). The default suite needs a
+compatible GPU for synthetic image tests. It runs with NIKKE closed.
+
+- [Unit tests](../tests/unit/) exercise private module behavior. Each source
+  module loads its test file with `#[cfg(test)]` and `#[path]`. Run them
+  with `cargo test --release --locked --lib`.
+- [Integration tests](../tests/integration/) exercise the public detector,
+  recordings and the compiled CLI. Cargo builds one target from
+  [main.rs](../tests/integration/main.rs). Run it with
+  `cargo test --release --locked --test integration`.
+
+## Implementation notes
+
+### Build and detection
+
+[build.rs](../build.rs) uses `cudarc` and NVRTC to embed PTX for `compute_89`. MSVC
+compiles the D3D11 bridge. The build does not invoke `nvcc` or
+`cudafe++.exe`. The capture adapter must support CUDA.
+
+A reusable CUDA-registered D3D11 texture feeds the normalization kernel.
+It averages BGRA pixels into RGBA at a maximum width of 960 pixels,
+preserving aspect ratio. All coordinates include the captured borders
+and title bar. A 2764 × 2130 capture becomes 960 × 740.
+
+The scene kernels use a centered 960 × 740 reference layout. They check
+the counter plates, identify the floor by both rims and the base, and
+require the chandelier chain and lamp dividers to match. Parallel
+connected components group colored regions. A ring template rejects
+bright scenery around coins. Small digit masks read the HUD. Calibrate
+again after layout or artwork changes.
+
+### Frame timing and storage
+
+The [frame CSV](REPLAY.md#read-the-csv-files) includes the Windows frame
+timestamp and callback time in microseconds. Windows can deliver multiple
+updates per game tick.
+Capture skips repeated or older timestamps and targets 60 samples per
+second. Recorded frames retain their original timestamps.
+
+Live p99 measures callback entry through readback and tracking, including
+pixel readback when requested. Replay p99 measures the first CUDA pass,
+including upload, readback and sorting. Both exclude warm-up, drawing,
+encoding, Windows frame delivery, background writes and game reaction.
+A bounded writer queue drops recording packets if storage falls behind.
+
+New `RUSH0002` files store source and analysis dimensions, frame times,
+Space state and events, the legacy platform edge, and independent lossless
+LZ4 blocks. If a recording frame drops, its events carry forward to
+the next saved frame. Allow recording to finish so the writer can close
+the file.
+
+## Local recordings
+
+The ignored tests depend on the original four files in `recordings/`.
+They stay local and are excluded from Git. Run the full suite with all
+four present.
+
+```powershell
+cargo test --release --locked -- --include-ignored
+```
+
+The tests cover the jump spark over a platform, a two-sided gap, grapple
+and pickup positions, false anchors among coins, obscured terrain in the
+Rush wipe, HUD counters in the short clips and the result cards from the
+two longer runs. The physics regression also refits
+the model on both runs and checks the built-in coefficients and timing
+allowances. See [Physics](PHYSICS.md#refit-and-validate) to repeat the fit.
+
+| Clip | Frames | Player | Contact point | Frames with a gap | Frames with a laser |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `manual-run.rush` | 720 | 652 | 648 | 291 | 136 |
+| `space-validation.rush` | 240 | 240 | 240 | 0 | 177 |
+| `real-01.rush` | 5,912 | 5,116 | 5,075 | 1,902 | 1,106 |
+| `real-02.rush` | 8,439 | 7,427 | 7,389 | 3,442 | 1,147 |
+
+These counts include transitions and result screens. They measure
+coverage. Precision and recall require separate labels. During the Rush
+transition in `manual-run.rush`, terrain is unknown on frames 572–622.
+The player detector also loses the character during parts of the wipe.
+A missed observation produces no detection or motion estimate for that object.
+
+### Result cards
+
+The first long run provided the score calibration frame (5,580). The
+second provided an independent test (8,100). The reader returned 232,445
+on 415 frames of the first run and 370,275 on 406 frames of the second.
+Every other frame had a blank `total_score`. Both totals matched the visible
+cards. In-game distance and gold can jump backwards, for example at
+frames 2,589 and 1,551 of the first run. Treat these counters as provisional.
+
+```powershell
+cargo test --release --locked full_run_results -- --ignored
+.\target\release\rush.exe replay recordings\real-02.rush --frame 8100
+```
+
+### Space events
+
+The four-second `recordings/space-validation.rush` started on the first
+Space press. It contains seven presses, six releases and 240 frames.
+Space remained down at the end. Check the saved event sequence and
+compare the recorded GPU results with a fresh replay.
+
+```powershell
+cargo test --release --locked manual_space_events -- --ignored
+.\target\release\rush.exe replay recordings\space-validation.rush --verify
+```
+
+### Platform labels
+
+The 12-second recording in `recordings/manual-run.rush` covers jumps,
+grapples, gaps, shield effects, and the transition into Rush Mode. The
+original kernel reproduced all 720 stored results. The revised kernel
+intentionally changes 575 results, including small differences in span
+or support. Skip `--verify` for this older recording. The CSV column
+`match` compares against the original kernel. Use the separate regression
+test below to check against human labels.
+
+With the local recording present, run the labeled regression test and
+inspect the exposed platform on the right in frame 395.
+
+```powershell
+cargo test --release --locked labeled_gameplay_frames -- --ignored
+.\target\release\rush.exe replay recordings\manual-run.rush --frame 395
+```
+
+The test checks 15 hand-labeled frames with a horizontal tolerance of
+three pixels and a vertical tolerance of two pixels. These are calibration
+examples. Assess generalization on a separate run before using detections
+to plan jumps.
