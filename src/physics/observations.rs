@@ -132,6 +132,14 @@ impl Trial {
 // A flying hook may cross the lamp row once even when the grab fails.
 // Require three observations on that row moving left together.
 pub(crate) fn attached(window: &[Frame]) -> bool {
+    window
+        .first()
+        .is_some_and(|f| f.hook.is_some_and(|(x, _)| x >= 330))
+        && tracking_hook(window)
+}
+
+// A confirmed hook continues moving left past the acquisition range.
+pub(crate) fn tracking_hook(window: &[Frame]) -> bool {
     let [a, b, c] = window else { return false };
     let [Some((x, _)), Some((y, _)), Some((z, _))] = [a.hook, b.hook, c.hook] else {
         return false;
@@ -140,7 +148,6 @@ pub(crate) fn attached(window: &[Frame]) -> bool {
         .iter()
         .all(|r| r.active && r.hook.is_some_and(|p| p.1.abs_diff(288) <= 2))
         && c.t - a.t <= 0.080
-        && x >= 330
         && (5..=55).contains(&(x - z))
         && x + 2 >= y
         && y + 2 >= z

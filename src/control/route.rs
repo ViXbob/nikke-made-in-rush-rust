@@ -41,23 +41,43 @@ pub(super) fn next_anchor(scene: &Scene) -> Option<i32> {
         .min()
 }
 
-fn gold_arc(marks: &[Mark], speed: f64) -> bool {
+/// Is a hook fired on this descent aligned with the next chandelier?
+pub(super) fn transfer_ready(anchor: i32, face: i32, speed: f64) -> bool {
+    if !(400..=610).contains(&anchor) || !(290..=425).contains(&face) {
+        return false;
+    }
+    // In the two clips the flying hook advances ~38 px and rises ~27 px
+    // per game tick. The lamp moves toward it at the current scroll speed.
+    // Express the pose at an equivalent anchor X of 510, so a distant lamp
+    // needs a lower launch and a close lamp can be caught earlier.
+    let extra_ticks = f64::from(anchor - 510) / (38.0 + speed / 60.0);
+    let aligned_y = f64::from(face) - 27.0 * extra_ticks;
+    // The first observation in this band leads the median successful pose
+    // by about one tick. Too late and the hook passes under the lamp.
+    (305.0..=370.0).contains(&aligned_y)
+}
+
+fn gold_crest(marks: &[Mark], left: i32, right: i32) -> Option<i32> {
     // The highest coin sits near the jump apex. Require both shoulders
     // of the arc so a stray bright sprite cannot trigger a jump.
-    let target = ROOT_X + (0.27 * speed) as i32;
-    marks.iter().filter(|m| m.kind == GOLD).any(|m| {
-        let (x, y) = m.center();
-        (403..=435).contains(&y)
-            && (target - 18..=target + 44).contains(&x)
-            && [-1, 1].into_iter().all(|sign| {
-                marks.iter().any(|side| {
-                    let (u, v) = side.center();
-                    side.kind == GOLD
-                        && (28..=48).contains(&((u - x) * sign))
-                        && (28..=48).contains(&(v - y))
-                })
-            })
-    })
+    marks
+        .iter()
+        .filter(|m| m.kind == GOLD)
+        .filter_map(|m| {
+            let (x, y) = m.center();
+            ((403..=435).contains(&y)
+                && (left..=right).contains(&x)
+                && [-1, 1].into_iter().all(|sign| {
+                    marks.iter().any(|side| {
+                        let (u, v) = side.center();
+                        side.kind == GOLD
+                            && (28..=48).contains(&((u - x) * sign))
+                            && (28..=48).contains(&(v - y))
+                    })
+                }))
+            .then_some(x)
+        })
+        .min()
 }
 
 pub(super) fn takeoff(
@@ -90,12 +110,26 @@ pub(super) fn takeoff(
         if short && lead > 0.100 && (anchor.is_none() || (!laser && m.right < 746)) {
             return None;
         }
+        // With a whole rising arc over a clipped gap, the lamp can be
+        // more than 500 px past the lip. Move takeoff closer to the lip
+        // so the hook has a shorter shot before Ade falls below the floor.
+        if !laser
+            && m.right >= 746
+            && anchor.is_none()
+            && lead > 0.100
+            && gold_crest(scene.objects(), m.left, m.right).is_some_and(|x| x - m.left >= 2 * 38)
+        {
+            return None;
+        }
         return Some(if laser { "laser-route" } else { "gap-route" });
     }
     if rush && anchor.is_some_and(|x| x >= 620) {
         return Some("rush-anchor");
     }
-    if landing.is_some_and(|l| l.clear) && gold_arc(scene.objects(), speed) {
+    let target = ROOT_X + (0.27 * speed) as i32;
+    if landing.is_some_and(|l| l.clear)
+        && gold_crest(scene.objects(), target - 18, target + 44).is_some()
+    {
         return Some("gold-arc");
     }
     None

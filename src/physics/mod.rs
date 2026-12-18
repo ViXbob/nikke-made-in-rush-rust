@@ -8,7 +8,9 @@ mod reference;
 
 pub use calibration::{Options, calibrate};
 pub(crate) use motion::Scroll;
-pub(crate) use observations::{Action, Frame, Press, REFERENCE, ROOT_X, attached, label};
+pub(crate) use observations::{
+    Action, Frame, Press, REFERENCE, ROOT_X, attached, label, tracking_hook,
+};
 
 use anyhow::{Result, ensure};
 use clap::Args;

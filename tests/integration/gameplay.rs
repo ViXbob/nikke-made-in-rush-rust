@@ -25,12 +25,37 @@ fn full_run_results() -> Result<()> {
         for _ in 1..frame {
             file.next(None)?.context("truncated recording")?;
         }
-        file.next(Some(&mut pixels))?
-            .context("missing result card")?;
+        let start = file
+            .next(Some(&mut pixels))?
+            .context("missing result card")?
+            .timestamp_us;
         let s = gpu.detect(Input::Replay(&pixels), None)?;
         assert_eq!(s.total_score, expected, "{clip} frame {frame}");
+        assert_eq!(s.training_restart, 1, "{clip} frame {frame}");
+        // Cover the restart button without disturbing the score.
+        pixels[640 * 960 * 4..675 * 960 * 4].fill(0);
+        let covered = gpu.detect(Input::Replay(&pixels), None)?;
+        assert_eq!(
+            (covered.total_score, covered.training_restart),
+            (expected, 0)
+        );
         assert_eq!((s.metres, s.gold, s.silver), (-1, -1, -1));
         assert!(s.objects().is_empty());
+        // Check that the complete card survives the two-second read-only
+        // settling interval and the next five pre-click observations.
+        let mut settled = 0;
+        while settled < 5 {
+            let sample = file.next(Some(&mut pixels))?.context("short result card")?;
+            let card = gpu.detect(Input::Replay(&pixels), None)?;
+            assert_eq!(
+                (card.total_score, card.training_restart),
+                (expected, 1),
+                "{clip}"
+            );
+            if sample.timestamp_us - start >= 2_000_000 {
+                settled += 1;
+            }
+        }
     }
     Ok(())
 }

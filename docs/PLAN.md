@@ -7,8 +7,8 @@ screen and save the run for review.
 **Phase 4** uses one CUDA vision pipeline for live capture and replay on
 the RTX 4090. The [basic controller](PLAY.md) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
-opt-in. The [first completed live test](PLAY.md#live-results) scored
-162,120 points, below the Phase 4 target of 200,000–300,000.
+opt-in. The [best automatic training score](PLAY.md#training-runs-with-automatic-restart)
+is 164,040 points, below the Phase 4 target of 200,000–300,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -94,7 +94,7 @@ delivery intervals.
 | Window capture | `windows-capture` and Direct3D 11 |
 | GPU vision | `cudarc` with `cuda-13020` and NVRTC at build time for `compute_89`, embedded PTX, and a D3D11 interop wrapper built with MSVC |
 | Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
-| Input | Record manual Space transitions through Windows Raw Input. The live controller uses a configurable jump and grapple key, F8 to arm and F12 to stop. |
+| Input | Record manual Space transitions through Windows Raw Input. Use scan codes for jump and grapple, F8 to arm and F12 to stop. A separate [training mode](PLAY.md#automatic-training-restart) can click the verified restart button and arm the new run. |
 | Debugging and configuration | Current CLI and native preview, with `egui`, `tracing`, `serde` and TOML proposed for later phases |
 | Recording | Lossless LZ4 blocks of normalized RGBA pixels, frame timestamps, and timestamped Space events |
 

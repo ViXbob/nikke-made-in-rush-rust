@@ -27,7 +27,7 @@ fn frame(t: u64, action: Action) -> Signal {
         captured: t,
         focused: true,
         emergency: false,
-        arm: false,
+        arm: Arm::Hotkey(false),
         busy: false,
         state: State::Running,
         action,
@@ -37,10 +37,35 @@ fn frame(t: u64, action: Action) -> Signal {
 fn arm(gate: &mut Gate<impl FnMut(bool) -> Result<()>>) {
     gate.apply(frame(1, Action::Wait)).unwrap();
     gate.apply(Signal {
-        arm: true,
+        arm: Arm::Hotkey(true),
         ..frame(2, Action::Wait)
     })
     .unwrap();
+}
+
+#[test]
+fn restart_requires_enabled_focused_idle_input() {
+    for (enabled, focused, busy, state) in [
+        (false, true, false, State::Running),
+        (true, false, false, State::Running),
+        (true, true, true, State::Running),
+        (true, true, false, State::GameOver),
+        (true, true, false, State::Running),
+    ] {
+        let mut gate = Gate::new(enabled, |_| panic!("arming sent a key"));
+        gate.apply(Signal {
+            arm: Arm::Restart,
+            focused,
+            busy,
+            state,
+            ..frame(1, Action::Wait)
+        })
+        .unwrap();
+        assert_eq!(
+            gate.armed(),
+            enabled && focused && !busy && state == State::Running
+        );
+    }
 }
 
 #[test]
@@ -57,7 +82,7 @@ fn default_preview_never_emits_even_with_hotkey() {
 fn arm_requires_a_fresh_edge_and_an_idle_focused_frame() {
     let mut gate = Gate::new(true, |_| panic!("unexpected input"));
     gate.apply(Signal {
-        arm: true,
+        arm: Arm::Hotkey(true),
         ..frame(1, Action::Wait)
     })
     .unwrap();
@@ -88,7 +113,7 @@ fn arm_requires_a_fresh_edge_and_an_idle_focused_frame() {
     .enumerate()
     {
         gate.apply(frame(2 + 2 * i as u64, Action::Wait)).unwrap();
-        s.arm = true;
+        s.arm = Arm::Hotkey(true);
         gate.apply(s).unwrap();
         assert!(!gate.armed());
     }

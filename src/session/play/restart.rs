@@ -1,0 +1,255 @@
+//! Single training restart. Only the explicit --restart path can enter here.
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+use windows_capture::window::Window;
+use windows_sys::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+    UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+            SendInput, VK_LBUTTON, VK_RBUTTON,
+        },
+        WindowsAndMessaging::{
+            GetPhysicalCursorPos, SetForegroundWindow, SetPhysicalCursorPos,
+            WindowFromPhysicalPoint,
+        },
+    },
+};
+
+use super::keyboard;
+use crate::{
+    capture,
+    control::{Action, State, fresh},
+    physics::REFERENCE,
+    vision::{Detector, Input, Scene, Size},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Wait,
+    Click,
+    Arm,
+}
+
+#[derive(Default)]
+pub(super) struct Restart {
+    score: Option<i32>,
+    matches: u8,
+    clicked: Option<u64>,
+}
+
+impl Restart {
+    pub fn new(score: Option<i32>) -> Self {
+        Self {
+            score,
+            ..Self::default()
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        scene: &Scene,
+        state: State,
+        action: Action,
+        now: u64,
+    ) -> Result<Step> {
+        if let Some(start) = self.clicked {
+            ensure!(
+                now.saturating_sub(start) < 12_000_000,
+                "training did not start after restart"
+            );
+            // Running requires three supported poses. Old results, loading
+            // screens and the countdown cannot arm or request another click.
+            let ready = state == State::Running
+                && action == Action::Wait
+                && scene.total_score < 0
+                && scene.training_restart == 0
+                && scene.fragments == 0
+                && (90..=100).contains(&scene.hp);
+            return Ok(if ready { Step::Arm } else { Step::Wait });
+        }
+        ensure!(
+            state == State::GameOver
+                && scene.training_restart == 1
+                && scene.total_score >= 0
+                && scene.overflow == 0
+                && *self.score.get_or_insert(scene.total_score) == scene.total_score,
+            "expected a stable MADE IN RUSH training result with a restart button"
+        );
+        self.matches += 1;
+        if self.matches < 5 {
+            return Ok(Step::Wait);
+        }
+        self.clicked = Some(now);
+        Ok(Step::Click)
+    }
+}
+
+/// A result transition often hides the HUD before rendering the score.
+/// Only read frames here. The next attempt independently verifies the same
+/// training card and never refocuses a window that lost foreground.
+pub(super) fn result(window: Window) -> Result<Option<i32>> {
+    let result = Arc::new(OnceLock::new());
+    let found = Arc::clone(&result);
+    let mut detector = None;
+    let mut stable = None;
+    let stopped = move || keyboard::interrupted() || !capture::focused(window);
+    capture::run(
+        window,
+        Duration::from_secs(6),
+        None,
+        stopped,
+        move |frame| {
+            if stopped() {
+                return Ok(true);
+            }
+            ensure!(
+                Size::normalized(frame.width(), frame.height())? == REFERENCE,
+                "result window resized"
+            );
+            if detector.is_none() {
+                detector = Some(Detector::new(REFERENCE, Some(frame))?);
+            }
+            let scene = detector
+                .as_mut()
+                .unwrap()
+                .detect(Input::Live(frame), None)?;
+            let t = u64::try_from(frame.timestamp()?.Duration)? / 10;
+            if !fresh(t, capture::clock_us())
+                || scene.training_restart != 1
+                || scene.total_score < 0
+                || scene.overflow != 0
+            {
+                stable = None;
+            } else if let Some((score, start)) = stable
+                && score == scene.total_score
+            {
+                // The buttons can be drawn before the result animation
+                // accepts input. Do not click while the card is settling.
+                if t.saturating_sub(start) >= 2_000_000 {
+                    let _ = found.set(score);
+                    return Ok(true);
+                }
+            } else {
+                stable = Some((scene.total_score, t));
+            }
+            Ok(false)
+        },
+    )?;
+    Ok(result.get().copied().filter(|_| !stopped()))
+}
+
+pub(super) fn focus(window: Window) -> Result<()> {
+    if !capture::focused(window) {
+        // SAFETY: request foreground for the selected game window once.
+        unsafe { SetForegroundWindow(window.as_raw_hwnd()) };
+        let end = Instant::now() + Duration::from_millis(1200);
+        while !capture::focused(window) && Instant::now() < end && !keyboard::interrupted() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    ensure!(
+        capture::focused(window) && !keyboard::interrupted(),
+        "NIKKE did not take focus"
+    );
+    Ok(())
+}
+
+fn target(rect: RECT, size: (u32, u32)) -> Result<POINT> {
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    ensure!(
+        w > 0 && h > 0 && (w as u32, h as u32) == size,
+        "capture and window bounds differ"
+    );
+    Ok(POINT {
+        x: rect.left + w * 552 / 960,
+        y: rect.top + h * 657 / 740,
+    })
+}
+
+pub(super) fn click(window: Window, size: (u32, u32), captured: u64) -> Result<()> {
+    // DWM uses physical pixels. Match its coordinate space for hit testing
+    // even when Windows virtualizes the capture worker's desktop at 200%.
+    // SAFETY: the previous context is restored on this thread on all returns.
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    ensure!(
+        !previous.is_null(),
+        "cannot enter physical screen coordinates"
+    );
+    let result = click_physical(window, size, captured);
+    unsafe { SetThreadDpiAwarenessContext(previous) };
+    result
+}
+
+fn click_physical(window: Window, size: (u32, u32), captured: u64) -> Result<()> {
+    let hwnd = window.as_raw_hwnd();
+    let mut rect = RECT::default();
+    // SAFETY: DWM writes a RECT in physical pixels, matching the capture.
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&raw mut rect).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    ensure!(hr >= 0, "cannot read NIKKE window bounds");
+    let point = target(rect, size)?;
+    let valid = || {
+        ensure!(
+            capture::focused(window) && !keyboard::interrupted(),
+            "restart lost focus or interrupted"
+        );
+        ensure!(
+            !keyboard::pressed(VK_LBUTTON) && !keyboard::pressed(VK_RBUTTON),
+            "mouse button already down"
+        );
+        ensure!(fresh(captured, capture::clock_us()), "stale restart frame");
+        // SAFETY: the query does not dereference the window handle.
+        ensure!(
+            unsafe { WindowFromPhysicalPoint(point) } == hwnd,
+            "restart is covered at ({}, {})",
+            point.x,
+            point.y
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    valid()?;
+    let mut cursor = POINT::default();
+    // SAFETY: move to the verified in-window point, then reject any clipping or movement.
+    ensure!(
+        unsafe {
+            SetPhysicalCursorPos(point.x, point.y) != 0 && GetPhysicalCursorPos(&mut cursor) != 0
+        } && (cursor.x, cursor.y) == (point.x, point.y),
+        "restart target changed"
+    );
+    valid()?;
+    let mouse = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let events = [mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)];
+    // SAFETY: both events are initialized and contiguous. Only retry a
+    // missing release after a partial dispatch, never the click.
+    let sent = unsafe { SendInput(2, events.as_ptr(), size_of::<INPUT>() as i32) };
+    if sent == 1 {
+        unsafe { SendInput(1, &events[1], size_of::<INPUT>() as i32) };
+    }
+    ensure!(sent == 2, "Windows rejected the restart click");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/session/restart.rs"]
+mod tests;

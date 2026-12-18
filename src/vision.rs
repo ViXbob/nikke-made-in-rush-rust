@@ -109,11 +109,12 @@ pub struct Scene {
     pub gold: i32,
     pub silver: i32,
     pub total_score: i32,
+    pub training_restart: i32,
     count: i32,
     pub overflow: i32,
     marks: [Mark; 128],
 }
-const _: () = assert!(size_of::<Scene>() == 3124);
+const _: () = assert!(size_of::<Scene>() == 3128);
 
 impl Scene {
     pub fn objects(&self) -> &[Mark] {

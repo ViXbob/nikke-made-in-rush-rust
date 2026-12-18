@@ -25,6 +25,23 @@ fn decision_replays() -> Result<()> {
         fs::remove_file(&path)?;
         let summary = String::from_utf8(result.stdout)?;
         assert!(summary.contains("held at end: false"), "{summary}");
+        let transfer = summary
+            .lines()
+            .find(|s| s.starts_with("Transfer:"))
+            .unwrap();
+        let median_ms: f64 = transfer.split_whitespace().rev().nth(1).unwrap().parse()?;
+        let matched: usize = transfer
+            .split(", ")
+            .nth(2)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()?;
+        assert!(
+            median_ms <= 20.0 && matched >= if name == "real-01" { 11 } else { 22 },
+            "{transfer}"
+        );
         assert!(
             summary.contains("Releases within 100 ms on matched presses"),
             "{summary}"

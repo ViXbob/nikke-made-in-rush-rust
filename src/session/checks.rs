@@ -36,6 +36,13 @@ pub fn check() -> Result<()> {
                 scene.edge,
                 scene.objects().len()
             );
+            if scene.total_score >= 0 {
+                println!(
+                    "Result score {}  training restart visible: {}",
+                    scene.total_score,
+                    scene.training_restart == 1
+                );
+            }
             Ok(true)
         },
     )

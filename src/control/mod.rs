@@ -8,7 +8,7 @@ mod tests;
 
 use crate::physics::{self, Frame, Scroll};
 use crate::vision::{Scene, kind::*};
-use route::{Landing, next_anchor, project, takeoff};
+use route::{Landing, next_anchor, project, takeoff, transfer_ready};
 
 pub(crate) const STALE_US: u64 = 100_000;
 
@@ -72,6 +72,20 @@ struct Swing {
     highest: i32,
 }
 
+impl Swing {
+    fn hold_time(&self, start: f64, rush: bool) -> f64 {
+        // Median release-to-contact was 462 ms. Bound the hold even
+        // when the hook was outside the calibrated range.
+        if rush {
+            0.455
+        } else {
+            self.prediction.map_or(0.640, |(dt, _)| {
+                (self.confirmed - start + dt - 0.462).clamp(0.45, 0.82)
+            })
+        }
+    }
+}
+
 #[derive(Default)]
 struct Flight {
     launch: Option<f64>,
@@ -125,6 +139,8 @@ impl Controller {
             anchor: next_anchor(scene),
             landing: None,
         };
+        self.recent.rotate_left(1);
+        self.recent[2] = frame;
         let stop = if scene.total_score >= 0 {
             out.state = State::GameOver;
             Some("result")
@@ -134,12 +150,22 @@ impl Controller {
             Some("stale")
         } else if scene.overflow != 0 || !frame.active {
             Some("unknown-screen")
-        } else if frame.face.is_none() || frame.feet.is_none() {
-            Some("lost-player")
         } else if scene.find(FLOOR).is_none() && scene.find(GAP).is_none() {
             Some("lost-terrain")
         } else if self.still >= 4 {
             Some("stationary")
+        } else if frame.face.is_none() || frame.feet.is_none() {
+            // Effects can hide Ade while the latched hook remains visible.
+            // Continue only an existing hold with fresh positive evidence.
+            if let (Some(swing), Some((Action::Grapple | Action::Transfer, start))) =
+                (&self.flight.swing, self.flight.held)
+                && frame.t - swing.confirmed <= 0.350
+                && frame.t - start < swing.hold_time(start, out.rush)
+                && physics::tracking_hook(&self.recent)
+            {
+                return out.set(State::Grappling, Action::Hold, "tracking-hook");
+            }
+            Some("lost-player")
         } else {
             None
         };
@@ -154,8 +180,6 @@ impl Controller {
             out.reason = reason;
             return out;
         }
-        self.recent.rotate_left(1);
-        self.recent[2] = frame;
         self.flight.update(scene, &self.recent, out)
     }
 }
@@ -199,9 +223,13 @@ impl Flight {
             self.launch = Some(now - 0.045);
             self.airborne = true;
         }
-        // A late latch can pull the feet down to floor height over a gap.
-        // Test the hook independently of the pose once we have seen flight.
-        if self.airborne && self.swing.is_none() && physics::attached(recent) {
+        // After an occlusion a low latch can reappear at floor height over
+        // a gap. Three settled hook samples restore the swing, never a hold.
+        if (self.airborne || f.support.is_none())
+            && self.swing.is_none()
+            && physics::attached(recent)
+        {
+            self.airborne = true;
             let prediction = speed.and_then(|v| physics::landing(v, Some(f.hook.unwrap().0)));
             self.swing = Some(Swing {
                 confirmed: now,
@@ -235,16 +263,7 @@ impl Flight {
                 return out.set(State::Jumping, Action::Hold, "jump-tap");
             }
             if let Some(swing) = &self.swing {
-                // Median release-to-contact was 462 ms. Bound the hold even
-                // when the hook was outside the calibrated range.
-                let duration = if out.rush {
-                    0.455
-                } else {
-                    swing.prediction.map_or(0.640, |(dt, _)| {
-                        (swing.confirmed - start + dt - 0.462).clamp(0.45, 0.82)
-                    })
-                };
-                if held >= duration {
+                if held >= swing.hold_time(start, out.rush) {
                     return self.release(out, State::Releasing, "swing-release");
                 }
                 return out.set(State::Grappling, Action::Hold, "attached");
@@ -297,8 +316,10 @@ impl Flight {
             let descending = swing.highest <= 305 && face >= swing.highest + 40;
             if can_fire
                 && descending
-                && (290..=425).contains(&face)
-                && out.anchor.is_some_and(|x| (400..=610).contains(&x))
+                && out
+                    .anchor
+                    .zip(speed)
+                    .is_some_and(|(x, v)| transfer_ready(x, face, v))
             {
                 return self.press(out, Action::Transfer, "next-chandelier");
             }
@@ -312,15 +333,19 @@ impl Flight {
                 "coast",
             );
         }
-        // Aim near the observed median first. A chandelier that enters
-        // from off screen late in the jump may still be farther ahead
-        // when the firing window closes.
-        let reach = if elapsed >= 0.380 {
-            700
+        // A distant shot needs a lower launch. Hooks passed above the
+        // lamp at (anchor X, face Y) = (609, 417) and (684, 452) live.
+        // Widen the window on descent, within the measured jump deadline.
+        let (reach, lowest) = if elapsed >= 0.380 && face >= 458 {
+            (700, 475)
+        } else if elapsed >= 0.380 && face >= 440 {
+            (660, 465)
+        } else if elapsed >= 0.305 && face >= 428 {
+            (610, 465)
         } else if elapsed >= 0.305 {
-            610
+            (580, 465)
         } else {
-            520
+            (520, 465)
         };
         // The earliest observed second press was at 197 ms. At high
         // speed the anchor may cross the near limit within one callback.
@@ -332,7 +357,7 @@ impl Flight {
         if can_fire
             && (0.169..=0.425).contains(&elapsed)
             && (elapsed >= 0.197 || closing)
-            && (395..=465).contains(&face)
+            && (395..=lowest).contains(&face)
             && out.anchor.is_some_and(|x| (397..=reach).contains(&x))
         {
             return self.press(out, Action::Grapple, "chandelier");

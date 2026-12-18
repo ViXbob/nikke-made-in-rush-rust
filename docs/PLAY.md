@@ -2,8 +2,8 @@
 
 [Build on Windows](../README.md#build-on-windows) and run these commands
 from the repository root. The controller targets the 960 × 740 analysis
-layout at 60 FPS. It only handles movement during a run. Start the game,
-enter the minigame and handle menus yourself.
+layout at 60 FPS. Open the minigame first. Start a run manually or use
+the [automatic restart](#automatic-training-restart) from a training result.
 
 ## Review decisions offline
 
@@ -46,12 +46,12 @@ proposal with the closest unused manual press of the same kind within
 | Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `real-01.rush` | 5,912 | 35 | 29 | 13 | 73 / 77 | 53 / 73 |
-| `real-02.rush` | 8,439 | 47 | 40 | 24 | 107 / 111 | 86 / 107 |
+| `real-02.rush` | 8,439 | 46 | 40 | 24 | 106 / 110 | 87 / 106 |
 
 The action columns count proposals. Of 234 recorded presses, the
 [Phase 3 classifier](PHYSICS.md#results) identified 197 and left 37
-unconfirmed. Of the 197, 180 matched a proposal. All 188 proposed
-presses had releases. Ten holds ended when the player disappeared.
+unconfirmed. Of the 197, 179 matched a proposal. All 187 proposed
+presses had releases. Eight holds ended when the player disappeared.
 Release timing is less consistent than press timing.
 
 For 21 jumps the controller saw a clear landing at takeoff. At the first
@@ -60,6 +60,23 @@ and no detected laser there. The other jumps included longer routes
 where a grapple may be needed. The controller waits for a moving hook
 on three consecutive observations, holds through the swing and considers
 a second chandelier on descent.
+
+During transfers the hook moves about 38 pixels right and 27 pixels up
+per game tick. The controller estimates how many extra ticks the hook
+needs to reach a distant chandelier as it scrolls left. It waits until
+Ade has descended far enough to offset that extra rise. Close targets
+can be caught earlier, including in Rush Mode.
+
+The median absolute difference from confirmed manual transfer presses
+fell from 29.9 to 14.3 ms on run 1 and from 27.9 to 5.1 ms on run 2.
+The counts within 100 ms stayed at 11 of 12 and 22 of 23 respectively.
+
+For a long gap with an offscreen chandelier and a gold arc over the gap,
+the controller waits until about 100 ms before the lip to shorten the
+first shot. In run 2, frame 5758, the human jumped earlier. This costs
+one jump match because the recorded character is already airborne when
+the controller would jump. A unit test checks the later takeoff with a
+grounded pose and the two recorded gap positions.
 
 Both runs informed calibration and tuning. The recorded character
 continues to follow the human player's actions. These checks cannot
@@ -85,6 +102,25 @@ matching releases. On the last transfer, the detector lost the player
 217 ms after the press. The controller released Space and stopped when
 it could no longer recognize gameplay. A separate read-only check decoded the
 score. The log cannot establish why the run ended.
+
+### Training runs with automatic restart
+
+Each row used a revised controller. The attachment counts come from
+observed hook motion. A dash means the run had no transfer attempt.
+
+| Version tested | Score | Jumps | Confirmed first grapples | Confirmed transfers |
+| --- | ---: | ---: | ---: | ---: |
+| Transfer timing and automatic start | 59,870 | 12 | 9 / 9 | — |
+| Track the hook during brief occlusions | 164,040 | 30 | 20 / 21 | 1 / 1 |
+| Delay takeoff for long gaps with a gold arc | 68,670 | 17 | 9 / 10 | — |
+| Wait for a lower first shot on descent | 113,300 | 24 | 16 / 16 | — |
+
+All 140 automatic presses in these runs had matching releases. The
+164,040 run transferred successfully, then missed a first grapple at
+anchor X = 684. The 68,670 run missed a first grapple at X = 609.
+The final run returned to a platform after the last grapple and then
+lost the player repeatedly. The exact cause of the fall is uncertain.
+These runs provide only one live observation of the revised transfer.
 
 ## Preview live
 
@@ -116,14 +152,49 @@ The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
 Space. Omit `--preview` to skip pixel readback and drawing.
 
+## Automatic training restart
+
+Leave the Chinese training results screen open with the orange
+**重新开始** button visible. Run from a terminal with the same Windows
+privileges as NIKKE. The following command plays one training run.
+
+```powershell
+.\target\release\rush.exe play --send-input --restart --seconds 240
+```
+
+The controller requests focus once. It requires the same decoded score,
+training title and button layout for five frames. It moves the pointer to
+the button and checks that NIKKE owns that point before sending one click.
+It waits up to 12 seconds for a grounded player with high HP and no
+fragments. No F8 or manual Space press is needed.
+
+Add `--runs 3` for up to three training runs. The time limit applies to
+each attempt. At the end of a run the controller releases input and waits
+up to six seconds for a stable result. It ends the session at **200,000**
+points, on an unverified result, or if the card changes before the next
+click. Press **F12** or switch away from NIKKE to stop all attempts.
+
+Automatic starts from an open training card worked in live testing.
+Consecutive attempts under one launch remain unverified. One follow-up
+start lost focus and another timed out. The controller now requires a
+stable result for two seconds before starting another attempt.
+
+## Reading the live log
+
 The terminal prints decisions even in preview mode. During armed play,
 `Takeoff` lines show the face and feet positions for the first 200 ms
 after each jump command. Decreasing Y means the character is rising.
 If play stops with `no-takeoff`, Windows accepted the press but the
 controller saw no airborne pose within that interval.
 
-The controller releases its key on missing player or terrain and waits
-for fresh evidence. Focus loss, an unknown screen, a result card, a stale
-capture, a failed takeoff or an emergency stop ends armed play. A watchdog
+`Rope` lines show the face, anchor, flying hook, scroll speed and gauges
+until the attachment is confirmed or the key is released. A missing pose
+blocks every new press. During an existing hold, `tracking-hook` means
+three fresh frames still show a latched hook moving left. This can sustain
+the hold for at most 350 ms from latch confirmation and never beyond the
+planned release. Losing the hook as well as the player releases the key.
+
+Missing terrain releases the key. Focus loss, an unknown screen, a result
+card, a stale capture, a failed takeoff or an emergency stop ends armed play. A watchdog
 checks for missing frames even when the capture callback stops. The
 freshness limit is 100 ms. A forced process kill can prevent cleanup.

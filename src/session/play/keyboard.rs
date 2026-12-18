@@ -1,4 +1,4 @@
-//! The only path to SendInput. Both the capture callback and an independent
+//! The only keyboard dispatch path. Both the capture callback and an independent
 //! watchdog can stop the session. Only the callback can initiate a press.
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,8 +168,14 @@ impl<F: FnMut(bool) -> Result<()>> Gate<F> {
         if self.stop.is_some() || !self.enabled {
             return Ok(());
         }
-        let start = arm && !self.arm_was_down;
-        self.arm_was_down = arm;
+        let start = match arm {
+            Arm::Hotkey(down) => {
+                let edge = down && !self.arm_was_down;
+                self.arm_was_down = down;
+                edge
+            }
+            Arm::Restart => true,
+        };
         if !fresh(captured, now) || self.last.is_some_and(|t| captured <= t) {
             if self.armed {
                 self.halt("stale frame")?;
@@ -178,7 +184,7 @@ impl<F: FnMut(bool) -> Result<()>> Gate<F> {
         }
         self.last = Some(captured);
         if !self.armed {
-            // A fresh F8 edge on a grounded idle frame cannot replay a
+            // Arming on a grounded idle frame cannot replay a
             // previous preview press or take ownership of a physical hold.
             self.armed =
                 start && focused && !busy && state == State::Running && action == Action::Wait;
@@ -206,12 +212,17 @@ impl<F: FnMut(bool) -> Result<()>> Drop for Gate<F> {
     }
 }
 
+pub(super) enum Arm {
+    Hotkey(bool),
+    Restart,
+}
+
 pub(super) struct Signal {
     pub now: u64,
     pub captured: u64,
     pub focused: bool,
     pub emergency: bool,
-    pub arm: bool,
+    pub arm: Arm,
     pub busy: bool,
     pub state: State,
     pub action: Action,

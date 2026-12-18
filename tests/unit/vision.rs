@@ -12,6 +12,7 @@ impl Scene {
             gold: 0,
             silver: 0,
             total_score: -1,
+            training_restart: 0,
             count: marks.len() as i32,
             overflow: 0,
             marks: [Mark::default(); 128],

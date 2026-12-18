@@ -6,7 +6,8 @@ Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE. The goal is
 **Phase 4 adds basic automatic play.** Start with a
 [decision replay](docs/PLAY.md) to inspect proposed jumps, grapples and
 transfers. Capture and replay remain read-only. Live control requires
-`play --send-input` and a separate F8 press in NIKKE. F12 stops play.
+`play --send-input` and either F8 in NIKKE or an explicit
+[training restart](docs/PLAY.md#automatic-training-restart). F12 stops play.
 
 ## Build on Windows
 

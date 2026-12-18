@@ -110,6 +110,146 @@ fn a_tap_releases_before_the_rope_and_a_missed_hook_times_out() {
 }
 
 #[test]
+fn an_arc_over_a_long_gap_leaves_time_to_bring_the_lamp_closer() {
+    // Run 2, frames 5758 and 5765. Hold the pose on the floor to test
+    // the later jump even though the recorded player already jumped.
+    let ledge = |lip| {
+        Scene::fixture(&[
+            mark(FLOOR, 209, lip, 591),
+            mark(GAP, lip, 750, 591),
+            mark(GOLD, lip + 55, lip + 63, 457),
+            mark(GOLD, lip + 94, lip + 102, 419),
+            mark(GOLD, lip + 132, lip + 140, 457),
+        ])
+    };
+    assert_eq!(takeoff(&ledge(444), 756., None, None, false), None);
+    assert_eq!(
+        takeoff(&ledge(357), 744., None, None, false),
+        Some("gap-route")
+    );
+    assert_eq!(
+        takeoff(&ledge(444), 756., None, Some(680), false),
+        Some("gap-route")
+    );
+}
+
+#[test]
+fn waits_for_a_lower_shot_at_the_edge_of_grapple_range() {
+    let mut c = jumping();
+    for i in 21..=39 {
+        let face = match i {
+            38 => 422,
+            39 => 428,
+            _ => 417,
+        };
+        let x = 609 + (37 - i) * 11;
+        let scene = Scene::fixture(&[
+            person(PLAYER, face),
+            person(FEET, face + 32),
+            mark(GAP, 209, 751, 591),
+            mark(ANCHOR, x - 4, x + 4, 288),
+        ]);
+        let d = tick(&mut c, i, &scene);
+        assert_eq!(d.action == Action::Grapple, i == 39, "tick {i}");
+    }
+}
+
+#[test]
+fn distant_first_shot_waits_one_more_tick_on_descent() {
+    let mut c = jumping();
+    for i in 21..=43 {
+        let face = match i {
+            42 => 452,
+            43 => 461,
+            _ => 425,
+        };
+        let mut marks = vec![
+            person(PLAYER, face),
+            person(FEET, face + 32),
+            mark(GAP, 209, 751, 591),
+        ];
+        if i >= 37 {
+            let x = 684 + (42 - i) * 10;
+            marks.push(mark(ANCHOR, x - 4, x + 4, 288));
+        } else {
+            let x = 580 - (i - 21) * 10;
+            marks.push(mark(GOLD, x - 4, x + 4, 420));
+        }
+        let d = tick(&mut c, i, &Scene::fixture(&marks));
+        if i == 43 {
+            assert_eq!(d.action, Action::Grapple);
+        } else {
+            assert!(!d.action.press(), "early shot at tick {i}");
+        }
+    }
+}
+
+#[test]
+fn transfer_waits_for_the_distant_lamp_and_rejects_late_shots() {
+    // Run 1, frames 3392 and 3394. The old rule fired two ticks earlier.
+    assert!(!transfer_ready(606, 317, 744.));
+    assert!(transfer_ready(581, 358, 743.));
+    // Run 2, frame 6692. A close lamp in Rush needs a higher shot.
+    assert!(transfer_ready(409, 296, 986.));
+    // Run 1, frame 2318. The hook crossed the row behind the lamp.
+    assert!(!transfer_ready(451, 371, 971.));
+    assert!(!transfer_ready(399, 300, 971.));
+    assert!(!transfer_ready(625, 390, 745.));
+}
+
+#[test]
+fn only_a_continuously_visible_latch_can_sustain_a_hold_during_occlusion() {
+    for stop in ["lost-hook", "focus", "timeout", "no-hold"] {
+        let mut c = Controller::default();
+        c.flight.held = (stop != "no-hold").then_some((Action::Transfer, 0.0));
+        for i in 1..=27 {
+            let x = 435 - i * 7;
+            let mut marks = vec![mark(GAP, 209, 751, 591)];
+            if i <= 4 || stop != "lost-hook" {
+                marks.push(mark(HOOK, x - 4, x + 4, 288));
+            }
+            if i <= 3 {
+                marks.extend([person(PLAYER, 490), person(FEET, 540)]);
+            }
+            let t = i as u64 * 16_667;
+            let d = c.step(&Scene::fixture(&marks), t, t, i <= 4 || stop != "focus");
+            if i <= 3 {
+                continue;
+            }
+            if stop == "no-hold" {
+                assert_eq!(d.action, Action::Wait);
+                break;
+            }
+            if i == 4 || (stop == "timeout" && i < 24) {
+                assert_eq!((d.action, d.reason), (Action::Hold, "tracking-hook"));
+            } else {
+                assert_eq!(d.action, Action::Release);
+                assert_eq!(d.state, State::Suspended);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn recovers_a_low_swing_after_occlusion_without_pressing_again() {
+    // Run 2, frames 5805–5807. The feet are at floor height over a gap.
+    let mut c = Controller::default();
+    for (i, x) in [347, 335, 322].into_iter().enumerate() {
+        let s = Scene::fixture(&[
+            person(PLAYER, 577 - 6 * i as i32),
+            person(FEET, 594),
+            mark(GAP, 210, 750, 591),
+            mark(HOOK, x - 5, x + 5, 288),
+        ]);
+        let d = tick(&mut c, i as i32, &s);
+        assert_eq!(d.action, Action::Wait);
+        assert_eq!(c.flight.swing.is_some(), i == 2);
+    }
+    assert!(c.flight.held.is_none());
+}
+
+#[test]
 fn low_latch_needs_three_observations_before_a_swing_and_transfer() {
     let mut c = jumping();
     let mut actions = Vec::new();

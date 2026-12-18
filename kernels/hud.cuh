@@ -138,6 +138,34 @@ __device__ int read_total(const unsigned* cols) {
     return count ? total : -1;
 }
 
+// The training card has a black 训练结果 title, a grey 返回 button
+// and a white 重新开始 label on the orange button at (552, 657).
+// Check the letter strokes as well as the colours before allowing a click.
+__device__ bool training_restart(View v) {
+    int title = 0, label = 0;
+    for (int y = 102; y <= 110; y += 4) {
+        title += v(447, y).z > 200;
+        title += v(451, y).z > 200;
+        title += v(456, y).z > 200;
+        title += v(459, y).z > 200;
+        title += v(465, y).z > 200;
+        title += v(473, y).z > 200;
+        if (v(439, y).z > 40 || v(520, y).z > 40) return false;
+    }
+    for (int y = 647; y <= 667; y += 5) {
+        for (int x = 498; x <= 608; x += 110) {
+            uchar4 p = v(x, y), grey = v(x - 150, y);
+            if (p.x < 235 || p.y < 95 || p.y > 155 || p.z > 45 ||
+                grey.x < 35 || grey.x > 68 || grey.y < 35 || grey.y > 68 ||
+                grey.z < 35 || grey.z > 68) return false;
+        }
+    }
+    for (int x = 528; x <= 577; ++x)
+        for (int y = 652; y <= 662; ++y)
+            label += v(x, y).z > 205;
+    return title >= 16 && label >= 115 && label <= 300;
+}
+
 extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     View v{pixels, w, h};
     __shared__ unsigned columns[128];
@@ -164,6 +192,7 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
         if (i == 0) {
             s->hp = s->rush = s->fragments = -1;
             s->total_score = read_total(score);
+            s->training_restart = s->total_score >= 0 && training_restart(v);
         }
         return;
     }

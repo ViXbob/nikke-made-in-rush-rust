@@ -13,10 +13,10 @@ enum Kind {
 struct Mark { int kind, left, top, right, bottom, quality; };
 struct Scene {
     Edge edge;
-    int hp, rush, fragments, metres, gold, silver, total_score, count, overflow;
+    int hp, rush, fragments, metres, gold, silver, total_score, training_restart, count, overflow;
     Mark marks[128];
 };
-static_assert(sizeof(Scene) == 3124);
+static_assert(sizeof(Scene) == 3128);
 
 // Scratch space stays on the device.
 constexpr int LEFT = 209, RIGHT = 751, TOP = 194, BOTTOM = 602;

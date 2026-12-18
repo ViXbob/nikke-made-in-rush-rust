@@ -107,6 +107,10 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
         }
         let s = gpu.detect(Input::Replay(&rgba), None)?;
         assert_eq!(s.total_score, expected);
+        assert_eq!(
+            s.training_restart, 0,
+            "score alone cannot authorize a restart"
+        );
         assert!(s.objects().is_empty());
         rgba[(392 * 960 + 361) * 4..][..4].fill(0);
         assert_eq!(gpu.detect(Input::Replay(&rgba), None)?.total_score, -1);
