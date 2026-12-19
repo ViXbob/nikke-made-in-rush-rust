@@ -4,6 +4,7 @@
 #include <cuda_d3d11_interop.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <cstring>
 #include <new>
 
 #include "terrain.h"
@@ -15,7 +16,7 @@ struct Detector {
     int width, height, device = 0;
     cudaLibrary_t library = nullptr;
     cudaKernel_t normalize{}, find_rows{}, best_row{};
-    cudaKernel_t classify{}, connect{}, bounds{}, emit{}, landmarks{}, hud{};
+    cudaKernel_t pose_rows{}, classify{}, connect{}, bounds{}, emit{}, landmarks{}, hud{};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11DeviceContext> context;
     cudaGraphicsResource* registration = nullptr;
@@ -24,9 +25,26 @@ struct Detector {
     Edge* rows = nullptr;
     Scene* scene = nullptr;
     Cell* cells = nullptr;
+    PoseRow* poses = nullptr;
+
+    // One ordered stream per offline worker. Two host inputs let the CPU
+    // decode the next batch while the previous transfer and kernels run.
+    int capacity = 1;
+    cudaStream_t stream = nullptr;
+    cudaGraphExec_t graph[2]{};
+    uchar4* inputs = nullptr;
+    Scene* results = nullptr;
+
+    size_t frame_bytes() const { return size_t(width) * height * sizeof(uchar4); }
 
     ~Detector() {
         cudaSetDevice(device);
+        if (stream) cudaStreamSynchronize(stream);
+        for (auto exec : graph) if (exec) cudaGraphExecDestroy(exec);
+        if (stream) cudaStreamDestroy(stream);
+        if (results) cudaFreeHost(results);
+        if (inputs) cudaFreeHost(inputs);
+        if (poses) cudaFree(poses);
         if (registration) cudaGraphicsUnregisterResource(registration);
         if (bgra) cudaFree(bgra);
         if (rgba) cudaFree(rgba);
@@ -103,12 +121,15 @@ const char* import_frame(Detector& d, ID3D11Texture2D* source) {
 
 // Null error means success. Returned error text remains valid until the next
 // call on this thread. Rust uniquely owns each detector after creation.
-extern "C" const char* rush_create(int w, int h, ID3D11Texture2D* source, const char* ptx, Detector** out) {
+extern "C" const char* rush_create(int w, int h, ID3D11Texture2D* source, const char* ptx,
+                                   int batch, Detector** out) {
+    if (batch < 0 || batch > 32 || (source && batch)) return "invalid replay batch capacity";
     auto* d = new (std::nothrow) Detector{};
     if (!d) return "detector allocation failed";
     *out = d; // Caller destroys partial allocations on error too.
     d->width = w;
     d->height = h;
+    d->capacity = batch ? batch : 1;
     if (source) {
         if (const char* err = attach(*d, source)) return err;
     } else {
@@ -122,21 +143,57 @@ extern "C" const char* rush_create(int w, int h, ID3D11Texture2D* source, const 
     CHECK(cudaLibraryGetKernel(&d->connect, d->library, "link_cells"));
     CHECK(cudaLibraryGetKernel(&d->bounds, d->library, "component_bounds"));
     CHECK(cudaLibraryGetKernel(&d->emit, d->library, "pickups"));
+    CHECK(cudaLibraryGetKernel(&d->pose_rows, d->library, "pose_rows"));
     CHECK(cudaLibraryGetKernel(&d->landmarks, d->library, "landmarks"));
     CHECK(cudaLibraryGetKernel(&d->hud, d->library, "hud"));
-    CHECK(cudaMalloc(&d->rgba, size_t(w) * h * sizeof(uchar4)));
-    CHECK(cudaMalloc(&d->rows, h * sizeof(Edge)));
-    CHECK(cudaMalloc(&d->scene, sizeof(Scene)));
-    CHECK(cudaMalloc(&d->cells, CELLS * sizeof(Cell)));
+    size_t count = d->capacity;
+    CHECK(cudaMalloc(&d->rgba, count * d->frame_bytes()));
+    CHECK(cudaMalloc(&d->rows, count * h * sizeof(Edge)));
+    CHECK(cudaMalloc(&d->scene, count * sizeof(Scene)));
+    CHECK(cudaMalloc(&d->cells, count * CELLS * sizeof(Cell)));
+    CHECK(cudaMalloc(&d->poses, count * POSE_ROWS * sizeof(PoseRow)));
+    if (batch) {
+        CHECK(cudaStreamCreateWithFlags(&d->stream, cudaStreamNonBlocking));
+        CHECK(cudaMallocHost(&d->inputs, 2 * count * d->frame_bytes()));
+        CHECK(cudaMallocHost(&d->results, count * sizeof(Scene)));
+        // Rust borrows the inputs as initialized mutable byte slices.
+        std::memset(d->inputs, 0, 2 * count * d->frame_bytes());
+    }
     return nullptr;
 }
 
 extern "C" void rush_destroy(Detector* d) { delete d; }
 
+// Each image occupies one Y slice in every kernel. The live path uses
+// the same kernels with a single slice on its original stream.
+static const char* launch_scene(Detector* d, int count) {
+    cudaStream_t stream = d->stream;
+    CHECK(cudaMemsetAsync(d->scene, 0, count * sizeof(Scene), stream));
+    void* rows[] = {&d->rgba, &d->width, &d->height, &d->rows};
+    dim3 band(end_row(d->height) - first_row(d->height), count);
+    CHECK(cudaLaunchKernel(d->find_rows, band, 128, rows, d->width, stream));
+    void* best[] = {&d->rows, &d->height, &d->scene};
+    CHECK(cudaLaunchKernel(d->best_row, dim3(1, count), 32, best, 0, stream));
+
+    void* args[] = {&d->rgba, &d->width, &d->height, &d->scene, &d->cells};
+    void* pose[] = {&d->rgba, &d->width, &d->height, &d->scene, &d->poses};
+    void* cells[] = {&d->cells};
+    dim3 groups((CELLS + 255) / 256, count);
+    CHECK(cudaLaunchKernel(d->hud, dim3(1, count), 128, args, 0, stream));
+    CHECK(cudaLaunchKernel(d->pose_rows, dim3((POSE_ROWS + 3) / 4, count), 128, pose, 0, stream));
+    CHECK(cudaLaunchKernel(d->landmarks, dim3(3, count), 256, pose, 0, stream));
+    CHECK(cudaLaunchKernel(d->classify, groups, 256, args, 0, stream));
+    CHECK(cudaLaunchKernel(d->connect, groups, 256, cells, 0, stream));
+    CHECK(cudaLaunchKernel(d->bounds, groups, 256, cells, 0, stream));
+    CHECK(cudaLaunchKernel(d->emit, groups, 256, args, 0, stream));
+    return nullptr;
+}
+
 extern "C" const char* rush_detect(Detector* d, ID3D11Texture2D* source,
                                    const uchar4* input, uchar4* save, Scene* output) {
+    if (d->stream) return "batched detector needs a replay submission";
     CHECK(cudaSetDevice(d->device));
-    size_t bytes = size_t(d->width) * d->height * sizeof(uchar4);
+    size_t bytes = d->frame_bytes();
     if (source && d->registration) {
         if (const char* err = import_frame(*d, source)) return err;
     } else if (input && !d->registration) {
@@ -144,22 +201,51 @@ extern "C" const char* rush_detect(Detector* d, ID3D11Texture2D* source,
     } else {
         return "unexpected frame source";
     }
-    void* rows[] = {&d->rgba, &d->width, &d->height, &d->rows};
-    CHECK(cudaLaunchKernel(d->find_rows, d->height, 128, rows, d->width, nullptr));
-    CHECK(cudaMemset(d->scene, 0, sizeof(Scene)));
-    // Edge is the first field in Scene. Keep the stored Phase 1 result stable.
-    void* best[] = {&d->rows, &d->height, &d->scene};
-    CHECK(cudaLaunchKernel(d->best_row, 1, 1, best, 0, nullptr));
-    void* args[] = {&d->rgba, &d->width, &d->height, &d->scene, &d->cells};
-    void* cells[] = {&d->cells};
-    int groups = (CELLS + 255) / 256;
-    CHECK(cudaLaunchKernel(d->hud, 1, 128, args, 0, nullptr));
-    CHECK(cudaLaunchKernel(d->landmarks, 3, 256, args, 0, nullptr));
-    CHECK(cudaLaunchKernel(d->classify, groups, 256, args, 0, nullptr));
-    CHECK(cudaLaunchKernel(d->connect, groups, 256, cells, 0, nullptr));
-    CHECK(cudaLaunchKernel(d->bounds, groups, 256, cells, 0, nullptr));
-    CHECK(cudaLaunchKernel(d->emit, groups, 256, args, 0, nullptr));
+    if (const char* err = launch_scene(d, 1)) return err;
     CHECK(cudaMemcpy(output, d->scene, sizeof(Scene), cudaMemcpyDeviceToHost));
     if (save) CHECK(cudaMemcpy(save, d->rgba, bytes, cudaMemcpyDeviceToHost));
+    return nullptr;
+}
+
+extern "C" unsigned char* rush_batch_inputs(Detector* d) {
+    return reinterpret_cast<unsigned char*>(d->inputs);
+}
+
+static const char* enqueue_batch(Detector* d, int slot, int count) {
+    auto* src = reinterpret_cast<const unsigned char*>(d->inputs) + slot * d->capacity * d->frame_bytes();
+    CHECK(cudaMemcpyAsync(d->rgba, src, count * d->frame_bytes(), cudaMemcpyHostToDevice, d->stream));
+    if (const char* err = launch_scene(d, count)) return err;
+    CHECK(cudaMemcpyAsync(d->results, d->scene, count * sizeof(Scene), cudaMemcpyDeviceToHost, d->stream));
+    return nullptr;
+}
+
+extern "C" const char* rush_batch_submit(Detector* d, int slot, int count) {
+    if (!d->stream || slot < 0 || slot > 1 || count < 1 || count > d->capacity)
+        return "invalid replay submission";
+    CHECK(cudaSetDevice(d->device));
+    // The final short batch uses its actual size. Capture a reusable
+    // full-batch graph per pinned input address, never pad a partial batch.
+    if (count != d->capacity) return enqueue_batch(d, slot, count);
+    auto& exec = d->graph[slot];
+    if (!exec) {
+        cudaGraph_t graph{};
+        CHECK(cudaStreamBeginCapture(d->stream, cudaStreamCaptureModeThreadLocal));
+        const char* err = enqueue_batch(d, slot, count);
+        auto status = cudaStreamEndCapture(d->stream, &graph);
+        if (!err && status == cudaSuccess)
+            status = cudaGraphInstantiateWithFlags(&exec, graph, 0);
+        if (graph) cudaGraphDestroy(graph);
+        if (err) return err;
+        if (status != cudaSuccess) return error("capture replay graph", status);
+    }
+    CHECK(cudaGraphLaunch(exec, d->stream));
+    return nullptr;
+}
+
+extern "C" const char* rush_batch_collect(Detector* d, int count, Scene* output) {
+    if (!d->stream || count < 1 || count > d->capacity) return "invalid replay result count";
+    CHECK(cudaSetDevice(d->device));
+    CHECK(cudaStreamSynchronize(d->stream));
+    std::memcpy(output, d->results, count * sizeof(Scene));
     return nullptr;
 }

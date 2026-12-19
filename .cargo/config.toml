@@ -1,0 +1,4 @@
+[env]
+# Keep compiled CUDA kernels reusable when the user profile is read-only.
+# Cargo honors CUDA_CACHE_PATH if the caller has already set it.
+CUDA_CACHE_PATH = { value = "target/cuda-jit", relative = true }

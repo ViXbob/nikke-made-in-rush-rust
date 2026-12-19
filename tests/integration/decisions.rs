@@ -53,7 +53,8 @@ fn decision_replays() -> Result<()> {
     let summary = String::from_utf8(result.stdout)?;
     let cached = summary.contains("Replaying cached CUDA scenes");
     assert!(summary.contains("Replayed 6587 frames"), "{summary}");
-    assert_eq!(summary.contains("Replay CUDA p99"), !cached, "{summary}");
+    assert_eq!(summary.contains("Batched replay"), !cached, "{summary}");
+    assert!(!summary.contains("Replay CUDA p99"), "{summary}");
     if fresh {
         assert!(!cached, "fresh replay unexpectedly used the cache");
     }

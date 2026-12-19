@@ -145,6 +145,29 @@ connected components group colored regions. A ring template rejects
 bright scenery around coins. Small digit masks read the HUD. Calibrate
 again after layout or artwork changes.
 
+### Offline CUDA batches
+
+[BatchReplay](../src/session/batch.rs) hands the decoder one pinned
+buffer while the [detector](../src/vision/batch.rs) owns the other.
+Each worker has one non-blocking CUDA stream, two host inputs, one
+device workspace and one pinned output. Each full input slot reuses
+its own CUDA graph. A short final batch submits only its real frames.
+The [bridge](../native/interop.cpp) drains in-flight work before
+freeing buffers, including on errors and early exits.
+
+The grid's Y dimension selects the image. Every image has private
+rows, pose statistics, component storage and scene data. One warp
+per [pose row](../kernels/pose.cuh) reduces pixel statistics and
+selects a healing marker with the original centered and left-first
+tie order. The floor search evaluates just the calibrated band.
+Equal support favors the first row. Live capture uses the same
+kernels with one image and no offline read-ahead.
+
+At 960 × 740 a batch of 16 uses about 87 MiB of pinned memory
+and 138 MiB of device buffers per worker, excluding the CUDA context
+and module. Use [serial replay](REPLAY.md#offline-batching) to
+inspect single-frame behavior or reduce memory use.
+
 ### Frame timing and storage
 
 The [frame CSV](REPLAY.md#read-the-csv-files) includes the Windows frame
@@ -154,9 +177,11 @@ Capture skips repeated or older timestamps and targets 60 samples per
 second. Recorded frames retain their original timestamps.
 
 Live p99 measures callback entry through readback and tracking, including
-pixel readback when requested. Replay p99 measures the first CUDA pass,
+pixel readback when requested. Serial replay p99 measures the first CUDA pass,
 including upload, readback and sorting. Both exclude warm-up, drawing,
 encoding, Windows frame delivery, background writes and game reaction.
+Batched replay reports throughput over the full processing loop,
+including decoding, requested verification, tracking and export.
 
 Manual capture and the full live archive each use a dedicated CPU worker
 with room for six queued frames. The worker reuses the previous image,

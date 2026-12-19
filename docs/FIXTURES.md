@@ -24,6 +24,12 @@ Use the all-44 command for controller development. The routine suite
 also exercises the archive writer, clip exporter, CLI and labeled CUDA
 frames. For codec changes, also run the [deep archive test](#archive-round-trips).
 
+[Cargo](../.cargo/config.toml) defaults `CUDA_CACHE_PATH` to
+`target/cuda-jit` so the driver can reuse compiled kernels even with a
+read-only user profile. An existing environment setting takes precedence.
+Running `rush.exe` directly uses the shell's environment. This compiler
+cache contains no detections. A fresh replay still runs CUDA on every image.
+
 There are ten independent session tests. Each processes its attempts
 in order. With all scenes cached on the RTX 4090 workstation, three
 runs of the controller checks took 0.59–0.61 seconds at ten threads
@@ -37,8 +43,10 @@ suite never silently substitutes clip data or skips a missing run.
 
 The default `RUSH_REPLAY_MODE=auto` checks each run independently.
 With `--nocapture`, each attempt reports `fresh CUDA` or `cached scenes`.
-On a miss the runner decodes every image, runs CUDA, checks the frame
-sequence and saves normalized scenes and both timestamps. The
+On a miss the runner decodes every image and uses the same
+[offline batches](REPLAY.md#offline-batching) as the CLI. Each test
+worker owns its own CUDA stream. The runner checks the frame sequence
+and saves normalized scenes and both timestamps. The
 [offline scene cache](../src/vision/cache.rs) uses one compressed
 file per attempt in `recordings/.cache/live-scenes/`. The 44 entries
 use about 29 MB. Git ignores them.
@@ -166,18 +174,26 @@ nor partial live sessions are required for regression testing.
 
 ### Routine timing
 
-On the RTX 4090 workstation, the ten-thread release suite with warm
-scenes ran in 7.75–7.84 seconds across three trials. This is the sum of
-the library and integration harness times, excluding compilation and
-Cargo startup. The baseline was commit `d32ece5` with the same thread
-count. Before and after times overlap with other tests in the same target.
+On the RTX 4090 workstation the ten-thread release suite ran in
+5.91–6.20 seconds with warm scenes and compiled kernels. At `b0c3935`
+it ran in 7.75–7.84 seconds. Each range covers three runs and sums the
+library and integration harness times, excluding compilation and Cargo
+startup. Individual tests run concurrently. The baseline used the same
+thread count.
 
-| Test | Baseline | Median after | Slowest after |
-| --- | ---: | ---: | ---: |
-| `decision_replays` | 25.95 s | 0.37 s | 0.37 s |
-| `live_annotations_on_recordings` | 13.10 s | 4.25 s | 4.28 s |
-| `labeled_gameplay_frames` | 6.38 s | 2.97 s | 3.15 s |
-| `live_23_run_04_lossless_replay` | 4.66 s | 3.69 s | 3.70 s |
+| Test | `d32ece5` | Median at `b0c3935` | Median with both caches | Slowest with both caches |
+| --- | ---: | ---: | ---: | ---: |
+| `decision_replays` | 25.95 s | 0.37 s | 0.33 s | 0.34 s |
+| `live_annotations_on_recordings` | 13.10 s | 4.25 s | 4.40 s | 4.53 s |
+| `labeled_gameplay_frames` | 6.38 s | 2.97 s | 1.15 s | 1.24 s |
+| `live_23_run_04_lossless_replay` | 4.66 s | 3.69 s | 3.89 s | 3.99 s |
+| Serial and batched frame equivalence | — | — | 0.25 s | 0.29 s |
+
+The five-worker fresh pass over all 44 recordings took 275.72 seconds.
+The earlier serial pass took 535.70 seconds on this workstation.
+Both runs include decoding and both controllers. The new pass matched
+both clocks, all scene fields and 6,705,650 objects byte for byte
+after decompression. Disk and driver cache state can affect these times.
 
 The five-second target is per routine test. Cache building, forced
 fresh CUDA runs and the opt-in deep archive test take longer. Avoid

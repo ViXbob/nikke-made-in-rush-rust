@@ -30,6 +30,30 @@ delta + Zstandard files automatically. Selecting a frame in a new recording
 skips older groups and decodes at most 59 preceding images. Repeated
 images still have their own frame index, timestamps and input data.
 
+## Offline batching
+
+Ordinary full-speed replay submits up to 16 frames together. Set
+`--batch-size` to 1 for serial detection or to 2–32 to vary the batch.
+Frame selection, interactive stepping, real-time playback and preview
+always process one image at a time and reject an explicit batch size.
+Live capture and play never batch frames.
+
+For [cached decision replay](PLAY.md#phase-55-replay-and-diagnostics),
+use `--scene-cache` without `--batch-size`. A cache hit skips pixel
+decoding and CUDA. A cache miss uses the default batch size.
+
+```powershell
+$file = 'recordings\live-32\run-02\frames.rush'
+.\target\release\rush.exe replay $file --batch-size 1
+.\target\release\rush.exe replay $file --batch-size 16 --verify-scene
+```
+
+Detection can run ahead of the controller. Each result is paired
+with its original frame, timestamps and pixels. Tracking, decisions
+and exports still advance one observation at a time. The final batch
+can be short. Batched throughput includes decode and output time.
+Use serial replay for per-frame CUDA latency.
+
 ## Verify detections
 
 - `--verify` compares the platform edge and supporting pixel count with
@@ -37,9 +61,9 @@ images still have their own frame index, timestamps and input data.
   different edges. Use the [regression command](FIXTURES.md#run-the-checks)
   for the reviewed expectations across all sessions.
 - `--verify-scene` runs the current CUDA detector twice on each selected
-  frame and fails on any disagreement or object buffer overflow. This
-  tests repeatability. To judge accuracy, compare detections against
-  labeled frames.
+  frame and fails on any disagreement or object buffer overflow. The
+  second pass uses single-image dispatch even when the first pass uses
+  a batch. To judge accuracy, compare detections against labeled frames.
 
 ## Preview and export
 

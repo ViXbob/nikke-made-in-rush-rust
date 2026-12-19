@@ -22,3 +22,19 @@ static_assert(sizeof(Scene) == 3132);
 constexpr int LEFT = 209, RIGHT = 751, TOP = 194, BOTTOM = 602;
 constexpr int WIDTH = RIGHT - LEFT, CELLS = WIDTH * (BOTTOM - TOP);
 struct Cell { int kind, parent, count, l, t, r, b; };
+
+// The search is limited to the lower platform rim.
+#ifdef __CUDACC__
+#define RUSH_HD __host__ __device__
+#else
+#define RUSH_HD
+#endif
+RUSH_HD constexpr int first_row(int h) { return h * 77 / 100; }
+RUSH_HD constexpr int end_row(int h) { return h * 81 / 100; }
+#undef RUSH_HD
+
+constexpr int POSE_ROWS = BOTTOM - TOP;
+struct PoseRow {
+    int face, face_x, cyan, hair, hair_x, skin, skin_x, green, eyes;
+    int ears, healing, healing_x;
+};

@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=kernels/terrain.h");
     println!("cargo:rerun-if-changed=kernels/scene.cuh");
     println!("cargo:rerun-if-changed=kernels/hud.cuh");
+    println!("cargo:rerun-if-changed=kernels/pose.cuh");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     let toolkit = PathBuf::from(
         std::env::var_os("CUDA_PATH").expect("CUDA_PATH must point to the CUDA toolkit"),
