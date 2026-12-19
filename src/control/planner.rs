@@ -423,29 +423,30 @@ pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed
     };
     let (at_x, at_y) = project(INPUT_DELAY);
     let (next_x, next_y) = project(INPUT_DELAY + TICK);
-    if at_x > 610 {
-        // At high speed Ade can fall below the firing band before the
-        // next lamp enters normal range. Accept extra reach only over
-        // a gap extending under the lamp, with a predicted latch inside
-        // the measured fit. A sliver of floor beyond it gives no support.
-        let hook = x - (speed * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
-        return scene.rush <= 0
-            && a.anchor
-                .is_some_and(|first| (1..=55).contains(&(first - last)))
-            && scene
-                .objects()
-                .iter()
-                .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x)
-            && physics::trajectory(speed, Some(hook)).is_some()
-            && route::transfer_aligned(at_x, at_y, speed)
-            && !route::transfer_aligned(next_x, next_y, speed);
-    }
     // Within normal reach, anticipate a laser or a skipped tick over a gap.
     let skipped = f64::from(last - x) > 1.5 * TICK * speed;
-    scene.objects().iter().any(|m| {
+    if scene.objects().iter().any(|m| {
         (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
     }) && route::transfer_ready(at_x, at_y, speed)
         && !route::transfer_ready(next_x, next_y, speed)
+    {
+        return true;
+    }
+    // A game tick is shorter than the input delay. The lamp can be
+    // beyond reach on the next tick but aligned by dispatch. Only extend
+    // the shot over a gap reaching the lamp, inside the calibrated fit.
+    let hook = x - (speed * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
+    x - (speed * TICK).round() as i32 > 610
+        && scene.rush <= 0
+        && a.anchor
+            .is_some_and(|first| (1..=55).contains(&(first - last)))
+        && scene
+            .objects()
+            .iter()
+            .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x)
+        && physics::trajectory(speed, Some(hook)).is_some()
+        && route::transfer_aligned(at_x, at_y, speed)
+        && !route::transfer_aligned(next_x, next_y, speed)
 }
 
 pub(super) fn airborne(

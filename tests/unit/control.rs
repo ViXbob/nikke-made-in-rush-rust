@@ -341,6 +341,144 @@ fn transfer_waits_for_the_distant_lamp_and_rejects_late_shots() {
 }
 
 #[test]
+fn repeated_images_do_not_retime_the_descent_or_bridge_a_pose_loss() {
+    let mut flight = Flight::default();
+    flight.latch(Frame::default());
+    let swing = flight.swing.as_mut().unwrap();
+    let gap = Scene::fixture(&[mark(GAP, 209, 751, 591)]);
+    let pose = |t, y, x| Frame {
+        t,
+        face: Some((287, y)),
+        feet: Some((287, y + 35)),
+        anchor: Some(x),
+        ..Frame::default()
+    };
+    // Run 4, frames 10576–10580. The clock still advances on duplicates.
+    for (t, y, x, fresh) in [
+        (0., 311, 735, true),
+        (0.010800, 311, 735, false),
+        (0.033387, 352, 702, true),
+        (0.046309, 352, 702, false),
+        (0.066623, 386, 669, true),
+    ] {
+        assert_eq!(swing.observe(pose(t, y, x), false), fresh);
+    }
+    assert_eq!(swing.descent.map(|p| p.t), [0., 0.033387, 0.066623]);
+    assert!(planner::closing_transfer(&gap, &swing.descent, 669, 942.));
+    let mut stale = swing.descent;
+    stale[2].t = 0.081;
+    assert!(!planner::closing_transfer(&gap, &stale, 669, 942.));
+    assert!(!swing.observe(Frame::default(), false));
+    assert!(swing.observe(pose(0.078, 400, 653), false));
+    assert!(!planner::closing_transfer(&gap, &swing.descent, 653, 927.));
+}
+
+#[test]
+fn a_lingering_rush_lamp_is_skipped_only_over_clear_floor() {
+    let transfer = |gauge, terrain| {
+        let mut controller = Controller::default();
+        // No landing estimate for a latch outside the fitted range.
+        controller.flight.latch(Frame::default());
+        for i in 0..=10 {
+            let x = 676 - i * 16;
+            let y = if i == 10 { 318 } else { 270 };
+            let mut s = Scene::fixture(&[
+                person(PLAYER, y),
+                person(FEET, y + 36),
+                mark(ANCHOR, x - 5, x + 5, 288),
+                terrain,
+            ]);
+            s.rush = if i == 10 { gauge } else { 1 };
+            let d = tick(&mut controller, i, &s);
+            if i == 10 {
+                return d.action;
+            }
+            assert_eq!(d.action, Action::Wait);
+        }
+        unreachable!()
+    };
+    let floor = mark(FLOOR, 209, 751, 591);
+    assert_eq!(transfer(0, floor), Action::Wait);
+    assert_eq!(transfer(1, floor), Action::Transfer);
+    assert_eq!(transfer(0, mark(GAP, 209, 751, 591)), Action::Transfer);
+}
+
+#[test]
+fn a_blink_needs_a_measured_rise_and_an_approaching_lamp_over_the_gap() {
+    let gap = Scene::fixture(&[mark(GAP, 209, 751, 591)]);
+    let samples = [(0., 456, 436), (0.006, 447, 421), (0.036, 438, 407)].map(|(t, y, x)| {
+        let mut f = Frame {
+            t,
+            face: Some((295, y)),
+            anchor: Some(x),
+            ..Frame::default()
+        };
+        f.motion.speed = Some(838.);
+        f
+    });
+    assert_eq!(route::blink_ascent(&gap, &samples), Some(438));
+    assert_eq!(route::blink_ascent(&approach(500), &samples), None);
+    for change in [
+        "hidden",
+        "falling",
+        "late",
+        "stationary",
+        "healing",
+        "speed",
+    ] {
+        let mut frames = samples;
+        match change {
+            "hidden" => frames[2].face = None,
+            "falling" => frames[2].face = Some((295, 453)),
+            "late" => frames[2].t = 0.081,
+            "stationary" => frames.iter_mut().for_each(|p| p.anchor = Some(407)),
+            "healing" => frames[2].healing_y = Some(450),
+            _ => frames[2].motion.speed = None,
+        }
+        assert_eq!(route::blink_ascent(&gap, &frames), None, "{change}");
+    }
+}
+
+#[test]
+fn a_healing_flash_can_bridge_a_dispatched_shot_but_cannot_confirm_it() {
+    let gap = Scene::fixture(&[mark(GAP, 209, 751, 591)]);
+    let mut recent = [(0., 456, 532), (0.017, 451, 520), (0.033, 447, 507)].map(|(t, y, x)| {
+        let mut f = Frame {
+            t,
+            healing_y: Some(y),
+            anchor: Some(x),
+            active: true,
+            ..Frame::default()
+        };
+        f.motion.speed = Some(756.);
+        f
+    });
+    let mut flight = Flight {
+        airborne: true,
+        ..Default::default()
+    };
+    assert_eq!(flight.occluded_hold(&gap, &recent), None);
+    flight.held = Some((Action::Grapple, 0.017));
+    assert_eq!(flight.occluded_hold(&gap, &recent), Some("pending-grapple"));
+    assert!(flight.swing.is_none());
+    let mut bad = recent;
+    bad[1].healing_y = None;
+    assert!(!Flight::pending_grapple(&gap, &bad, 0.016));
+    bad = recent;
+    bad[2].anchor = Some(520);
+    assert!(!Flight::pending_grapple(&gap, &bad, 0.016));
+    assert!(!Flight::pending_grapple(&gap, &recent, 0.061));
+    recent[2].hook = Some((401, 303));
+    assert!(Flight::pending_grapple(&gap, &recent, 0.039));
+    assert!(!Flight::pending_grapple(&gap, &recent, 0.061));
+    recent[2].hook = Some((449, 288));
+    assert!(Flight::pending_grapple(&gap, &recent, 0.084));
+    assert!(!Flight::pending_grapple(&gap, &recent, 0.136));
+    recent[2].hook = Some((395, 288));
+    assert!(!Flight::pending_grapple(&gap, &recent, 0.084));
+}
+
+#[test]
 fn incomplete_transfer_needs_a_moving_hook_at_the_lamp() {
     let prepare = |action: Option<Action>| {
         let mut c = Controller::default();

@@ -49,7 +49,7 @@ pub struct PlayOptions {
     /// Focus NIKKE and restart from a verified training result without F8.
     #[arg(long, requires = "send_input", group = "automatic")]
     restart: bool,
-    /// Use START on the title and settings for the first run only. The score may count.
+    /// Auto-detect title, settings, pause or training result on the first run. The score may count.
     #[arg(
         long,
         requires = "send_input",
@@ -73,7 +73,7 @@ impl PlayOptions {
         // Only the first iteration has no verified score. Never go back
         // through START if a subsequent training card disappears.
         if self.start && previous_score.is_none() {
-            Some(Restart::from_menu())
+            Some(Restart::automatic())
         } else {
             (self.start || self.restart).then(|| Restart::new(previous_score))
         }
@@ -198,7 +198,7 @@ fn play_once(
     let mut source = None;
     let (preview, display) = options.preview.then(view::start).unzip();
     if options.start && previous_score.is_none() {
-        println!("Checking the MADE IN RUSH title and settings. F12 stops.");
+        println!("Checking the MADE IN RUSH entry screen. F12 stops.");
     } else if automatic {
         println!("Checking the training result for one restart. F12 stops.");
     } else if enabled {

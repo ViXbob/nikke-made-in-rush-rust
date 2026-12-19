@@ -4,6 +4,53 @@ use anyhow::Result;
 use rush::vision::{Detector, Edge, Input, Size, kind::*, menu};
 
 #[test]
+fn narrow_one_touching_a_four_keeps_its_own_stem() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![255; SIZE.bytes()];
+    pixels[4 * (53 * 960 + 425) + 2] = 0;
+    pixels[4 * (41 * 960 + 481) + 1] = 0;
+    // Counter silhouettes. The foot of 1 and the diagonal of 4 occupy
+    // adjacent columns, while the separate silver counter reads 7.
+    let mut draw = |left: usize, rows: &[&str]| {
+        for (j, row) in rows.iter().enumerate() {
+            for (k, p) in row.bytes().enumerate() {
+                if p == b'#' {
+                    pixels[4 * ((j + 48) * 960 + left + k)..][..3].fill(0);
+                }
+            }
+        }
+    };
+    draw(
+        445,
+        &[
+            ".##.....##.",
+            "###....####",
+            "###....####",
+            ".##...#####",
+            ".##...#####",
+            ".##..##.###",
+            ".##..##.###",
+            ".##..##.###",
+            ".##.###.###",
+            ".##.#######",
+            ".##..######",
+            "####....###",
+            "####....###",
+        ],
+    );
+    draw(
+        530,
+        &[
+            "######", "######", "....##", "..###.", "..###.", "..###.", ".####.", ".###..",
+            "####..", "####..",
+        ],
+    );
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    assert_eq!((scene.gold, scene.silver), (14, 7));
+    Ok(())
+}
+
+#[test]
 fn event_buttons_require_their_own_panel_and_label() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![0; SIZE.bytes()];
@@ -74,6 +121,40 @@ fn event_buttons_require_their_own_panel_and_label() -> Result<()> {
     point(&mut pixels, 420, 670, white);
     pixels[65 * 960 * 4..86 * 960 * 4].fill(0);
     assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    Ok(())
+}
+
+#[test]
+fn pause_resume_requires_the_cross_heading_and_both_lower_buttons() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![0; SIZE.bytes()];
+    let offset = |x: usize, y: usize| 4 * (y * 960 + x);
+    for (x, y) in [
+        (638, 267),
+        (652, 267),
+        (644, 273),
+        (636, 279),
+        (648, 280),
+        (480, 323),
+    ] {
+        pixels[offset(x, y)..][..4].fill(255);
+    }
+    for y in (432..=442).step_by(5) {
+        for dx in [0, 94] {
+            pixels[offset(354 + dx, y)..][..4].fill(50);
+            pixels[offset(509 + dx, y)..][..4].copy_from_slice(&[255, 121, 11, 255]);
+        }
+    }
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, 0);
+    for y in 268..278 {
+        pixels[offset(474, y)..offset(494, y)].fill(255);
+    }
+    assert_eq!(gpu.detect(Input::Replay(&pixels), None)?.menu, menu::PAUSE);
+    for (x, y) in [(644, 273), (652, 267), (354, 437), (603, 442)] {
+        let mut partial = pixels.clone();
+        partial[offset(x, y)..][..4].fill(0);
+        assert_eq!(gpu.detect(Input::Replay(&partial), None)?.menu, 0);
+    }
     Ok(())
 }
 

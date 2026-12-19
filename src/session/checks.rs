@@ -46,6 +46,7 @@ pub fn check() -> Result<()> {
             match scene.menu {
                 menu::TITLE => println!("Event title START visible"),
                 menu::SETTINGS => println!("Status settings START visible"),
+                menu::PAUSE => println!("Pause panel with resume X visible"),
                 _ => (),
             }
             Ok(true)

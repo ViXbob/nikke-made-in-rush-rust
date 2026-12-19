@@ -232,6 +232,24 @@ fn a_fast_descent_can_exit_the_shot_window_before_the_lamp_reaches_610() {
 }
 
 #[test]
+fn a_last_tick_can_be_out_of_range_but_aligned_at_dispatch() {
+    // Run 5 frame 9618. X=611 after one tick, 607 at dispatch.
+    let samples = [(0., 353, 660), (0.016, 371, 644), (0.034, 388, 627)].map(|(t, y, x)| Frame {
+        t,
+        face: Some((287, y)),
+        anchor: Some(x),
+        ..Frame::default()
+    });
+    let gap = Scene::fixture(&[span(GAP, 210, 750)]);
+    assert!(closing_transfer(&gap, &samples, 627, 971.));
+    let short = Scene::fixture(&[span(GAP, 210, 626)]);
+    assert!(!closing_transfer(&short, &samples, 627, 971.));
+    let mut rush = gap;
+    rush.rush = 1;
+    assert!(!closing_transfer(&rush, &samples, 627, 971.));
+}
+
+#[test]
 fn predictive_shots_require_a_moving_lamp_descent_and_hazard() {
     let gap = Scene::fixture(&[span(GAP, 209, 751)]);
     let floor = Scene::fixture(&[span(FLOOR, 209, 751)]);

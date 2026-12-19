@@ -12,12 +12,12 @@ fn start_requires_five_title_frames_and_never_clicks_twice() {
     let mut title = Scene::fixture(&[]);
     title.fragments = -1;
     title.menu = menu::TITLE;
-    let mut start = Restart::from_menu();
+    let mut start = Restart::automatic();
     let frame = |start: &mut Restart, scene: &Scene, now| {
         start.advance(scene, State::Suspended, Action::Wait, now)
     };
     assert!(frame(&mut Restart::default(), &title, 0).is_err());
-    assert!(frame(&mut Restart::from_menu(), &result(), 0).is_err());
+    assert!(frame(&mut Restart::automatic(), &result(), 0).is_err());
     for i in 1..=12 {
         let step = frame(&mut start, &title, i * 16_667).unwrap();
         assert_eq!(
@@ -49,7 +49,7 @@ fn menu_batch_requires_the_previous_training_result_for_every_repeat() {
         .unwrap();
     let options = PlayOptions::from_arg_matches(&args).unwrap();
     assert_eq!((options.runs, options.stop_score), (Some(5), Some(500_000)));
-    assert!(options.startup(None).unwrap().from_menu);
+    assert_eq!(options.startup(None).unwrap().phase, Phase::Identify);
     let card = result();
     let mut title = Scene::fixture(&[]);
     title.fragments = -1;
@@ -91,6 +91,95 @@ fn menu_batch_requires_the_previous_training_result_for_every_repeat() {
 }
 
 #[test]
+fn automatic_entry_recognizes_training_but_does_not_switch_away_from_a_card() {
+    let mut start = Restart::automatic();
+    let card = result();
+    for i in 1..=5 {
+        let step = start
+            .advance(&card, State::GameOver, Action::Wait, i * 16_667)
+            .unwrap();
+        assert_eq!(
+            step,
+            if i == 5 {
+                Step::Click(Button::Restart)
+            } else {
+                Step::Wait
+            }
+        );
+    }
+    let mut unverified = card.clone();
+    unverified.training_restart = 0;
+    assert!(
+        Restart::automatic()
+            .advance(&unverified, State::GameOver, Action::Wait, 0)
+            .is_err()
+    );
+    let mut start = Restart::automatic();
+    start
+        .advance(&card, State::GameOver, Action::Wait, 0)
+        .unwrap();
+    let mut title = Scene::fixture(&[]);
+    title.fragments = -1;
+    title.menu = menu::TITLE;
+    assert!(
+        start
+            .advance(&title, State::Suspended, Action::Wait, 16_667)
+            .is_err()
+    );
+}
+
+#[test]
+fn auto_resume_closes_pause_once_and_waits_for_idle_grounded_play() {
+    let mut pause = Scene::fixture(&[]);
+    pause.fragments = -1;
+    pause.menu = menu::PAUSE;
+    let mut start = Restart::automatic();
+    let frame = |s: &mut Restart, scene: &Scene, i: u64| {
+        s.advance(scene, State::Suspended, Action::Wait, i * 16_667)
+    };
+    for mut strict in [Restart::new(None), Restart::new(Some(45_000))] {
+        assert!(frame(&mut strict, &pause, 1).is_err());
+    }
+    let mut title = pause.clone();
+    title.menu = menu::TITLE;
+    for i in 1..5 {
+        assert_eq!(frame(&mut start, &title, i).unwrap(), Step::Wait);
+    }
+    for i in 5..=14 {
+        let step = frame(&mut start, &pause, i).unwrap();
+        assert_eq!(
+            step,
+            if i == 9 {
+                Step::Click(Button::Resume)
+            } else {
+                Step::Wait
+            }
+        );
+    }
+    let mut playing = Scene::fixture(&[]);
+    playing.hp = 40;
+    playing.fragments = 2;
+    assert_eq!(frame(&mut start, &playing, 15).unwrap(), Step::Wait);
+    assert_eq!(
+        start
+            .advance(&playing, State::Jumping, Action::Jump, 300_000)
+            .unwrap(),
+        Step::Wait
+    );
+    assert_eq!(
+        start
+            .advance(&playing, State::Running, Action::Wait, 400_000)
+            .unwrap(),
+        Step::Arm
+    );
+    assert!(
+        Restart::automatic()
+            .advance(&playing, State::Running, Action::Wait, 400_000)
+            .is_err()
+    );
+}
+
+#[test]
 fn settings_needs_five_stable_frames_before_one_click_and_grounded_arming() {
     let mut title = Scene::fixture(&[]);
     title.fragments = -1;
@@ -103,7 +192,7 @@ fn settings_needs_five_stable_frames_before_one_click_and_grounded_arming() {
     let mut blank = settings.clone();
     blank.menu = 0;
     for from_title in [true, false] {
-        let mut start = Restart::from_menu();
+        let mut start = Restart::automatic();
         let mut frame = |scene: &Scene, now| {
             start
                 .advance(scene, State::Suspended, Action::Wait, now)
@@ -272,4 +361,6 @@ fn physical_target_tracks_window_and_rejects_mismatched_bounds() {
     assert_eq!((p.x, p.y), (-840, 1190));
     let p = target(rect, (1920, 1480), Button::SettingsStart).unwrap();
     assert_eq!((p.x, p.y), (-840, 1438));
+    let p = target(rect, (1920, 1480), Button::Resume).unwrap();
+    assert_eq!((p.x, p.y), (-512, 616));
 }

@@ -34,6 +34,7 @@ pub(super) enum Button {
     Restart,
     Start,
     SettingsStart,
+    Resume,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,28 +44,40 @@ pub(super) enum Step {
     Arm,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    // Only the first attempt of --start may choose an entry screen.
+    Identify,
+    Training(Option<i32>),
+    Settings { opened: u64 },
+    AwaitRun { clicked: u64, resume: bool },
+}
+
 pub(super) struct Restart {
-    score: Option<i32>,
-    from_menu: bool,
-    opened: Option<u64>,
+    phase: Phase,
     candidate: Option<Button>,
     matches: u8,
-    clicked: Option<u64>,
+}
+
+impl Default for Restart {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl Restart {
-    pub fn from_menu() -> Self {
+    pub fn automatic() -> Self {
         Self {
-            from_menu: true,
+            phase: Phase::Identify,
             ..Self::default()
         }
     }
 
     pub fn new(score: Option<i32>) -> Self {
         Self {
-            score,
-            ..Self::default()
+            phase: Phase::Training(score),
+            candidate: None,
+            matches: 0,
         }
     }
 
@@ -75,10 +88,10 @@ impl Restart {
         action: Action,
         now: u64,
     ) -> Result<Step> {
-        if let Some(start) = self.clicked {
+        if let Phase::AwaitRun { clicked, resume } = self.phase {
             ensure!(
-                now.saturating_sub(start) < 12_000_000,
-                "no grounded run after START"
+                now.saturating_sub(clicked) < 12_000_000,
+                "no grounded run after startup click"
             );
             // Running requires three supported poses. Old results, loading
             // screens and the countdown cannot arm or request another click.
@@ -87,12 +100,35 @@ impl Restart {
                 && scene.total_score < 0
                 && scene.training_restart == 0
                 && scene.menu == 0
-                && scene.fragments == 0
-                && (90..=100).contains(&scene.hp);
+                && scene.overflow == 0
+                && if resume {
+                    scene.fragments >= 0 && (scene.hp > 0 || scene.rush > 0)
+                } else {
+                    scene.fragments == 0 && (90..=100).contains(&scene.hp)
+                };
             return Ok(if ready { Step::Arm } else { Step::Wait });
         }
-        let button = if self.from_menu {
-            if let Some(opened) = self.opened {
+        // Commit to a verified training card as soon as it appears.
+        // A changing score or disappearing card must never route to START.
+        if self.phase == Phase::Identify && scene.total_score >= 0 {
+            self.phase = Phase::Training(None);
+        }
+        let button = match self.phase {
+            Phase::Training(score) => {
+                ensure!(
+                    state == State::GameOver
+                        && action == Action::Wait
+                        && scene.menu == 0
+                        && scene.training_restart == 1
+                        && scene.total_score >= 0
+                        && scene.overflow == 0
+                        && score.is_none_or(|v| v == scene.total_score),
+                    "expected a stable MADE IN RUSH training result with a restart button"
+                );
+                self.phase = Phase::Training(Some(scene.total_score));
+                Button::Restart
+            }
+            Phase::Settings { opened } => {
                 let elapsed = now.saturating_sub(opened);
                 ensure!(elapsed < 5_000_000, "status settings not recognized");
                 // The title can still be visible while the panel slides in.
@@ -100,33 +136,27 @@ impl Restart {
                     self.matches = 0;
                     return Ok(Step::Wait);
                 }
+                Button::SettingsStart
             }
+            Phase::Identify => match scene.menu {
+                menu::TITLE => Button::Start,
+                menu::SETTINGS => Button::SettingsStart,
+                menu::PAUSE => Button::Resume,
+                _ => anyhow::bail!("unrecognized MADE IN RUSH entry screen"),
+            },
+            Phase::AwaitRun { .. } => unreachable!(),
+        };
+        if button != Button::Restart {
             ensure!(
-                matches!(scene.menu, menu::TITLE | menu::SETTINGS)
-                    && scene.total_score < 0
+                scene.total_score < 0
                     && scene.training_restart == 0
                     && scene.fragments < 0
                     && scene.overflow == 0
                     && state == State::Suspended
                     && action == Action::Wait,
-                "expected the MADE IN RUSH title or status settings"
+                "conflicting MADE IN RUSH screen signals"
             );
-            if scene.menu == menu::TITLE {
-                Button::Start
-            } else {
-                Button::SettingsStart
-            }
-        } else {
-            ensure!(
-                state == State::GameOver
-                    && scene.training_restart == 1
-                    && scene.total_score >= 0
-                    && scene.overflow == 0
-                    && *self.score.get_or_insert(scene.total_score) == scene.total_score,
-                "expected a stable MADE IN RUSH training result with a restart button"
-            );
-            Button::Restart
-        };
+        }
         if self.candidate.replace(button) != Some(button) {
             self.matches = 0;
         }
@@ -134,11 +164,14 @@ impl Restart {
         if self.matches < 5 {
             return Ok(Step::Wait);
         }
-        if button == Button::Start {
-            self.opened = Some(now);
+        self.phase = if button == Button::Start {
+            Phase::Settings { opened: now }
         } else {
-            self.clicked = Some(now);
-        }
+            Phase::AwaitRun {
+                clicked: now,
+                resume: button == Button::Resume,
+            }
+        };
         Ok(Step::Click(button))
     }
 }
@@ -253,6 +286,8 @@ fn target(rect: RECT, size: (u32, u32), button: Button) -> Result<POINT> {
         Button::Restart => (552, 657),
         Button::Start => (480, 560),
         Button::SettingsStart => (480, 684),
+        // Close the pause panel. Neither of its bottom buttons resumes.
+        Button::Resume => (644, 273),
     };
     Ok(POINT {
         x: rect.left + w * x / 960,

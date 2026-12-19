@@ -99,6 +99,32 @@ pub(super) fn rush_takeoff(scene: &Scene, recent: &[Frame; 3], anchor: Option<i3
     })
 }
 
+// A tilted jump can expose both ear trims while pickups cover the
+// shoes. Follow only a measured rise across a gap with a closing lamp.
+pub(super) fn blink_ascent(scene: &Scene, recent: &[Frame; 3]) -> Option<i32> {
+    let [a, b, f] = *recent;
+    let (first, prev, y) = (a.face?.1, b.face?.1, f.face?.1);
+    let (x0, x1, x) = (a.anchor?, b.anchor?, f.anchor?);
+    (scene.hp > 0
+        && scene.rush < 0
+        && f.feet.is_none()
+        && f.healing_y.is_none()
+        && (400.0..=1150.0).contains(&f.motion.speed?)
+        && (395..=485).contains(&y)
+        && f.t - a.t <= 0.080
+        && (0..=45).contains(&(first - prev))
+        && (0..=45).contains(&(prev - y))
+        && first - y >= 5
+        && (0..=55).contains(&(x0 - x1))
+        && (0..=55).contains(&(x1 - x))
+        && x0 > x
+        && scene
+            .objects()
+            .iter()
+            .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x))
+    .then_some(y)
+}
+
 // A transfer on the healing marker alone requires a visible gap, a
 // descending marker and a second observation of the approaching lamp.
 pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {

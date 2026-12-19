@@ -6,6 +6,117 @@ use crate::vision::{Detector, Input, Mark, kind};
 use anyhow::Result;
 use std::{fs, path::Path};
 
+#[test]
+#[ignore = "requires all five live-23 frame archives, focus logs and CUDA"]
+fn full_runs_preserve_catches_and_recover_missed_windows() -> Result<()> {
+    let mut gpu = Detector::new(physics::REFERENCE, None)?;
+    let mut pixels = vec![0; physics::REFERENCE.bytes()];
+    let mut confirmed = 0;
+    let mut rush = 0;
+    let mut closing = 0;
+    for (index, count) in [6881, 4272, 8633, 10603, 9640].into_iter().enumerate() {
+        let run = index + 1;
+        let dir = format!("recordings/live-23/run-{run:02}");
+        let mut video = Replay::open(&Path::new(&dir).join("frames.rush"))?;
+        assert_eq!(video.format.size, physics::REFERENCE);
+        let log = fs::read_to_string(Path::new(&dir).join("frames.csv"))?;
+        let mut rows = log.lines();
+        let header: Vec<_> = rows.next().unwrap().split(',').collect();
+        let mut controller = Controller::default();
+        let mut shot = None;
+        let mut down = false;
+        for i in 0..count {
+            let values: Vec<_> = rows.next().unwrap().split(',').collect();
+            let field = |name| values[header.iter().position(|&h| h == name).unwrap()];
+            let sample = video.next(Some(&mut pixels))?.expect("missing frame");
+            assert_eq!(field("frame").parse::<usize>()?, i);
+            assert_eq!(sample.timestamp_us, field("capture_us").parse::<u64>()?);
+            assert_eq!(sample.observed_us, field("observed_us").parse::<u64>()?);
+            let scene = gpu.detect(Input::Replay(&pixels), None)?;
+            let d = controller.step(
+                &scene,
+                sample.timestamp_us,
+                sample.observed_us,
+                field("focused").parse()?,
+            );
+            assert_eq!(
+                d.reason == "stationary",
+                i + 1 == count,
+                "run {run} frame {i}"
+            );
+            assert_eq!(
+                down,
+                matches!(d.action, Action::Hold | Action::Release),
+                "run {run} frame {i}"
+            );
+            down = d.action.down();
+            // Compare every original action outside the changed windows.
+            // No recorded key or controller state enters the decision.
+            let action = match (run, i) {
+                (1, 6766..=6767 | 6836..=6838) | (4, 719..=720) => "Hold",
+                (1, 6768 | 6839 | 6848) | (2, 4227) | (3, 8620) | (4, 721 | 10590) | (5, 9627) => {
+                    "Release"
+                }
+                (1, 6843) => {
+                    assert_eq!((d.anchor, d.reason), (Some(407), "blink-grapple"));
+                    "Grapple"
+                }
+                (1, 6844..=6847)
+                | (2, 4207..=4226)
+                | (3, 8613..=8619)
+                | (4, 10581..=10589)
+                | (5, 9619..=9626) => "Hold",
+                (3, 8612) | (4, 10580) | (5, 9618) => {
+                    assert_eq!(d.reason, "closing-transfer");
+                    "Transfer"
+                }
+                (5, 6505..=6514) => "Wait",
+                _ => field("action"),
+            };
+            assert_eq!(format!("{:?}", d.action), action, "run {run} frame {i}");
+            match (run, i) {
+                (1, 6836..=6855) => {
+                    assert!(d.frame.face.is_some(), "blink frame {i}");
+                    assert_eq!(d.frame.feet.is_some(), i < 6839);
+                }
+                (2, 4207..=4211) => {
+                    assert_eq!(d.reason, "pending-grapple");
+                    assert!(controller.flight.swing.is_none());
+                }
+                (2, 4212) => assert_eq!(d.reason, "tracking-hook"),
+                (3, 7097) => assert!(d.frame.face.is_none(), "bright coin trail"),
+                (4, 10523) => assert_eq!(d.reason, "closing-transfer"),
+                (5, 6487) => assert_eq!(scene.gold, 1404),
+                _ => {}
+            }
+            // Count only catches that also had a latch on the recorded
+            // key hold. A proposed shot cannot prove a new attachment.
+            match field("action") {
+                "Grapple" | "Transfer" => shot = Some((d.rush, d.reason)),
+                "Release" => shot = None,
+                "Hold"
+                    if matches!(
+                        field("reason"),
+                        "attached" | "tracking-hook" | "healing-swing"
+                    ) =>
+                {
+                    assert!(controller.flight.swing.is_some(), "run {run} frame {i}");
+                    if let Some((in_rush, reason)) = shot.take() {
+                        confirmed += 1;
+                        rush += usize::from(in_rush);
+                        closing += usize::from(reason == "closing-transfer");
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(rows.next().is_none() && video.next(None)?.is_none());
+        assert!(!down && controller.flight.held.is_none());
+    }
+    assert_eq!((confirmed, rush, closing), (310, 34, 12));
+    Ok(())
+}
+
 // These old runs stayed on the floor during Rush. Preserve every other
 // recorded action in the unchanged range and check each new tap exactly.
 fn rush_taps(dir: &Path) -> &'static [(usize, usize)] {

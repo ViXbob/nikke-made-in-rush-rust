@@ -8,7 +8,7 @@ compares routes through the visible scene before each input. Start with a
 [decision replay](docs/PLAY.md) to inspect proposed jumps, grapples and
 transfers. Capture and replay remain read-only. Live control requires
 `play --send-input` and F8 in NIKKE, an explicit
-[menu start](docs/PLAY.md#start-from-the-event-menu) or a
+[automatic start or resume](docs/PLAY.md#start-from-the-event-menu) or a
 [training restart](docs/PLAY.md#automatic-training-restart). F12 stops play.
 
 ## Build on Windows

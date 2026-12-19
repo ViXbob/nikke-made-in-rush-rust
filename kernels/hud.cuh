@@ -36,7 +36,14 @@ __device__ int number(const unsigned* cols, int length, bool metres) {
         while (start < i) {
             int width = i - start;
             // A shared anti-aliased column can join neighboring glyphs.
-            if (width > (metres ? 10 : 7)) width /= 2;
+            if (width > (metres ? 10 : 7)) {
+                width /= 2;
+                // A narrow 1 next to a 4 can share a column boundary.
+                // Split at the break between the foot and the diagonal
+                // so the leading digit still fits the four-column font.
+                if (!metres && width == 5 && !(cols[start + 3] & cols[start + 4]))
+                    --width;
+            }
             unsigned rows = 0;
             int area = 0;
             for (int j = start; j < start + width; ++j) {
@@ -190,9 +197,33 @@ __device__ bool settings_start(View v) {
            v(420, 684).z > 215 && v(485, 684).z > 215 && v(540, 684).z > 215;
 }
 
+// The 暂停 panel has a close X above Quick Finish and Restart. Verify
+// the X, title and both button backgrounds before offering Resume.
+__device__ bool pause_panel(View v) {
+    if (v(644, 273).z < 210 || v(638, 267).z < 210 || v(652, 267).z < 210 ||
+        v(636, 279).z < 210 || v(648, 280).z < 210 ||
+        v(633, 273).z > 65 || v(655, 273).z > 65 ||
+        v(643, 265).z > 65 || v(642, 282).z > 65) return false;
+    if (v(451, 275).x > 40 || v(521, 275).x > 40 || v(480, 323).z < 210) return false;
+    for (int y = 432; y <= 442; y += 5) {
+        for (int dx = 0; dx <= 94; dx += 94) {
+            uchar4 grey = v(354 + dx, y), orange = v(509 + dx, y);
+            if (grey.x < 35 || grey.x > 68 || grey.y < 35 || grey.y > 68 ||
+                grey.z < 35 || grey.z > 68 || orange.x < 235 ||
+                orange.y < 95 || orange.y > 155 || orange.z > 45) return false;
+        }
+    }
+    int title = 0;
+    for (int y = 266; y <= 282; ++y)
+        for (int x = 470; x <= 505; ++x)
+            title += v(x, y).z > 205;
+    return title >= 145 && title <= 280;
+}
+
 // IDs match src/vision.rs. The title uses a different START button.
 __device__ int event_menu(View v) {
     if (v.w != 960 || v.h != 740) return 0;
+    if (pause_panel(v)) return 3;
     if (settings_start(v)) return 2;
     // Require the upper-right logo and the gold strokes and dark gaps of START.
     if (v(658, 106).z < 215 || v(685, 110).z < 215 || v(734, 110).z < 215 ||

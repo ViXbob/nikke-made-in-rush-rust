@@ -8,7 +8,7 @@ screen and save the run for review.
 the RTX 4090. The [predictive controller](PLAY.md#predictive-planning) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
 opt-in. The [best automatic training score](PLAY.md#rush-mode-training-results)
-is **487,210 points**, within the Phase 5 target of 400,000–500,000.
+is **576,695 points**, above the Phase 5 target of 400,000–500,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression

@@ -172,7 +172,7 @@ __device__ bool healing_ink(uchar4 p) {
            abs(100 * g - 152 * r) < 1000;
 }
 
-enum class Pose { Normal, Healing, Rotating };
+enum class Pose { Normal, Healing, Rotating, Blink };
 
 // Estimate the lower contact point from contiguous rows of costume ink.
 // Clip the search before the platform's lower rim. A tinted face needs
@@ -189,8 +189,8 @@ __device__ bool add_pose(View v, Scene* s, const int* cyan_rows, int peak,
         int hits = 0, sum = 0;
         for (int u = max(x - 49, 233); u <= min(x + 45, 327); ++u) {
             uchar4 p = v(u, j);
-            bool tinted = pose != Pose::Normal && healing_ink(p);
-            if (tinted || (p.x < 21 && p.y < 21 && p.z < 25)) {
+            bool tinted = (rotating || pose == Pose::Healing) && healing_ink(p);
+            if (tinted || (pose == Pose::Blink ? ink(p) : p.x < 21 && p.y < 21 && p.z < 25)) {
                 hits++;
                 sum += u;
                 colored += tinted;
@@ -216,6 +216,26 @@ __device__ bool add_pose(View v, Scene* s, const int* cyan_rows, int peak,
         cyan += cyan_rows[j];
     if (cyan > 260) add(s, BUBBLE, x - 65, y - 61, x + 66, y + 70, min(100, cyan / 5));
     return true;
+}
+
+// During a damage blink the sprite becomes translucent. Match local
+// contrast across both diagonal yellow ear trims in the tilted jump.
+__device__ bool trim_edge(uchar4 p, uchar4 outline) {
+    // Reject saturated coin trails and their bright orange borders.
+    return p.y < 245 && outline.y < 90 && p.y > p.z + 28 &&
+           p.x < p.y + 40 && p.y > outline.y + 24;
+}
+
+__device__ int ear_pair(View v, int y) {
+    int left = 0, right = 0;
+    for (int k = 0; k < 7; ++k) {
+        int x = 296 - (k + 1) / 2, j = y - 3 + k;
+        uchar4 border = v(x + 4, j);
+        left += trim_edge(v(x, j), border) || trim_edge(v(x - 1, j), border);
+        int u = 325 - 2 * k, t = y + 5 + (k + 1) / 2;
+        right += trim_edge(v(u, t), v(u, t - 2)) || trim_edge(v(u, t - 1), v(u, t - 3));
+    }
+    return min(left, right) >= 5 ? left + right : 0;
 }
 
 // Three independent blocks evaluate the floor, the ceiling and Ade. All
@@ -359,9 +379,10 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         // profile, then refine the dominant band with its pixel centroid.
         __shared__ int hair[WIDTH], hx[WIDTH], healing[WIDTH];
         __shared__ int skin[WIDTH], skin_x[WIDTH], green[WIDTH];
+        __shared__ int eyes[WIDTH], ears[WIDTH];
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
             int y = TOP + i, sx = 0, n = 0, cyan = 0, back = 0, sum = 0;
-            int tinted = 0, tx = 0, mint_pixels = 0;
+            int tinted = 0, tx = 0, mint_pixels = 0, irises = 0;
             for (int x = 214; x <= 356; ++x) {
                 uchar4 p = v(x, y);
                 bool face = p.x >= 236 && p.x <= 249 && p.y >= 210 && p.y <= 224 && p.z >= 190 &&
@@ -375,6 +396,11 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
                 // In the glow, red and green trade intensity while the
                 // blue channel of the face stays near 200.
                 if (x >= 239 && x <= 332) {
+                    // The upright takeoff has two green irises separated
+                    // by a narrow bridge. Count the two sides separately.
+                    if (x >= 268 && x <= 293 && p.y > 48 && p.y < 190 &&
+                        p.y > p.x + 5 && p.y > p.z + 3)
+                        irises += x < 279 ? 1 : x > 283 ? 65536 : 0;
                     int rg = p.x + p.y;
                     if (p.x >= 207 && p.x <= 249 && p.y >= 210 && p.z >= 190 && p.z <= 207 &&
                         p.y >= p.z + 10 && p.x >= p.z + 10 && p.x <= p.z + 51 &&
@@ -398,6 +424,8 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             skin[i] = tinted;
             skin_x[i] = tx;
             green[i] = mint_pixels;
+            eyes[i] = irises;
+            ears[i] = y >= 350 && y <= 440 ? ear_pair(v, y) : 0;
             // The three crosses retain their offsets while fading at
             // different times. Y is the center of the lowest cross.
             int l = healing_cross(v, 263, y - 25);
@@ -416,11 +444,12 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         }
         __syncthreads();
         if (tid) return;
-        int peak = 0, back = 0, glow = 0, mint_pixels = green[0];
+        int peak = 0, back = 0, glow = 0, pair = 0, mint_pixels = green[0];
         for (int i = 1; i < BOTTOM - TOP; ++i) {
             if ((d[i] & 65535) > (d[peak] & 65535)) peak = i;
             if ((d[i] >> 16) > (d[back] >> 16)) back = i;
             if (healing[i] > healing[glow]) glow = i;
+            if (ears[i] > ears[pair]) pair = i;
             mint_pixels += green[i];
         }
         if (healing[glow]) {
@@ -466,6 +495,29 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         if (turned) {
             peak = back;
             n = d[peak] >> 16;
+        }
+        if (n < 49 && s->hp > 0 && s->rush < 0 && mint_pixels < 40) {
+            if (ears[pair] >= 12) {
+                // The face is 42 px below the left ear. Never infer
+                // ground contact through the bright pickup trail.
+                int y = TOP + pair + 42;
+                add(s, PLAYER, 273, y - 22, 318, y + 23, 70);
+                return;
+            }
+            int sum = 0, best = 0, row = 0;
+            // Stop above the standing face band. A faint pose at the
+            // platform cannot establish a takeoff or floor contact.
+            for (int j = 460; j <= 525; ++j) {
+                sum += eyes[j - TOP];
+                if (j >= 471) sum -= eyes[j - TOP - 11];
+                int l = sum & 65535, r = sum >> 16;
+                if (min(l, r) >= 32 && max(l, r) <= 72 && l + r > best) {
+                    best = l + r;
+                    row = j - 5;
+                }
+            }
+            if (best) add_pose(v, s, c, row - TOP, 281, row + 4, 75, Pose::Blink);
+            return;
         }
         if (n < 49 || n > (turned ? 610 : 235)) return;
         int sx = 0, sy = 0;

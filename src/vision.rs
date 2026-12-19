@@ -124,6 +124,7 @@ impl Mark {
 pub mod menu {
     pub const TITLE: i32 = 1;
     pub const SETTINGS: i32 = 2;
+    pub const PAUSE: i32 = 3;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

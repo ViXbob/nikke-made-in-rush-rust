@@ -42,6 +42,8 @@ by `frame`. Use the full sequence because `--frame` discards motion history.
   the first lamp appears. The tap can continue through the takeoff flash
   until the first callback at or after 100 ms. A grapple still requires a visible lamp and airborne
   pose. Another Rush jump requires evidence that Ade left the ground.
+  Once the gauge reaches zero, a swing from Rush can coast to a
+  continuous, hazard-free platform even if its landing fit is unavailable.
 - `gold-arc` includes arcs made from gold, silver, fragments, shields,
   magnets and chocolate. Any pickup can occupy the crest or a shoulder.
   A mixed arc also needs both outer slopes. Neighbors at the height of the
@@ -88,8 +90,10 @@ the next observation, which starts a new search.
   release changes height, so the search keeps the same swing curve.
 - `closing-transfer` anticipates a narrow shot over a laser or gap.
   The lamp and face must be moving and the projected shot must align
-  at input time and miss one tick later. A lamp still beyond X = 610
-  at input time requires three observations of the approaching lamp,
+  at input time and miss one tick later. Repeated images keep their
+  first timestamps in a separate three-pose history. The stationary
+  safeguard still counts every observation. A lamp beyond X = 610
+  after one game tick requires three observations of the approaching lamp,
   a gap extending from under Ade to at least the lamp, and a
   predicted hook within the calibrated range. Rush disables this extra
   reach. The healing-cross recovery keeps its stricter requirements.
@@ -372,7 +376,7 @@ clips cover three different failure modes.
 ### Rush Mode training results
 
 The five training runs scored 277,155, 163,045, 369,625, **487,210** and
-424,600. Ade caught all 34 chandeliers targeted during Rush. CUDA replay
+424,600. Ade caught all 34 chandeliers targeted during Rush. The original CUDA replay
 reproduced the live detections and decisions on all 40,029 archived
 frames. At all five stationary stops the playfield pixels were unchanged
 over the final four transitions.
@@ -381,6 +385,22 @@ The best run reached 3,434 m. All 92 shots fired in that run connected,
 but repeated frames interrupted the descent measurements before the last
 transfer. In run 2, healing hid Ade just after the first shot over the
 last gap and the controller released Space before confirming the hook.
+
+The updated offline replay preserves the presses and holds of all 310
+confirmed catches, including 12 closing transfers. It proposes a grapple
+at frame 6843 in run 1 and transfers at 8612, 10580 and 9618 in runs 3,
+4 and 5. In run 2 it holds through three settled hook observations at
+4210–4212. In run 5 it reads 1,404 gold at 6487 and skips the transfer
+over clear floor at 6505. The footage follows the original inputs, so
+these decisions cannot establish the outcome of a new shot or score.
+
+The next training run scored **576,695** at 4,069 m with 7,775 coin
+points. The controller confirmed all 114 dispatched shots, including 21
+during Rush and nine closing transfers. It started from the title screen
+and stopped at the first verified result above 500,000. Replay reproduced
+all 12,012 frames of detections and decisions. At frame 11974, healing
+hid Ade near the apex of a confirmed swing. The controller released
+Space and lost the swing before the next chandelier came into view.
 
 ## Preview live
 
@@ -415,11 +435,22 @@ Space. Use `--no-frames` and omit `--preview`, `--damage-clips`, `--healing-clip
 
 ## Start from the event menu
 
-By default `--start` requests one run with the current stats and tools. It clicks
-the visible START buttons on the Chinese event title and **状态设置**
-screens. You can also begin with **状态设置** already open. The buttons
-have no mode label. **The score may count toward rankings.** For a
-verified training restart, use the [result screen](#automatic-training-restart).
+By default `--start` requests one attempt with the current stats and tools.
+The first attempt recognizes the current screen automatically.
+**The score may count toward rankings.** For training only, use
+[`--restart` on the training result screen](#automatic-training-restart).
+
+| Initial screen | Action |
+| --- | --- |
+| Event title | Click START, wait for the status panel and click its START button. |
+| Status settings (状态设置) | Click START without changing stats or tools. |
+| Training result (训练结果) | Verify the score and click Restart. |
+| Pause (暂停) | Click the white X to resume the existing run. Leave Quick Finish and Restart untouched. |
+
+Unknown screens and unverified result cards stop startup. Once the title
+button is clicked, only the status panel can advance startup. After the
+last click the controller waits for grounded, idle play before arming.
+It never dismisses a pause that occurs during armed play.
 
 ```powershell
 .\target\release\rush.exe play --send-input --start --seconds 240
@@ -430,8 +461,9 @@ and an unobstructed click target. At 2669 × 2059 the settings heading
 sits one row lower in the analysis image. All its samples must agree
 on the same offset. The stat controls, START lettering and button
 colors must still match. The player leaves the stats unchanged.
-After the lower START it waits up to 12 seconds
-for a fresh grounded run. F12 or loss of focus stops the session.
+The wait for grounded play lasts up to 12 seconds. A new run requires
+high HP and zero fragments. Resume accepts the current HP and fragments.
+F12 or loss of focus stops the session.
 `--start` cannot be combined with `--restart`.
 
 For up to five attempts, append `--runs 5 --stop-score 500000`.
@@ -528,7 +560,7 @@ Track IDs restart each attempt. A missing detection ends a track.
   after Windows accepts a press or release. A watchdog release can occur
   after the last frame, so check `runs.csv` for the final state.
 - `starting` includes any old score card while preparing a run. `menu`
-  is 1 on the title, 2 on status settings and 0 otherwise. `click`
+  is 1 on the title, 2 on status settings, 3 on pause and 0 otherwise. `click`
   identifies a successfully dispatched button. Use `verified_score` in
   `runs.csv` for the outcome. The separate result check happens after
   play ends.
@@ -638,6 +670,16 @@ compact patch of tinted skin above a continuous costume outline. This
 also works during the first flash before the crosses fully appear.
 The crosses alone do not establish a face, a foot or a landing.
 
+- `blink-takeoff` ends an existing jump tap when a damage blink hides
+  Ade's shoes after takeoff. CUDA uses both green eyes and the costume
+  outline during ascent, then estimates the tilted face from both ear
+  trims without inventing a foot position. `blink-grapple` requires a
+  measured rise over a gap, an approaching lamp and the usual 60 ms
+  key-up interval. This recovery ends 200 ms into the jump.
+- `pending-grapple` bridges the start of a first shot during a measured
+  blink or chocolate effect. It requires a moving lamp. After 60 ms
+  the hook must be on the lamp row within 75 px of the lamp center.
+  This allowance ends at 135 ms and cannot confirm a catch by itself.
 - `settling-hook` keeps a grapple or transfer down while the hook reaches
   the chandelier. The hook must be within two pixels of Y = 288 and
   within 75 horizontal pixels of the lamp center. The controller allows
@@ -653,7 +695,7 @@ The crosses alone do not establish a face, a foot or a landing.
   after a confirmed hook moves out at the left edge. The crosses must be
   rising at that point. This requires a calibrated swing, positive HP and
   measured scroll speed. The planned release deadline stays in force.
-- `healing-transfer` is the only new press allowed without a full pose.
+- `healing-transfer` uses the healing crosses during a swing.
   It requires a visible gap under Ade, three descending measurements
   after the swing apex, and an approaching chandelier in the normal
   transfer window. The controller can follow the crosses for up to 60 ms

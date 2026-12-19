@@ -210,13 +210,21 @@ two Rush entrances, the closing transfer at 6611 and the first shot
 at 6745. The original player missed both shots. Replay verifies the
 decisions but cannot show how the game would have responded.
 
+The five attempts under `recordings/live-23/run-01/` through `run-05/`
+use `frames.rush` and `frames.csv`. The regression decodes every image
+with `Replay`, reruns CUDA, checks both timestamps and passes the original
+focus flag to the controller. It checks the 310 confirmed catches,
+including all Rush and closing transfers, the changed decisions in each
+run, and the five stationary stops. The earlier analysis executable
+predates the RUSH0003 archive format.
+
 ```powershell
 cargo test --release --locked control::transfer_tests:: -- --ignored
 cargo test --release --locked control::planner::
 ```
 
 With only the four manual recordings available, use
-`cargo test --release --locked -- --include-ignored --skip control::transfer_tests::`.
+`cargo test --release --locked -- --include-ignored --skip control::transfer_tests:: --skip live_23_run_04_lossless_replay`.
 
 The tests cover the jump spark over a platform, a two-sided gap, grapple
 and pickup positions, false anchors among coins, obscured terrain in the
