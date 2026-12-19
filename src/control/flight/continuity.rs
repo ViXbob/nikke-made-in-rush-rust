@@ -30,20 +30,60 @@ impl Swing {
     // while the lamp-relative tracker warms up or Rush hides the lamp.
     // No frame in this window may predate the shot. A duplicate can
     // consume the last measurement's grace, never renew it.
-    fn moving_hook(recent: &[Frame; 3], start: f64) -> bool {
+    fn moving_hook(recent: &[Frame; 3], start: f64, d: &Decision) -> bool {
         let [a, b, f] = *recent;
         if !physics::tracking_hook(recent) || a.t < start {
             return false;
         }
-        if !(a.t < b.t && b.t < f.t) || (b.hook == f.hook && !within_tick(f.t - b.t)) {
+        let credible = d.evidence.learned.map_or_else(
+            || within_tick(f.t - b.t),
+            |m| {
+                // A repeat consumes real time, but an unchanged measured
+                // attachment does not expire at a nominal tick boundary.
+                let age =
+                    if !d.evidence.support.hook_age.is_finite() || (d.rush && f.anchor.is_none()) {
+                        // Three raw hooks bound this sequence even when the Rush
+                        // wipe removes every lamp from the attachment tracker.
+                        f.t - b.t
+                    } else {
+                        d.evidence.support.hook_age.max(f.t - b.t)
+                    };
+                m.recent(age) && b.anchor == f.anchor && !d.evidence.ambiguous
+            },
+        );
+        if !(a.t < b.t && b.t < f.t) || (b.hook == f.hook && !credible) {
             return false;
         }
         // When the same lamp is visible twice, check relative motion. Clipping
         // biases the hook center near the left boundary.
-        if let (Some(l), Some(x), Some((u, _)), Some((v, _))) = (b.anchor, f.anchor, b.hook, f.hook)
+        if let (Some(l), Some(x), Some((u, y0)), Some((v, y1))) =
+            (b.anchor, f.anchor, b.hook, f.hook)
         {
             let tolerance = if v <= 240 { 9 } else { 5 };
-            if (l - x).abs_diff(u - v) > tolerance || x.abs_diff(v) > 75 {
+            let side = d.evidence.learned.is_some_and(|m| {
+                let p = m.profile;
+                a.hook.zip(a.anchor).is_some_and(|((ax, ay), al)| {
+                    (f64::from(ay) - p.hook_row).abs() <= p.row_error
+                        && f64::from((ax - al).abs_diff(u - l)) <= p.hook_drift
+                        && f64::from((u - l).abs_diff(v - x)) <= p.hook_drift
+                        && f64::from(x.abs_diff(v)) <= p.hook_offset + p.hook_drift
+                        && !d.evidence.ambiguous
+                })
+            });
+            let aligned = d
+                .evidence
+                .learned
+                .and_then(|m| m.profile.measured.map(|fit| (m, fit)))
+                .map_or_else(
+                    || (l - x).abs_diff(u - v) <= tolerance && (x.abs_diff(v) <= 75 || side),
+                    |(m, fit)| {
+                        let drift = crate::model::measured::relative_motion((u, y0, l), (v, y1, x));
+                        fit.contact(drift) > 0.5
+                            && f64::from(x.abs_diff(v))
+                                <= m.profile.hook_offset + m.profile.hook_drift
+                    },
+                );
+            if !aligned {
                 return false;
             }
         }
@@ -76,16 +116,40 @@ impl Swing {
         let following = self.marker_support.is_some_and(|t| f.t - t <= 0.080);
         let compatible =
             e.aligned || (self.prediction.is_none() && e.rising && (e.overlap || following));
-        if compatible && (following || (exposed && e.rising)) && f.healing_y.is_some() && e.distinct
+        // Attachment is conditional on pose continuity. Hazard and
+        // shield value are separate inputs to route scoring.
+        let tracked = d.evidence.learned.is_some_and(|m| {
+            let p = m.profile;
+            e.rising
+                && e.overlap
+                && e.aligned
+                && e.height_error
+                    .is_some_and(|x| x.abs() <= p.cross_spread + p.cross_step)
+                && e.motion_error.is_some_and(|x| x.abs() <= p.cross_step)
+                && recent[1].feet.zip(f.healing_y).is_some_and(|(a, b)| {
+                    (f64::from(a.1 - b) - m.cross_offset).abs() <= p.cross_spread + p.cross_step
+                })
+        });
+        if compatible
+            && (following || (exposed && e.rising) || tracked)
+            && f.healing_y.is_some()
+            && e.distinct
         {
             return Some(SwingEvidence::Marker);
         }
         let last = self.marker_support?;
-        Some(if !e.distinct && within_tick(f.t - last) {
-            SwingEvidence::Grace
-        } else {
-            SwingEvidence::MarkerLost
-        })
+        let age = f.t - last;
+        Some(
+            if !e.distinct
+                && d.evidence
+                    .learned
+                    .map_or_else(|| within_tick(age), |m| m.recent(age))
+            {
+                SwingEvidence::Grace
+            } else {
+                SwingEvidence::MarkerLost
+            },
+        )
     }
 }
 
@@ -94,7 +158,10 @@ impl Flight {
         let rush = d.rush;
         if let (Some(s), Some((Action::Grapple | Action::Transfer, start))) =
             (&mut self.swing, self.held)
-            && (s.release_by.is_some() || s.following_heal || d.frame.healing_y.is_some())
+            && (d.evidence.learned.is_some()
+                || s.release_by.is_some()
+                || s.following_heal
+                || d.frame.healing_y.is_some())
         {
             let due = start + s.hold_time(start, rush);
             s.release_by = Some(if rush { due.min(start + 0.455) } else { due });
@@ -112,6 +179,48 @@ impl Flight {
     ) -> Option<Decision> {
         if self.held.is_some() {
             return None;
+        }
+        // A pickup can mask the entire pose before the first cross or
+        // the next lamp enters view. Carry only the released trajectory.
+        // A prediction cannot supply a launch position or renew this age.
+        if let Some(m) = d.evidence.learned
+            && m.profile.measured.is_some()
+            && d.evidence.recent_heal
+            && !self.attempted
+            && scene.hp > 0
+            && scene.rush < 0
+            && d.frame.hook.is_none()
+            && d.frame.active
+            && let Some(s) = self.swing.as_mut()
+            && s.owned
+            && !s.following_heal
+            && s.hook_at_edge
+            && self.released.is_some_and(|up| up >= s.latched_at)
+            && let Some((curve, _)) = s.prediction
+            && d.frame.t - s.fit_time < curve.seconds
+            && let Some(p) = recent[..2]
+                .iter()
+                .rev()
+                .find(|r| r.face.is_some() && r.feet.is_some())
+            && p.t >= s.latched_at
+            && d.frame.t > p.t
+            && let Some(foot) = estimate.feet
+        {
+            let age = (d.frame.t - p.t) * 1e6;
+            if let Some(y) = d.frame.healing_y {
+                let error = (f64::from(y) + m.cross_offset - f64::from(foot)).abs();
+                if age <= f64::from(m.repeat_us + m.interval_us)
+                    && error <= m.profile.cross_spread + m.profile.cross_step
+                {
+                    s.following_heal = true;
+                    return Some(d.set(State::Releasing, Action::Wait, "coast"));
+                }
+            } else if d.frame.face.is_none()
+                && d.frame.feet.is_none()
+                && age <= f64::from(m.interval_us)
+            {
+                return Some(d.set(State::Releasing, Action::Wait, "coast"));
+            }
         }
         if let Some(y) = self.healing_height(scene, recent) {
             return Some(self.update(scene, recent, d, y));
@@ -142,7 +251,7 @@ impl Flight {
                     return Some(marker);
                 }
             }
-            Visibility::Missing if Swing::moving_hook(recent, start) => {
+            Visibility::Missing if Swing::moving_hook(recent, start, &d) => {
                 return Some(SwingEvidence::Hook);
             }
             _ => {}
@@ -204,6 +313,11 @@ impl Flight {
         start: f64,
         signal: Option<SwingEvidence>,
     ) -> Option<Decision> {
+        // Rush can shorten a previously frozen schedule on this very
+        // observation. Do not wait until the post-decision trace update.
+        if d.evidence.learned.is_some() && d.rush {
+            self.freeze_release(&d);
+        }
         let s = self.swing.as_mut()?;
         let f = d.frame;
         // A confirmed break invalidates the trajectory even on the

@@ -21,6 +21,7 @@ fn observation(
         armed: false,
         last_key: None,
         decision: controller.step(&scene, capture_us, observed_us, focused),
+        learning: None,
         scene,
         packet: None,
     }
@@ -524,4 +525,98 @@ fn live_annotations_on_recordings() -> Result<()> {
     drop(clip);
     fs::remove_file(ending)?;
     remove_attempt(&dir)
+}
+
+#[test]
+fn saved_shadow_session_reproduces_exactly_and_rejects_a_changed_snapshot() -> Result<()> {
+    use crate::control::{Policy, learning::Player};
+    use crate::model::{
+        Mode, ModelSnapshot,
+        batch::{AttemptReport, BatchLearner},
+    };
+    let root = PathBuf::from(format!("recordings/test56-session-{}", std::process::id()));
+    let mut session = Session::create(Some(root.clone()))?;
+    let dir = session.attempt(1);
+    let model = Arc::new(ModelSnapshot::builtin()?);
+    let mut batch = BatchLearner::new(model.clone());
+    let mut player = Player::new(Policy::default(), Some((model.clone(), Mode::Shadow)));
+    let mut gpu = Detector::new(REFERENCE, None)?;
+    let mut controller = Controller::default();
+    let (tx, writer) = Writer::start(&dir, ClipOptions::default(), true)?;
+    let format = crate::recording::Format {
+        source: REFERENCE,
+        size: REFERENCE,
+    };
+    for i in 0..5 {
+        let rgba = vec![i as u8; REFERENCE.bytes()];
+        let t = 1_000_000 + i * 16_667;
+        let scene = gpu.detect(Input::Replay(&rgba), None)?;
+        let (d, learned) = player.step(&scene, t, t + 600, true);
+        let sample = Sample {
+            timestamp_us: t,
+            observed_us: t + 600,
+            edge: scene.edge,
+            ..Default::default()
+        };
+        let mut f = observation(&mut controller, scene, t, t + 600, true);
+        f.armed = false;
+        f.decision = d;
+        f.learning = learned;
+        f.packet = Some(Packet {
+            format,
+            sample,
+            rgba,
+        });
+        f.submit(&tx)?;
+    }
+    drop(tx);
+    let audit = writer.finish()?;
+    assert_eq!(audit.summary.frames, 5);
+    let stop = Stop {
+        reason: "time limit",
+        last_key: None,
+    };
+    session.finish(1, &stop, None)?;
+    drop(session);
+    let report = AttemptReport {
+        attempt: 1,
+        score: None,
+        complete: true,
+        stop: stop.reason.into(),
+        key_up: true,
+        frames_blake3: audit.digest(),
+        summary: audit.summary,
+    };
+    let log = batch.record(report, Mode::Shadow, false, audit.tape, || false)?;
+    assert_eq!(log.change.disposition, "ineligible");
+    let pin = dir.join("snapshot.json");
+    fs::write(&pin, serde_json::to_vec(model.as_ref())?)?;
+    fs::write(dir.join("attempt.json"), serde_json::to_vec(&log)?)?;
+    crate::calibration::reproduce_live(&root)?;
+    let mut changed = (*model).clone();
+    changed.physics.heal += 1.;
+    fs::write(&pin, serde_json::to_vec(&changed)?)?;
+    assert!(crate::calibration::reproduce_live(&root).is_err());
+    let cache = blake3::hash(
+        dir.join("frames.rush")
+            .canonicalize()?
+            .to_string_lossy()
+            .as_bytes(),
+    )
+    .to_hex();
+    fs::remove_file(format!("recordings/.cache/saved-scenes/{cache}.zst"))?;
+    for file in [
+        "learning.csv",
+        "diagnostics.csv",
+        "flight.csv",
+        "snapshot.json",
+        "attempt.json",
+        "frames.rush",
+    ] {
+        fs::remove_file(dir.join(file))?;
+    }
+    remove_attempt(&dir)?;
+    fs::remove_file(root.join("runs.csv"))?;
+    fs::remove_dir(root)?;
+    Ok(())
 }

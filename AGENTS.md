@@ -20,7 +20,9 @@ cargo test --release --locked
 The default suite needs CUDA and runs with NIKKE closed. The
 [regression corpus](docs/FIXTURES.md) consists of **44 complete live
 runs** from live-23 through live-32, with 375,651 frames. The routine
-suite includes those replays and a 300-frame archive round trip.
+suite adds six live-33 and live-34 attempts for 50 runs and 432,067
+frames, plus a 300-frame archive round trip. Live-35 has three more
+attempts checked separately by chronological replay.
 
 ```powershell
 cargo test --release --locked -- --include-ignored --test-threads=10
@@ -43,8 +45,14 @@ cargo test --release --locked --lib control::live_runs:: -- --ignored --test-thr
 
 The [offline scene cache](docs/FIXTURES.md#scene-cache) reuses CUDA
 detections across controller edits, CLI decision tests and annotation
-tests. Both policies run on every frame in the 44-run regression.
-On a cold checkout, build the cache with the 44-run command first.
+tests. Phase 5, Phase 5.5 and online Phase 5.6 run on the fixed corpus.
+For Phase 5.6, [import and evaluate the complete history](docs/phase-5.6/workflow.md#compare-and-reproduce)
+and verify the chronological journal. Through live-35 this covers 53
+attempts and 464,064 frames. Keep the original 47-attempt Phase 5.5
+comparison separate from comparisons against an earlier Phase 5.6 model.
+Keep snapshots and reports local.
+Only the reviewed aggregate profile belongs in `src/model/default.json`.
+On a cold checkout, build the cache with the 44-run command or the importer.
 Use five or fewer workers for a fresh CUDA pass.
 Use `RUSH_REPLAY_MODE=fresh` to recheck pixels and CUDA end to end,
 including after GPU or driver changes. Every attempt still needs its

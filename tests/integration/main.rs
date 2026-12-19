@@ -2,6 +2,7 @@
 mod cli;
 mod decisions;
 mod gameplay;
+mod phase56;
 mod vision;
 
 use rush::vision::{Scene, Size, kind::name};

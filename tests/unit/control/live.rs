@@ -175,6 +175,14 @@ fn replay_session(session: usize) -> Result<()> {
         ];
         let mut classic = Trace::new(false);
         let mut predictive = Trace::new(true);
+        let mut learned = learning::Player::new(
+            Policy::predictive(true),
+            Some((
+                std::sync::Arc::new(crate::model::ModelSnapshot::builtin()?),
+                crate::model::Mode::Online,
+            )),
+        );
+        let mut down = None;
         let mut deadline = None;
         let mut detected = 0;
         let mut prior = None;
@@ -249,6 +257,40 @@ fn replay_session(session: usize) -> Result<()> {
             }
             let a = classic.controller.step(&s, t, o, focused);
             let b = predictive.controller.step(&s, t, o, focused);
+            let (proposed, _) = learned.step(&s, t, o, focused);
+            if b.action.press() {
+                ensure!(
+                    proposed.action == b.action,
+                    "{name} displaced {:?} at {i}",
+                    b.action
+                );
+            }
+            if proposed.action.press() {
+                ensure!(down.replace(o).is_none(), "{name} duplicate press at {i}");
+            }
+            if proposed.action == Action::Release {
+                let start = down.take().context("release without a press")?;
+                ensure!(o - start <= 920_000, "{name} unbounded hold at {i}");
+            }
+            ensure!(
+                proposed.action.down() == down.is_some(),
+                "{name} unbalanced at {i}"
+            );
+            ensure!(
+                (proposed.reason == "stationary") == (i + 1 == frames),
+                "{name} changed stop at {i}"
+            );
+            match (session, run, i) {
+                (31, 4, 6444) => assert_eq!(
+                    (proposed.action, proposed.evidence.latch),
+                    (Action::Hold, false)
+                ),
+                (31, 4, 6445) => assert!(proposed.evidence.latch),
+                (32, 4, 6342..=6358) | (32, 1, 3801) => assert_eq!(proposed.action, Action::Hold),
+                (32, 4, 6359) => assert_eq!(proposed.action, Action::Release),
+                (32, 1, 8960) | (32, 2, 6566) => assert_eq!(proposed.action, Action::Transfer),
+                _ => {}
+            }
             if (session, run) == (32, 4) && (6342..=6386).contains(&i) {
                 assert_eq!(
                     (a.action, a.reason, a.deadline),
@@ -283,6 +325,7 @@ fn replay_session(session: usize) -> Result<()> {
             }
         }
         ensure!(lines.next().is_none(), "{name} extra CSV rows");
+        ensure!(down.is_none(), "{name} key held at end of Phase 5.6 replay");
         ensure!(
             detected == objects,
             "{name} expected {objects} detections, saw {detected}"

@@ -8,6 +8,7 @@ from the repository root. The player uses a 960 × 740 analysis image at
 | --- | --- |
 | Inspect proposed actions without input | [Replay a recording](#review-decisions-offline) or [preview live](#preview-live) |
 | Compare Phase 5 and Phase 5.5 | [Replay and diagnostics](#phase-55-replay-and-diagnostics) |
+| Fit a model and check learning across attempts | [Phase 5.6 workflow](phase-5.6/workflow.md) |
 | Arm with F8 or let the player handle startup | [Manual arming](#enable-live-controls) · [Event menu](#start-from-the-event-menu) · [Training only](#automatic-training-restart) |
 | Run multiple attempts | [Batch limits and score cutoff](#batch-limits-and-score-cutoff) |
 | Understand a jump, transfer or release | [Controller decisions](play/controller.md) |
@@ -17,7 +18,9 @@ from the repository root. The player uses a 960 × 740 analysis image at
 ## Review decisions offline
 
 Use a complete automatic attempt and its original focus log. The
-[regression suite](FIXTURES.md) checks all 44 retained attempts.
+[regression suite](FIXTURES.md) checks 44 fixed attempts and six
+supplementary live-33 and live-34 attempts. Check live-35 with
+[saved batch replay](phase-5.6/workflow.md#reproduce-a-saved-batch).
 The following commands run with NIKKE closed and send no input.
 Choose fresh output paths for each replay.
 
@@ -34,12 +37,32 @@ projected landing on the current frame. Mint means the timing interval
 fits on visible floor and clears detected hazards. Gold means the
 landing is uncertain. A number beyond the playfield has no arrow.
 
+## Phase 5.6 calibration and replay
+
+Use the [Phase 5.6 workflow](phase-5.6/workflow.md) to import automatic
+recordings, compare policies and reproduce a saved batch. The optional
+`--phase56` modes share the current input and restart safeguards.
+`shadow` keeps the Phase 5.5 decision in control. The default stays
+Phase 5 unless a different policy is selected.
+
+For a saved session, reproduce the entire batch to check what carried
+over between attempts. For a single decision investigation, pin the
+attempt's starting model and use its original focus and clocks.
+
+```powershell
+.\target\release\rush.exe replay-batch --journal recordings\live-35
+$run = 'recordings\live-35\run-02'
+.\target\release\rush.exe replay "$run\frames.rush" --phase56 batch --model "$run\snapshot.json" --focus-log "$run\frames.csv" --decisions recordings\review-35-02.csv --learning-log recordings\learning-35-02.csv
+```
+
+See the [live-35 release](play/results.md#live-35-healing-release) and
+[learning fields](play/data.md#phase-56-learning-logs) when reviewing frame 10986.
+
 ## Phase 5.5 replay and diagnostics
 
 Use `--phase55` with `play` or with `replay --decisions` to enable the
-[tracking and timing policy](phase-5.5/README.md). Without the flag the
-Phase 5 controller still uses the same updated CUDA detector. The wider
-hook search and red health gauge apply to both modes.
+[tracking and timing policy](phase-5.5/README.md). All controller modes
+share the same CUDA hook search and health gauge reader.
 
 For automated play archives, pass the original `frames.csv` so replay
 can validate the frame index and both clocks and use the recorded focus

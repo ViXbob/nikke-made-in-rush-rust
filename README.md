@@ -8,8 +8,11 @@ to inspect proposed jumps, grapples and transfers. The
 [planner](docs/play/controller.md#predictive-planning) compares routes
 before each input. Phase 5 is the default. Add
 [`--phase55`](docs/PLAY.md#phase-55-replay-and-diagnostics) to use
-tracking and transfer timing. See the [training record](docs/play/results.md#training-record)
-for verified scores and replay evidence.
+tracking and transfer timing. The optional
+[Phase 5.6 modes](docs/phase-5.6/workflow.md#choose-a-policy) support
+calibration, online adaptation and learning between attempts in one batch.
+See [training results](docs/play/results.md) for the record and the
+[live-35 checkpoint](docs/play/results.md#phase-56-training-results).
 
 Capture and replay remain read-only. Live control requires
 `play --send-input` and F8 in NIKKE, an explicit
@@ -37,11 +40,13 @@ press and about 372 pixels of travel.
 
 ## Offline regression
 
-The [live fixture suite](docs/FIXTURES.md) replays **44 complete runs**
-from live-23 through live-32. It checks both policies on 375,651 frames,
-using the original focus flags. It sends no input. Run the default tests
-without recordings. Use the second command when the local archives are
-available.
+The [live fixture suite](docs/FIXTURES.md) checks **44 fixed runs** from
+live-23 through live-32 and **six supplementary runs** from live-33 and live-34.
+That covers 432,067 frames with original focus flags. The separate
+[full-history comparison](docs/phase-5.6/workflow.md#compare-and-reproduce)
+includes live-35 for 53 runs and 464,064 frames. All checks run offline.
+Run the default tests without recordings. Use the second command when
+the local archives are available.
 
 ```powershell
 cargo test --release --locked
@@ -53,7 +58,7 @@ For recording and codec work, also run the
 [full 10,603-frame check](docs/FIXTURES.md#archive-round-trips).
 
 For controller iterations, [reuse the local CUDA detections](docs/FIXTURES.md#scene-cache)
-and replay both policies on all 44 runs without repeating the separate
+and replay the three controllers on the 44 fixed runs without repeating the separate
 archive and export tests.
 
 ```powershell
@@ -88,7 +93,7 @@ frames or reads Space.
 | Find the source and run tests | [Development](docs/DEVELOPMENT.md) · [Recording fixtures](docs/FIXTURES.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |
 | Review confirmed swing recovery and gap transfers | [Phase 5.5 designs](docs/phase-5.5/README.md#implemented-behavior) |
-| Plan data-driven calibration and learning across attempts | [Phase 5.6 design](docs/phase-5.6/README.md) |
+| Fit a model, compare the four modes and reproduce a batch | [Phase 5.6 workflow](docs/phase-5.6/workflow.md) · [Design](docs/phase-5.6/README.md) |
 
 Use `.\target\release\rush.exe --help` to list commands. Add `--help` after
 a command to see its options.

@@ -1,5 +1,6 @@
 //! Receding-horizon control. Branch at input and contact events, in
 //! seconds relative to the newest frame. Never queue a predicted key.
+pub(in crate::control) mod rank;
 pub(crate) mod window;
 mod world;
 
@@ -88,6 +89,23 @@ impl Node {
     fn value(self) -> f64 {
         self.outcome.utility() - self.timing_cost
     }
+
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        // An immediate legal launch has a closing window. Resolve that
+        // timing tie before valuing hypothetical later pickups.
+        let ready = |node: &Node| {
+            node.outcome.calibrated()
+                && matches!(node.first, Some((Action::Transfer | Action::Grapple, 0.)))
+        };
+        self.value()
+            .total_cmp(&other.value())
+            .then_with(|| ready(self).cmp(&ready(other)))
+            .then_with(|| {
+                self.outcome
+                    .projected_score(self.t)
+                    .total_cmp(&other.outcome.projected_score(other.t))
+            })
+    }
 }
 
 struct Search<'a> {
@@ -132,7 +150,7 @@ impl<'a> Search<'a> {
                     Stage::End => unreachable!(),
                 }
             }
-            self.beam.sort_by(|a, b| b.value().total_cmp(&a.value()));
+            self.beam.sort_by(|a, b| b.compare(a));
             self.beam.truncate(WIDTH);
             std::mem::swap(&mut self.beam, &mut frontier);
         }
@@ -156,7 +174,7 @@ impl<'a> Search<'a> {
             return;
         }
         if n.t >= HORIZON || matches!(n.stage, Stage::End) {
-            if self.best.is_none_or(|old| n.value() > old.value()) {
+            if self.best.is_none_or(|old| n.compare(&old).is_gt()) {
                 self.best = Some(n);
             }
         } else {
@@ -278,10 +296,11 @@ impl<'a> Search<'a> {
             // A selected gap rescue has already considered coasting and
             // delayed shots before pruning. Do not charge either twice.
             let cmp = self.current.comparison;
-            if !cmp.gap.selected && self.current.evidence.policy.timing && cmp.advance {
+            let priced = cmp.gap.selected || cmp.rank.ranked;
+            if !priced && self.current.evidence.policy.timing && cmp.advance {
                 // The explicit scenarios already price the missed window.
                 coast.timing_cost += (cmp.now.value - cmp.wait.value).max(0.);
-            } else if self.shot.is_some() && !cmp.gap.selected {
+            } else if self.shot.is_some() && !priced {
                 coast.timing_cost += MISSED_WINDOW;
             }
         }
@@ -310,7 +329,19 @@ impl<'a> Search<'a> {
                 .objects()
                 .iter()
                 .any(|m| m.kind == GAP && m.right >= 746);
-        if !open_gap {
+        // A strict winner already accounts for coasting and waiting.
+        // Explore the consequences of this first action in the beam,
+        // without letting an unpriced coast undo it.
+        let committed =
+            n.first.is_none() && self.current.comparison.rank.ranked && self.shot.is_some();
+        if !open_gap
+            && !(committed
+                && self
+                    .current
+                    .evidence
+                    .learned
+                    .is_some_and(|m| m.profile.measured.is_some()))
+        {
             self.offer(coast);
         }
         if landing.clear && !self.current.rush {
@@ -329,7 +360,7 @@ impl<'a> Search<'a> {
             let t = ready.max(n.t) + f64::from(tick) * TICK;
             let w = &self.world;
             let rescue = n.first.is_none() && self.current.comparison.gap.selected;
-            if rescue && tick > 0 {
+            if (rescue || committed) && tick > 0 {
                 // All later starts were already swept. Do not resurrect
                 // a rejected rescue via the ordinary launch heuristic.
                 break;
@@ -398,7 +429,7 @@ impl<'a> Search<'a> {
                 shot.stage = Stage::End;
             }
             // Avoid trading a viable launch window for a few distant coins.
-            if tried > 0 {
+            if tried > 0 && !(n.first.is_none() && self.current.comparison.rank.ranked) {
                 shot.timing_cost += MISSED_WINDOW;
             }
             self.offer(shot);

@@ -14,7 +14,11 @@ use windows_capture::window::Window;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
 
 use super::live::{Cadence, Stats};
-use crate::control::{Action, Controller, Decision, State, fresh};
+use crate::control::{Action, Decision, State, fresh, learning::Player};
+use crate::model::{
+    ModelSnapshot,
+    batch::{AttemptReport, Audit, BatchLearner},
+};
 use crate::physics::REFERENCE;
 use crate::recording::{Format, Packet, Sample};
 use crate::tracking::Tracker;
@@ -29,6 +33,8 @@ pub struct PlayOptions {
     /// Use Phase 5.5 tracking and timing. Save diagnostics with annotations.
     #[arg(long)]
     phase55: bool,
+    #[command(flatten)]
+    learning: crate::model::Options,
     /// Seconds per attempt, including preview and arming time.
     #[arg(long, default_value_t = 180, value_parser = clap::value_parser!(u32).range(1..=600))]
     seconds: u32,
@@ -115,6 +121,9 @@ fn trace_response(action: Action, dt: u64, decision: &Decision, scene: &Scene) -
 }
 
 pub fn run(mut options: PlayOptions) -> Result<()> {
+    // Validate the entire artifact before looking for a window or
+    // enabling any input. The learner belongs to this invocation alone.
+    let mut learner = options.learning.load()?.map(BatchLearner::new);
     let window = capture::game_window()?;
     let enabled = options.send_input;
     if enabled {
@@ -142,10 +151,45 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
         if automatic {
             println!("Attempt {attempt}/{runs}");
         }
-        let Some(score) = play_once(window, &options, previous_score, data.as_mut(), attempt)?
-        else {
-            break;
-        };
+        let snapshot = learner.as_ref().map(BatchLearner::snapshot);
+        let (report, tape) = play_once(
+            window,
+            &options,
+            previous_score,
+            data.as_mut(),
+            attempt,
+            snapshot,
+        )?;
+        let score = report.score;
+        let below = score.is_some_and(|s| s < options.stop_score.unwrap_or(200_000));
+        if let (Some(learner), Some(mode)) = (&mut learner, options.learning.phase56) {
+            let started = Instant::now();
+            let ready = || !keyboard::interrupted() && capture::focused(window);
+            let another = attempt < runs && below && ready();
+            let log = learner.record(report, mode, another, tape, || !ready())?;
+            let update_us = started.elapsed().as_micros();
+            if let Some(data) = &data {
+                let dir = data.attempt(attempt);
+                serde_json::to_writer_pretty(
+                    crate::recording::create_output(&dir.join("snapshot.json"))?,
+                    &log.start,
+                )?;
+                serde_json::to_writer_pretty(
+                    crate::recording::create_output(&dir.join("attempt.json"))?,
+                    &log,
+                )?;
+                serde_json::to_writer(
+                    crate::recording::create_output(&dir.join("update.json"))?,
+                    &serde_json::json!({"update_us":update_us,"schema":crate::model::VERSION,"mode":mode}),
+                )?;
+            }
+            // Worker drain, scoring, adoption and logging are outside
+            // the input lock. Restart rechecks the same result in full.
+            if another && !ready() || (attempt < runs && below && !another) {
+                break;
+            }
+        }
+        let Some(score) = score else { break };
         println!("Training result {attempt}/{runs}  score {score}");
         if score >= options.stop_score.unwrap_or(200_000) {
             if runs > 1 {
@@ -164,7 +208,8 @@ fn play_once(
     previous_score: Option<i32>,
     data: Option<&mut annotations::Session>,
     attempt: u32,
-) -> Result<Option<i32>> {
+    snapshot: Option<Arc<ModelSnapshot>>,
+) -> Result<(AttemptReport, crate::model::validation::Tape)> {
     let enabled = options.send_input;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
@@ -189,7 +234,12 @@ fn play_once(
         keyboard::send(scan, down)
     })));
     let output = Arc::clone(&guard);
-    let mut controller = Controller::new(crate::control::Policy::predictive(options.phase55));
+    let learning = snapshot.zip(options.learning.phase56);
+    let record_learning = learning.is_some();
+    let mut controller = Player::new(
+        crate::control::Policy::predictive(options.phase55),
+        learning,
+    );
     let mut cadence = Cadence::default();
     let mut stats = Stats::default();
     let mut tracker = Tracker::default();
@@ -267,7 +317,7 @@ fn play_once(
             let gpu_end = capture::clock_us();
             let focused = capture::focused(window);
             let policy_start = capture::clock_us();
-            let mut decision = controller.step(&scene, timestamp, observed, focused);
+            let (mut decision, shadow) = controller.step(&scene, timestamp, observed, focused);
             let policy_end = capture::clock_us();
             let mut clicked = None;
             let mut gate = output.lock().unwrap();
@@ -309,6 +359,12 @@ fn play_once(
                     state: decision.state,
                     action: decision.action,
                 })?;
+                if record_learning
+                    && gate.armed()
+                    && gate.last_key.is_some_and(|k| k.down) != decision.action.down()
+                {
+                    return gate.halt("logical key mismatch");
+                }
                 if startup.take().is_some() && !gate.armed() {
                     gate.halt("restart could not arm")?;
                 }
@@ -365,6 +421,7 @@ fn play_once(
                     clicked,
                     armed,
                     last_key,
+                    learning: record_learning.then_some(shadow.unwrap_or(decision)),
                     decision,
                     scene: scene.clone(),
                     packet,
@@ -466,9 +523,10 @@ fn play_once(
     println!("Stopped: {}", stop.reason);
     // Preserve the stop reason even if capture failed or the result can't be read.
     // Input is fully shut down before waiting for the result card to settle.
+    let mut audit = Audit::default();
     let score = (|| -> Result<Option<i32>> {
         if let Some(writer) = writer {
-            writer.finish()?;
+            audit = writer.finish()?;
         }
         if let Some(display) = display {
             display
@@ -481,5 +539,16 @@ fn play_once(
     if let Some(data) = data {
         data.finish(attempt, &stop, score.as_ref().ok().copied().flatten())?;
     }
-    score
+    Ok((
+        AttemptReport {
+            attempt,
+            score: score?,
+            stop: stop.reason.to_string(),
+            key_up: !stop.last_key.is_some_and(|k| k.down),
+            complete: save_frames && audit.summary.frames > 0,
+            frames_blake3: audit.digest(),
+            summary: audit.summary,
+        },
+        audit.tape,
+    ))
 }

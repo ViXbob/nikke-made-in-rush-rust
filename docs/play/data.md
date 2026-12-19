@@ -29,8 +29,12 @@ keystrokes.
 | `run-01/frames.rush` | One lossless 960 × 740 RGBA image for each row of `frames.csv`, including startup and the final observation. |
 | `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
 | `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
-| `run-01/diagnostics.csv` | Optional Phase 5.5 tracking, timing and decision details. |
-| `run-01/flight.csv` | Phase 5.5 attachment evidence, release schedule, coast classification and gap alternatives. |
+| `run-01/diagnostics.csv` | Tracking, timing and decision details for Phase 5.5 and Phase 5.6. |
+| `run-01/flight.csv` | Attachment evidence, release schedule, coast classification and gap alternatives. |
+| `run-01/learning.csv` | Phase 5.6 forecasts and shot rankings for each observation. |
+| `run-01/snapshot.json` | Phase 5.6 model at the start of this attempt. |
+| `run-01/attempt.json` | Phase 5.6 attempt summary, decision digest, validation and update outcome. |
+| `run-01/update.json` | Model schema, mode and between-run processing time in microseconds. |
 | `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
 
 The object schema matches [replay detections](../REPLAY.md#object-data).
@@ -94,8 +98,9 @@ reasons and recovery conditions.
 
 ## Phase 5.5 diagnostics
 
-During live play `--phase55` adds `diagnostics.csv` and `flight.csv` to each saved
-attempt. Join them to `frames.csv` by frame and both timestamps.
+During live play `--phase55` and `--phase56` add `diagnostics.csv` and
+`flight.csv` to each saved attempt. Join them to `frames.csv` by frame
+and both timestamps.
 The raw object and frame exports keep their original schema.
 
 In `flight.csv`, `shot_us` identifies the logical press, `latched_us`
@@ -129,6 +134,34 @@ advance. It never queues a key.
   do not predict an actual attachment rate. `supported=false` can also
   mark a timing decision whose speed interval only partly overlaps
   the calibrated fit. `scenarios=0` means no comparison ran.
+
+## Phase 5.6 learning logs
+
+In `learning.csv`, `progress` describes the latest measured advance.
+`p_repeat`, `p_one`, `p_two` and `p_many` forecast the next one.
+`brier` scores the preceding prediction when a usable observation
+arrives. `noise` and `cross_offset` describe current scroll uncertainty
+and healing marker alignment. In shadow mode these fields and the
+action describe the candidate. Use `frames.csv` for actual input.
+
+`reference` is the ordinary shot recommendation. `ranking` explains
+the [first-action comparison](controller.md#phase-56-shot-decisions).
+`ranked=true` marks a decisive comparison. Compare `fire_value` and
+`wait_value` with `uncertainty` and the coverage fields in `flight.csv`.
+`short_coast=true` identifies the short descent forecast.
+
+For a release investigation, find the last nonempty `release_by_us`
+for that shot before the release. Subtract `observed_us` to measure
+the decision lead and `last_key_us` on the key-up row to measure the
+dispatch lead. The [live-35 example](results.md#live-35-healing-release)
+shows why the two differ.
+
+Check `change.disposition` in `attempt.json` and compare `change.next`
+with the next attempt's `change.parent`. `accepted` carries a validated
+update forward. `uncertain` retains the active model. `rollback` restores
+the original model. `terminal` ends the sequence. Use
+[saved batch replay](../phase-5.6/workflow.md#reproduce-a-saved-batch)
+to reproduce the entire sequence.
 
 ## Full-frame detector regression
 

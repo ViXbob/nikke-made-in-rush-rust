@@ -23,6 +23,28 @@ fn a_shared_endpoint_collects_each_item_once() {
     assert_eq!(o.utility() - start, 32.);
 }
 
+#[test]
+fn calibrated_score_uses_measured_payout_and_never_charges_a_boundary_twice() {
+    use crate::model::{Mode, ModelSnapshot};
+    let base = std::sync::Arc::new(ModelSnapshot::builtin().unwrap());
+    let mut learner = crate::control::learning::Online::new(base.clone(), Mode::Frozen);
+    let mut e = crate::control::belief::Estimate::default();
+    e.learned = Some(learner.observe(Frame::default(), &e, false));
+    let value = |kind| {
+        let s = Scene::fixture(&[mark(kind, 347, 571)]);
+        let world = World::new(&s, 600.);
+        let mut o = Outcome::initial(&s, e);
+        let before = o.projected_score(0.3);
+        world.travel(&mut o, 0., 0.1, None);
+        let first = o.projected_score(0.3);
+        world.travel(&mut o, 0.1, 0.3, None);
+        assert_eq!(o.projected_score(0.3), first);
+        first - before
+    };
+    assert_eq!(value(SILVER), 1.);
+    assert_eq!(value(GOLD), base.physics.gold / base.physics.silver);
+}
+
 fn span(kind: i32, left: i32, right: i32) -> Mark {
     Mark {
         left,

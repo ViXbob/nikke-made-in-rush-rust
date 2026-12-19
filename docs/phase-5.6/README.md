@@ -1,11 +1,15 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
-**Design proposal.** The objective is **700,000 points in one run**.
+**Design and acceptance criteria.** The objective is **700,000 points in one run**.
 [Phase 5.5](../phase-5.5/README.md) at checkpoint `02bb9f6` is the
 comparison baseline. The verified [training record](../play/results.md#training-record)
-remains 671,975. The model interfaces, automatic calibration tools and
-learning modes described here are proposed work. The existing
-[play commands](../PLAY.md) remain in effect.
+remains 671,975. See the [implementation and offline workflow](workflow.md)
+for the opt-in modes and the [live-35 checkpoint](../play/results.md#phase-56-training-results)
+for the measured results. The [remaining limits](workflow.md#current-limits)
+include incomplete action ranking and a healing release after hook exit.
+The existing [play commands](../PLAY.md) remain in effect.
+The sections below describe the complete design, including longer-term
+work on probability calibration and detector profiles.
 
 | Design question | Sections |
 | --- | --- |
@@ -43,13 +47,16 @@ without inheriting a held key, a pending shot or a release deadline.
 
 ## 2. Evidence and limits
 
-The local corpus through live-33 contains **47 complete automatic
-attempts and 404,661 frames**. Keep these two evaluation groups separate.
+The original Phase 5.5 comparison covers 47 attempts through live-33.
+The complete history through live-35 covers **53 automatic attempts
+and 464,064 frames**. Keep the evaluation groups separate.
 
 | Group | Attempts | Frames | Use |
 | --- | ---: | ---: | --- |
-| [Live-23 through live-32](../FIXTURES.md#required-files) | 44 | 375,651 | Fixed regression contract for both existing policies |
-| [Live-33](../../recordings/live-33/analysis/report.md) | 3 | 29,010 | Additional complete runs, already inspected and required for regression |
+| [Live-23 through live-32](../FIXTURES.md#required-files) | 44 | 375,651 | Fixed Phase 5, Phase 5.5 and online Phase 5.6 regressions |
+| [Live-33](../../recordings/live-33/analysis/report.md) | 3 | 29,010 | Phase 5.5 acceptance cases, also checked by the CLI tests |
+| [Live-34](../../recordings/live-34/analysis/report.md) | 3 | 27,406 | First batch profile and supplementary CLI tests |
+| [Live-35](../play/results.md#phase-56-training-results) | 3 | 31,997 | Version 2 batch and separate chronological replay |
 
 Check every subsequent complete run separately until it is formally
 admitted to the fixed suite. Retired manual and partial recordings are
@@ -607,6 +614,24 @@ Preserve live-31 run 4 frames 6444–6445 through a repeat during settling,
 plus successful neighboring transfers and Rush catches. Retain the
 [earlier swing cases](../phase-5.5/healing.md#acceptance-matrix)
 and the [full regression contract](../FIXTURES.md#how-the-regression-works).
+
+### Live-34 and live-35 review cases
+
+The [live-34 CLI tests](../../tests/integration/phase56.rs) exercise
+version 2 decisions on older recordings. A changed decision can be
+tested offline. Its effect on the game requires a new observation.
+
+| Run and frame | Evidence to check |
+| --- | --- |
+| Live-34 run 1, 3983 and 4106 | The earlier laser transfer and takeoff each advance one observation. |
+| Live-34 run 1, 7058–7063 | The repeated hook position adds no progress. Preserve the rising hook at 7060 and require measured settling. |
+| Live-34 run 2, 7587–7599 | Preserve released flight through the initial hidden observation. Only measured marker descent can support the subsequent healing transfer. |
+| Live-34 run 3, 7115 and 10582 | Keep the successful press at 7115. At 10582 the short descent supports one possible escape over a gap. |
+| Live-35 run 2, 10967–11025 | [Open recovery issue](../play/results.md#live-35-healing-release). The hook exits while the crosses are rising. Examine the lost hold at 10986 alongside successful releases and cases of genuine detachment. |
+
+Use [saved batch replay](workflow.md#reproduce-a-saved-batch) to reproduce
+the live-35 trace exactly. The early release is a failure to investigate
+when evaluating a future policy.
 
 ### Safety, faults and performance
 

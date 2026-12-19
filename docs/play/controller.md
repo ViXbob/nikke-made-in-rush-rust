@@ -48,7 +48,7 @@ the next observation, which starts a new search.
   or a hit that exhausts HP eliminates the route. A shield absorbs one
   hit. An unknown landing carries a penalty. Delaying a jump until its
   predicted landing disappears beyond a clipped gap cannot prove safety.
-- Weights use one silver coin as one unit. Gold earns two. A hit costs
+- The default policy uses one silver coin as one unit. Gold earns two. A hit costs
   10 HP and an extra 18 units. Chocolate restores up to 10 HP, valued at
   three units per HP recovered. A remaining shield is worth 24, a magnet
   12 and a fragment eight, rising to 30 for the fourth. Missing a viable
@@ -71,6 +71,35 @@ the next observation, which starts a new search.
   predicted hook within the calibrated range. Rush disables this extra
   reach. To use the extra reach with healing crosses, the controller
   requires the full gap and a calibrated hook even after a skipped tick.
+
+## Phase 5.6 shot decisions
+
+The [version 2 profile](../../src/model/default.json) estimates game
+progress from measured scroll. For a rising hook, the
+[tracker](../../src/control/belief.rs) compares distinct positions with
+the moving chandelier. A repeated image consumes time without adding
+another motion sample. After release, a recent healing pickup can
+briefly preserve the observed flight. Hidden poses alone can only
+support coasting. See the [live-34 examples](../phase-5.6/README.md#live-34-and-live-35-review-cases).
+
+For a supported descent over a fatal gap or an exposed laser, the
+[intercept calculation](../../src/control/planner/window/gap.rs) scores
+launching now and waiting for new evidence. Each delay includes the
+measured distribution of projectile response times. Core coverage counts
+well-supported interceptions with a modeled continuation. Possible
+coverage also includes uncertain contacts. Misses retain their weight.
+
+The [ranking](../../src/control/planner/rank.rs) can prefer a transfer,
+defer an ordinary shot or select a last resort when waiting leaves no
+plausible escape. Overlapping estimates retain the ordinary recommendation.
+An accepted first action constrains the beam for this observation only.
+Ground jumps, holds and releases still have separate rules.
+
+The calibrated score breaks ties after route utility and immediate
+launch priority. It values a gold coin at ten silver coins, counts each
+pickup once and accounts for HP drain and hazard proximity. The
+[learning logs](data.md#phase-56-learning-logs) distinguish a firm
+ranking from a decision made with incomplete evidence.
 
 ## Tracking through occlusion
 

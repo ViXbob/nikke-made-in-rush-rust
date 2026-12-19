@@ -10,9 +10,12 @@ deep-archive = []
 
 [dependencies]
 anyhow = "1"
+blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 windows-capture = "2.0.1"
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = [

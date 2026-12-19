@@ -67,6 +67,7 @@ fn launch(y: f64) -> (f64, f64, f64) {
 
 /// Simulate a straight outward segment, terminated before any snap to a
 /// settled hook. The slab solution is the union of consecutive tick sweeps.
+#[cfg(test)]
 pub(crate) fn intercept(
     lamp: (i32, i32),
     speed: f64,
@@ -75,16 +76,32 @@ pub(crate) fn intercept(
     first: f64,
     available: f64,
 ) -> Intercept {
+    project(lamp, speed, face, feet, first, available, None)
+}
+pub(crate) fn project(
+    lamp: (i32, i32),
+    speed: f64,
+    face: f64,
+    feet: f64,
+    first: f64,
+    available: f64,
+    learned: Option<crate::model::Profile>,
+) -> Intercept {
     let (dy, offset, rise) = launch(face);
     // The shoe line varies more than the face in a rotating pose.
     // Keep their joint estimate within the measured alignment error.
     let y = face + dy + 0.25 * (feet + offset - face - dy).clamp(-16., 16.);
     let step = speed / 60.;
+    let (offset, vx, vy) = learned.map_or((76., 38., rise), |p| {
+        // Preserve the conditional variation of the fitted angle. Recenter
+        // it with the observed outward increments of this calibration.
+        (p.launch_dx, p.hook_dx, rise + p.hook_dy - 28.)
+    });
     let origin = [
-        f64::from(ROOT_X + 76 - lamp.0) + step * first,
+        f64::from(ROOT_X - lamp.0) + offset + step * first,
         y - f64::from(lamp.1),
     ];
-    let travel = [38. + step, -rise];
+    let travel = [vx + step, -vy];
     let end = (available - first).min(7.);
     let mut result = Intercept::default();
     if end < 0.
@@ -121,7 +138,13 @@ pub(crate) fn intercept(
     // The first usable outbound center on measured gap transfers
     // ranged from Y 260 to 375. Do not extend the empirical launch region
     // merely because the infinite line would intersect the lamp.
-    if (260.0..=375.).contains(&y)
+    // A rotating sprite can place the projected first sample slightly
+    // above the visible training envelope. A measured rise residual
+    // supports a marginal crossing there, never a core one.
+    let upper_error = learned
+        .and_then(|p| p.measured)
+        .map_or(0., |fit| fit.outward_error[1]);
+    if (260. - upper_error..=375.).contains(&y)
         && let Some((at, _)) = segment(origin, travel, OUTER, end)
     {
         result.hit = Hit::Marginal;
@@ -129,6 +152,7 @@ pub(crate) fn intercept(
         // A swept-only crossing has less support than a measured tick
         // inside the inner region.
         if let Some((a, b)) = segment(origin, travel, CORE, end)
+            && y >= 260.
             && a.ceil() <= b
             && (311.0..=413.).contains(&face)
         {

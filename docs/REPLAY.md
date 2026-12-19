@@ -2,13 +2,18 @@
 
 [Build the CLI](../README.md#build-on-windows) and run these commands
 from the repository root. The examples use live-32 run 02 from the
-[44 complete live runs](FIXTURES.md). Replay requires CUDA and works
+[44 fixed live runs](FIXTURES.md). Replay requires CUDA and works
 with NIKKE closed. Choose a fresh path for every output.
 
 For [decision replay](PLAY.md#review-decisions-offline), pass the
 matching `frames.csv` with `--focus-log`. Automatic archives carry no
 manual Space events. The log provides the original focus flag and
 both clocks. Replay sends no input.
+
+For [Phase 5.6 batch replay](PLAY.md#phase-56-calibration-and-replay),
+use `replay-batch --journal recordings\live-35` to reproduce the sequence
+of attempts. Pin the matching `snapshot.json` when inspecting one run
+whose initial estimates came from an earlier attempt.
 
 ## Inspect a recording
 

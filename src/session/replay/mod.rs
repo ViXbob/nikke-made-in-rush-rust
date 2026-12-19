@@ -33,6 +33,11 @@ pub struct ReplayOptions {
     /// Use the Phase 5.5 policy for decision replay.
     #[arg(long, requires = "decisions")]
     phase55: bool,
+    #[command(flatten)]
+    learning: crate::model::Options,
+    /// Log Phase 5.6 forecasts and ranking separately, including a shadow proposal.
+    #[arg(long,requires_all=["phase56","decisions","focus_log"])]
+    learning_log: Option<PathBuf>,
     /// Original frames.csv for a live archive. Verify both clocks and read only focus.
     #[arg(long, requires = "decisions", value_name = "CSV")]
     focus_log: Option<PathBuf>,
@@ -84,6 +89,11 @@ pub struct ReplayOptions {
 }
 
 pub fn run(options: ReplayOptions) -> Result<()> {
+    ensure!(
+        options.learning.phase56.is_none()
+            || (options.decisions.is_some() && options.focus_log.is_some()),
+        "Phase 5.6 requires --decisions and the original --focus-log"
+    );
     let mut file = Replay::open(&options.file)?;
     let size = file.format.size;
     let cache = options

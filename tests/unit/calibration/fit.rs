@@ -1,0 +1,49 @@
+use super::*;
+
+#[test]
+fn one_bad_hud_reading_cannot_define_the_value_model() {
+    let rows = (1..=8)
+        .map(|k| {
+            let x = f64::from(k);
+            ResultCard {
+                session: 1,
+                run: k,
+                features: [x, x * x, 1.],
+                score: 100. * x + 50. * x * x + if k == 2 { 9000. } else { 5. },
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(payouts(&rows).unwrap(), [100., 50., 5.]);
+    assert!(payouts(&rows[..2]).is_err());
+}
+
+#[test]
+fn high_speed_coverage_counts_flights_and_their_worst_innovation() {
+    let point = Contact {
+        session: 30,
+        run: 3,
+        frame: 1,
+        landing: 15,
+        fast: true,
+        feet: 408,
+        ticks: 9.,
+        speed: 980.,
+    };
+    let other = Contact {
+        frame: 2,
+        ticks: 4.,
+        ..point
+    };
+    let third = Contact {
+        session: 31,
+        ..point
+    };
+    assert_eq!(
+        flights(&[point, other, third], [9., 6., 3., 1.], 1., true),
+        (2, 1)
+    );
+    assert_eq!(
+        flights(&[point, third], [9., 6., 3., 1.], 1., false),
+        (0, 0)
+    );
+}

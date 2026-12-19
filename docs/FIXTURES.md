@@ -3,8 +3,12 @@
 The regression set contains **44 complete automatic runs** from live-23
 through live-32. It covers **375,651 frames** at 960 × 740. Each run is
 replayed from frame zero through its final observation. The same CUDA
-detections feed a fresh Phase 5 and a fresh Phase 5.5 controller for each
-attempt. The tests run offline and send no input. The first pass saves
+detections feed fresh Phase 5, Phase 5.5 and online Phase 5.6 controllers.
+The [six live-33 and live-34 CLI checks](../tests/integration/phase56.rs) add
+56,416 frames, for **50 attempts and 432,067 frames** in the routine suite.
+The separate [Phase 5.6 comparison](phase-5.6/workflow.md#compare-and-reproduce)
+adds live-35 for **53 attempts and 464,064 frames**.
+The tests run offline and send no input. The first pass saves
 the detections locally for [faster controller checks](#scene-cache).
 
 ## Run the checks
@@ -18,7 +22,9 @@ The default release suite works without a `recordings/` directory.
 | Default tests, including the fixture inventory | `cargo test --release --locked` |
 | All 44 runs for controller iteration | `cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture` |
 | One session, for example live-32 | `cargo test --release --locked --lib control::live_runs::live_32 -- --ignored --exact --nocapture` |
-| Routine suite with warm scenes, all 44 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
+| Supplementary live-33 and live-34 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
+| Routine suite with all 50 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
+| Reproduce the three saved live-35 attempts and their model updates | `.\target\release\rush.exe replay-batch --journal recordings\live-35` |
 
 Use the all-44 command for controller development. The routine suite
 also exercises the archive writer, clip exporter, CLI and labeled CUDA
@@ -50,12 +56,13 @@ and saves normalized scenes and both timestamps. The
 [offline scene cache](../src/vision/cache.rs) uses one compressed
 file per attempt in `recordings/.cache/live-scenes/`. The 44 entries
 use about 29 MB. Git ignores them.
-Only the 44-run test harness writes these files. The original game
-recordings stay untouched.
+The test harness and [automatic importer](phase-5.6/workflow.md)
+can populate the cache. The importer also covers live-33 and later
+complete sessions. Both leave original recordings untouched.
 
 On a hit, the controller regression opens the archive and checks its layout. It uses
 the saved scenes instead of decoding the pixel stream. It always reads
-the original `frames.csv`, checks both clocks and replays both controllers
+the original `frames.csv`, checks both clocks and replays the controllers
 from scratch. It never caches focus, actions, controller state or test
 results. Every decision, safety check and expected correction still runs.
 
@@ -94,8 +101,10 @@ try {
 For each attempt provide `recordings/live-NN/run-RR/frames.rush` and the
 matching `frames.csv`. Session and run numbers use two digits. The
 [manifest and action expectations](../tests/unit/control/live/expectations.rs)
-list every attempt, its exact frame count and expected count of detected
-objects. Only the supplementary result-card test requires screenshots.
+list the 44 fixed attempts, exact frame counts and expected detection
+totals. Only the supplementary result-card test requires screenshots.
+To reproduce a saved batch, also retain the session's `runs.csv` and
+each attempt's `snapshot.json` and `attempt.json`.
 
 | Session | Attempts | Frames | Selected checks |
 | --- | --- | ---: | --- |
@@ -109,7 +118,12 @@ objects. Only the supplementary result-card test requires screenshots.
 | live-30 | 01–05 | 50,249 | Recovery after healing and the [record run](play/results.md#training-record) in attempt 03 |
 | live-31 | 01–05 | 52,630 | Early transfers, Rush timing and the first grapple during healing |
 | live-32 | 01–05 | 44,266 | Closing gaps, Rush exit, clipped hook, single and triple rabbits |
-| **Total** | **44** | **375,651** | **750,302 policy decisions** |
+| **Fixed suite** | **44** | **375,651** | Phase 5, Phase 5.5 and online Phase 5.6 |
+| live-33 | 01–03 | 29,010 | Separate checks for healing repeats, high speeds and side contact |
+| live-34 | 01–03 | 27,406 | Projectile after a repeat, laser timing, released flight, high-speed fallback and five successful rescues |
+| **Routine suite** | **50** | **432,067** | Fixed suite plus six CLI checks |
+| live-35 | 01–03 | 31,997 | [Saved batch](play/results.md#phase-56-training-results), accepted motion change and an early healing release at 10986 |
+| **Full history** | **53** | **464,064** | Separate chronological evaluation through live-35 |
 
 Keep these files and all exports under the Git-ignored `recordings/`
 directory. A fresh checkout needs the local archives to run ignored
@@ -121,14 +135,17 @@ tests. New sessions do not enter the fixed baseline automatically.
    count, zero-based frame numbers, both timestamps, monotonic ordering
    and end of the selected stream. It passes `focused` from the matching CSV row to
    each controller. Automatic archives have no manual Space samples.
-2. Both policies use the same scene. Check for overflow and compare the
+2. All policies use the same scene. Check for overflow and compare the
    whole-run detection total. For live-28 onward also check the per-frame
    object count and HUD. Earlier captures predate the current low-HP
    reader and hook search, so raw counts can differ from their logs.
-3. Compare each policy's action on every frame with the recorded action
+3. Compare Phase 5 and Phase 5.5 actions on every frame with the recorded action
    and the explicit, policy-specific corrections relative to the archived
    build. Check press, hold and release balance, maximum hold duration,
    target and speed evidence, suspension and the final stationary stop.
+   Check online Phase 5.6 for retained presses, balanced keys and matching
+   stops. Use [strict evaluation](phase-5.6/workflow.md#compare-and-reproduce)
+   to compare all four modes and track individual confirmations.
 4. [Earlier sessions](../tests/unit/control/transfer.rs) and
    [Phase 5.5 cases](../tests/unit/control/phase55.rs) add assertions
    about specific contacts, deadlines, hazards and missed opportunities.

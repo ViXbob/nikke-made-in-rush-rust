@@ -1,6 +1,7 @@
 //! Predict from a ground press or the first confirmed hook position.
 //! Distances use the 960 x 740 image. Time is in seconds, Y increases down.
 mod calibration;
+pub(crate) mod descent;
 mod fit;
 mod motion;
 mod observations;
@@ -111,6 +112,10 @@ fn forecast(speed: f64, hook: Option<f64>) -> Result<(Prediction, f64)> {
 
 pub(crate) fn trajectory(speed: f64, hook: Option<i32>) -> Option<(Prediction, f64)> {
     forecast(speed, hook.map(f64::from)).ok()
+}
+
+pub(crate) fn swing_supported(speed: f64) -> bool {
+    reference::SWING_SPEED.contains(&speed)
 }
 
 pub(crate) fn landing(speed: f64, hook: Option<i32>) -> Option<(f64, f64)> {

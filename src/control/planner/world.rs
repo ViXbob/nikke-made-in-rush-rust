@@ -12,13 +12,53 @@ pub(super) struct Outcome {
     shield: bool,
     fragments: i32,
     reward: f64,
+    damage: f64,
+    healing: f64,
+    hit_cost: f64,
+    value: Option<Value>,
     pub risk: f64,
     pub fatal: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Value {
+    seen: u128,
+    score: f64,
+    gold: f64,
+    hp: f64,
+    magnet: f64,
+    fragment: f64,
+    pickup: [f64; 2],
+    margin: [f64; 2],
+    drain: f64,
+    arrival_risk: f64,
 }
 
 impl Outcome {
     pub(super) fn initial(scene: &Scene, evidence: crate::control::belief::Estimate) -> Self {
         let mut o = Self::new(scene);
+        if let Some(m) = evidence.learned {
+            o.damage = m.profile.damage;
+            o.healing = m.profile.heal;
+            o.hit_cost = m.profile.hit_weight;
+            if let Some(fit) = m.profile.measured {
+                let p = m.profile;
+                o.value = Some(Value {
+                    seen: 0,
+                    score: 0.,
+                    gold: p.gold / p.silver,
+                    hp: fit.hp_silver,
+                    magnet: fit.magnet_silver,
+                    fragment: fit.rush_silver / 4.,
+                    pickup: fit.pickup_y,
+                    margin: std::array::from_fn(|i| {
+                        fit.hazard_lead[i] + (1. - fit.reliability(i == 1)) * p.hazard_margin
+                    }),
+                    drain: p.drain,
+                    arrival_risk: 0.,
+                });
+            }
+        }
         if evidence.policy.tracking {
             // Treat unsupported health as vulnerable to the next hit.
             o.hp = f64::from(
@@ -43,15 +83,30 @@ impl Outcome {
             shield: scene.find(BUBBLE).is_some(),
             fragments: scene.fragments.clamp(0, 3),
             reward: 0.,
+            damage: 10.,
+            healing: 10.,
+            hit_cost: 18.,
+            value: None,
             risk: 0.,
             fatal: false,
         }
     }
 
-    // Relative units, with one silver coin as the unit of reward. A heal
-    // earns its actual HP change only. A chocolate at full HP is worthless.
+    // Preserve the validated first-action and survival ordering. The
+    // calibrated score breaks ties between equally supported routes.
     pub fn utility(&self) -> f64 {
         self.reward + 3. * self.hp + if self.shield { 24. } else { 0. } - self.risk
+    }
+
+    pub fn projected_score(&self, t: f64) -> f64 {
+        self.value.map_or(0., |v| {
+            let shield = if self.shield { self.damage } else { 0. };
+            v.score + v.hp * ((self.hp - v.drain * t).max(0.) + shield - v.arrival_risk)
+        })
+    }
+
+    pub fn calibrated(&self) -> bool {
+        self.value.is_some()
     }
 
     fn touch(&mut self, kind: i32) {
@@ -60,7 +115,7 @@ impl Outcome {
             SILVER => self.reward += 1.,
             MAGNET => self.reward += 12.,
             SHIELD => self.shield = true,
-            CHOCOLATE => self.hp = (self.hp + 10.).min(100.),
+            CHOCOLATE => self.hp = (self.hp + self.healing).min(100.),
             FRAGMENT => {
                 self.fragments += 1;
                 self.reward += if self.fragments == 4 { 30. } else { 8. };
@@ -68,8 +123,8 @@ impl Outcome {
             GAP => self.fatal = true,
             LASER | OBSTACLE if self.shield => self.shield = false,
             LASER | OBSTACLE => {
-                self.hp -= 10.;
-                self.risk += 18.;
+                self.hp -= self.damage;
+                self.risk += self.hit_cost;
                 self.fatal |= self.hp <= 0.;
             }
             _ => {}
@@ -174,6 +229,12 @@ impl<'a> World<'a> {
             let hit = match m.kind {
                 GAP => path.is_none(),
                 LASER | OBSTACLE => {
+                    if let Some(v) = &mut outcome.value {
+                        let lead = v.margin[usize::from(m.kind == OBSTACLE)] / self.speed;
+                        if feet(from.max(e.enter - lead)) >= f64::from(m.top) {
+                            v.arrival_risk = outcome.damage;
+                        }
+                    }
                     let a = from.max(e.enter);
                     let b = to.min(e.exit);
                     [a, (a + b) / 2., b]
@@ -182,6 +243,20 @@ impl<'a> World<'a> {
                 }
                 _ => {
                     let dy = feet(e.enter) - f64::from(m.center().1);
+                    if let Some(v) = &mut outcome.value
+                        && v.seen & mask == 0
+                        && from <= e.enter
+                        && (v.pickup[0]..=v.pickup[1]).contains(&dy)
+                    {
+                        v.seen |= mask;
+                        v.score += match m.kind {
+                            GOLD => v.gold,
+                            SILVER => 1.,
+                            MAGNET => v.magnet,
+                            FRAGMENT => v.fragment,
+                            _ => 0.,
+                        };
+                    }
                     (-18.0..=74.0).contains(&dy)
                 }
             };
@@ -190,6 +265,9 @@ impl<'a> World<'a> {
                 // A single row of overlapping tables consumed one bubble
                 // in the live trace. Do not charge HP for each adjacent box.
                 if matches!(m.kind, LASER | OBSTACLE) {
+                    if let Some(v) = &mut outcome.value {
+                        v.arrival_risk = 0.;
+                    }
                     let same_contact = e.enter <= outcome.hit_until;
                     outcome.hit_until = outcome.hit_until.max(e.exit);
                     if same_contact {

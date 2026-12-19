@@ -220,7 +220,36 @@ impl Flight {
         }
 
         let ready = self.ready(now);
-        if grounded && self.launch.is_none() {
+        // During a damage blink the first two distinct supported poses
+        // can already consume the remaining takeoff lead. This cannot
+        // ground a flight or start a tap from a predicted hazard.
+        let urgent_beam = out.evidence.learned.is_some_and(|m| {
+            let Some(fit) = m.profile.measured else {
+                return false;
+            };
+            let lead = m.speed * (m.profile.tap_visibility_us + f64::from(m.interval_us)) * 1e-6;
+            !self.airborne
+                && out.evidence.blink
+                && !out.rush
+                && !out.shield
+                && estimate.is_some_and(|l| !l.clear)
+                && out.anchor.is_some()
+                && f.grounded()
+                && recent[1].grounded()
+                && !recent[0].grounded()
+                && f.hook.is_none()
+                && recent[1].hook.is_none()
+                && out.evidence.progress.is_some_and(|k| k > 0)
+                && f.support == recent[1].support
+                && scene.find(GAP).is_none()
+                && scene.objects().iter().any(|m| {
+                    m.kind == LASER
+                        && m.quality > 0
+                        && m.left > physics::ROOT_X
+                        && f64::from(m.left - physics::ROOT_X) <= lead + fit.hazard_lead[0]
+                })
+        });
+        if (grounded || urgent_beam) && self.launch.is_none() {
             let Some(v) = speed else {
                 return out.set(State::Running, Action::Wait, "measure-speed");
             };
@@ -337,10 +366,32 @@ impl Flight {
                 }
                 let advance = out.evidence.policy.timing && out.comparison.advance;
                 out.comparison.gap = gap;
-                let extra = gap.fire && !aligned && !closing && !advance;
+                let choice = planner::rank::choose(
+                    scene,
+                    &mut out,
+                    Action::Transfer,
+                    now - swing.fit_time,
+                    planner::rank::Reference {
+                        aligned,
+                        closing,
+                        advance,
+                        marker: healing,
+                    },
+                );
+                let extra = matches!(choice, Some("last-resort-transfer" | "intercept-transfer"));
+                if out
+                    .evidence
+                    .learned
+                    .is_some_and(|m| m.profile.measured.is_some())
+                {
+                    out.comparison.gap.fire = choice.is_some() && out.comparison.rank.ranked;
+                    if out.comparison.rank.ranked {
+                        out.comparison.gap.reason = out.comparison.rank.choice;
+                    }
+                }
                 if extra {
                     out.comparison.gap.selected = true;
-                    out.comparison.reason = gap.reason;
+                    out.comparison.reason = out.comparison.gap.reason;
                     out.comparison.advance = true;
                     out.comparison.now.lost = 1. - gap.now.possible;
                     out.comparison.wait.lost = 1. - gap.wait.possible;
@@ -348,7 +399,7 @@ impl Flight {
                     out.comparison.wait.fatal = out.comparison.wait.lost;
                     out.comparison.scenarios = 9;
                 }
-                let shot = (aligned || closing || advance || extra).then_some(Action::Transfer);
+                let shot = choice.map(|_| Action::Transfer);
                 if swing.prediction.is_some() && !healing {
                     out.plan = planner::airborne(
                         scene,
@@ -360,18 +411,9 @@ impl Flight {
                         None,
                     );
                 }
-                if shot.is_some() && out.plan.is_none_or(|p| p.now() == Action::Transfer) {
-                    let why = if extra {
-                        gap.reason
-                    } else if healing {
-                        "healing-transfer"
-                    } else if closing {
-                        "closing-transfer"
-                    } else if advance && !aligned {
-                        "window-transfer"
-                    } else {
-                        "next-chandelier"
-                    };
+                if let Some(why) = choice
+                    && out.plan.is_none_or(|p| p.now() == Action::Transfer)
+                {
                     return self.press(out, Action::Transfer, why);
                 }
             }
@@ -386,15 +428,30 @@ impl Flight {
             );
         }
         if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
-            let shot =
-                route::grapple_ready(x, tracked_y, v, elapsed, out.rush).then_some(Action::Grapple);
-            out.plan = planner::airborne(scene, out, v, elapsed, None, shot, None);
-            if shot.is_some() && out.plan.is_none_or(|p| p.now() == Action::Grapple) {
-                let reason = if f.feet.is_none() {
-                    "blink-grapple"
-                } else {
-                    "chandelier"
-                };
+            let choice = planner::rank::choose(
+                scene,
+                &mut out,
+                Action::Grapple,
+                elapsed,
+                planner::rank::Reference {
+                    aligned: route::grapple_ready(x, tracked_y, v, elapsed, scene.rush > 0),
+                    closing: false,
+                    advance: false,
+                    marker: f.feet.is_none(),
+                },
+            );
+            out.plan = planner::airborne(
+                scene,
+                out,
+                v,
+                elapsed,
+                None,
+                choice.map(|_| Action::Grapple),
+                None,
+            );
+            if let Some(reason) = choice
+                && out.plan.is_none_or(|p| p.now() == Action::Grapple)
+            {
                 return self.press(out, Action::Grapple, reason);
             }
         }

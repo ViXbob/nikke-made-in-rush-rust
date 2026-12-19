@@ -261,22 +261,24 @@ and nearby objects through brief detection gaps and estimate the risk
 of missing a transfer while waiting for another frame. The designs for
 [intercepting a chandelier](phase-5.5/transfers.md) and
 [recovering a swing during healing](phase-5.5/healing.md) build on the
-[latest recorded results](play/results.md#phase-55-training-results).
+[Phase 5.5 results](play/results.md#phase-55-training-results).
 
 ### Phase 5.6 — Data-driven calibration and learning across attempts
 
-The [Phase 5.6 design](phase-5.6/README.md) proposes fitting a versioned
-model offline, adapting estimates within each attempt and passing
-validated timing and uncertainty adjustments between attempts in one
-authorized batch. Every attempt starts with a fresh controller and
-input gate. A common planner compares firing, waiting and coasting.
+The [Phase 5.6 workflow](phase-5.6/workflow.md) fits a versioned model
+offline. The controller adapts estimates within each attempt and can
+pass validated timing, scroll error and marker alignment updates between
+attempts in one authorized batch. Every attempt starts with a fresh
+controller and input gate. The [shot comparison](play/controller.md#phase-56-shot-decisions)
+can advance or defer a transfer over a gap or exposed laser.
 
-Start in shadow mode. Keep the [44-run regression suite](FIXTURES.md)
-and check the three live-33 runs separately. The
-[acceptance cases](phase-5.6/README.md#11-required-validation-and-acceptance-cases)
-cover repeated images, healing, high-speed landings and hook identity.
-Require reproducible decisions, bounded updates and rollback before
-enabling learning in live play.
+Keep the [44 fixed runs](FIXTURES.md) and six supplementary CLI checks.
+Evaluate newer complete sessions separately. The [live-35 checkpoint](play/results.md#phase-56-training-results)
+demonstrated a motion update and exact replay across three attempts.
+The [open recovery case](play/results.md#live-35-healing-release) is a
+confirmed swing released early during healing. Further work includes
+ranking all legal actions together and validating the fitted rewards
+before giving them priority over established route choices.
 
 ### Phase 6 — High-score optimization
 

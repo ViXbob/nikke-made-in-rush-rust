@@ -217,7 +217,54 @@ impl Flight {
         let (x, y) = f.hook?;
         // Observed chandelier centers were -73 to +65 px from the hook.
         let lamp = f.anchor?;
-        if y.abs_diff(288) > 2 || lamp.abs_diff(x) > 75 {
+        // A side contact can have a stable offset beyond the usual
+        // center tolerance. Two measured moving components may preserve
+        // a pending hold. Only the existing settling test can latch it.
+        let side_contact = self.evidence.learned.is_some_and(|m| {
+            let p = m.profile;
+            action == Action::Transfer
+                && b.t >= start
+                && !self.evidence.ambiguous
+                && scene
+                    .objects()
+                    .iter()
+                    .filter(|m| m.kind == crate::vision::kind::ANCHOR)
+                    .count()
+                    == 1
+                && scene
+                    .find(crate::vision::kind::HOOK)
+                    .is_some_and(|h| f64::from(h.right - h.left) >= p.hook_width - p.scroll_error)
+                && b.hook.zip(b.anchor).is_some_and(|((u, v), l)| {
+                    let drift = f64::from((u - l).abs_diff(x - lamp));
+                    let attached = p.measured.map_or(drift <= p.hook_drift, |fit| {
+                        fit.contact(crate::model::measured::relative_motion(
+                            (u, v, l),
+                            (x, y, lamp),
+                        )) > 0.5
+                    });
+                    let row = |a: i32| (f64::from(a) - p.hook_row).abs() <= p.row_error;
+                    row(y)
+                        && row(v)
+                        && l > lamp
+                        && u > x
+                        && attached
+                        && f64::from((x - lamp).abs().max((u - l).abs()))
+                            <= p.hook_offset + p.hook_drift
+                })
+        });
+        let ordinary = self
+            .evidence
+            .learned
+            .filter(|m| m.profile.measured.is_some())
+            .map_or_else(
+                || y.abs_diff(288) <= 2 && lamp.abs_diff(x) <= 75,
+                |m| {
+                    (f64::from(y) - m.profile.hook_row).abs() <= m.profile.row_error
+                        && f64::from(lamp.abs_diff(x)) + m.profile.hook_width / 2.
+                            <= m.profile.hook_offset
+                },
+            );
+        if !ordinary && !side_contact {
             return None;
         }
         let visible = |p: &Frame| p.face.is_some() && p.feet.is_some();

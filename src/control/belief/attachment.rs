@@ -45,6 +45,7 @@ struct Contact {
 
 #[derive(Default)]
 pub(super) struct Attachment {
+    pub(super) contact_bounds: Option<(f64, f64, f64)>,
     last: Option<Contact>,
     times: [Option<f64>; 3],
     exited: bool,
@@ -68,8 +69,13 @@ impl Attachment {
             if let Some(hook) = mark
                 && let Some(x) = f.anchor
                 && hook.left > EDGE
-                && hook.center().0.abs_diff(x) <= 75
-                && hook.center().1.abs_diff(288) <= 2
+                && self.contact_bounds.map_or_else(
+                    || hook.center().0.abs_diff(x) <= 75 && hook.center().1.abs_diff(288) <= 2,
+                    |(reach, row, slack)| {
+                        f64::from(hook.center().0.abs_diff(x)) <= reach
+                            && (f64::from(hook.center().1) - row).abs() <= slack
+                    },
+                )
             {
                 self.last = Some(Contact {
                     lamp: x,

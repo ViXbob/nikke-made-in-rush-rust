@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use super::damage::{ClipOptions, Clips};
 use super::restart::Button;
 use crate::control::{Decision, fresh};
+use crate::model::batch::Audit;
 use crate::physics::REFERENCE;
 use crate::recording::Packet;
 use crate::session::{archive::Archive, csv};
@@ -79,6 +80,7 @@ pub(super) struct Frame {
     pub armed: bool,
     pub last_key: Option<Change>,
     pub decision: Decision,
+    pub learning: Option<Decision>,
     pub scene: Scene,
     pub packet: Option<Packet>,
 }
@@ -267,7 +269,7 @@ impl Frame {
 }
 
 pub(super) struct Writer {
-    annotations: JoinHandle<Result<()>>,
+    annotations: JoinHandle<Result<Audit>>,
     archive: Option<Archive>,
 }
 
@@ -284,6 +286,7 @@ impl Writer {
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
         let trace_path = dir.join("diagnostics.csv");
         let flight_path = dir.join("flight.csv");
+        let learn_path = dir.join("learning.csv");
         let mut clips = options
             .enabled()
             .then(|| Clips::new(dir, options))
@@ -305,6 +308,8 @@ impl Writer {
                 let mut tracker = Tracker::default();
                 let mut trace = None;
                 let mut flight = None;
+                let mut learn = None;
+                let mut audit = Audit::default();
                 let mut count = 0;
                 let mut marks = 0;
                 for mut frame in rx {
@@ -323,6 +328,27 @@ impl Writer {
                     if count == 0 && frame.decision.evidence.policy.tracking {
                         trace = Some(csv::create(&trace_path, csv::DIAGNOSTICS)?);
                         flight = Some(csv::create(&flight_path, FLIGHT)?);
+                    }
+                    if let Some(d) = frame.learning {
+                        if count == 0 {
+                            learn = Some(csv::create(&learn_path, csv::LEARNING)?);
+                        }
+                        if let Some(log) = &mut learn {
+                            csv::write_learning(
+                                log,
+                                count,
+                                frame.capture_us,
+                                frame.observed_us,
+                                &d,
+                            )?;
+                        }
+                        audit.push(count, frame.capture_us, frame.observed_us, &d)?;
+                        audit.tape.push(
+                            &frame.scene,
+                            frame.capture_us,
+                            frame.observed_us,
+                            frame.focused,
+                        );
                     }
                     if let Some(log) = &mut flight {
                         frame.write_flight(log, count)?;
@@ -363,8 +389,11 @@ impl Writer {
                 if let Some(clips) = clips {
                     clips.finish()?;
                 }
+                if let Some(mut log) = learn {
+                    log.flush()?;
+                }
                 println!("Saved {count} annotated frames and {marks} objects.");
-                Ok(())
+                Ok(audit)
             })?;
         Ok((
             tx,
@@ -375,7 +404,7 @@ impl Writer {
         ))
     }
 
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(self) -> Result<Audit> {
         // Drain both queues even if one writer failed. Report the original
         // archive error before a secondary channel-disconnected error.
         let result = self.annotations.join();

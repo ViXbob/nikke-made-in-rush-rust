@@ -166,6 +166,22 @@ across all classified motions. The built-in predictor uses the ranges
 observed for completed flights, rounded outward to 508–878 px/s for jumps
 and 584–977 px/s for grapples. It rejects extrapolation beyond these ranges.
 
+### Short descent in Phase 5.6
+
+The full swing fit can be valid at attachment and lose support as
+speed increases. The [controller](play/controller.md#phase-56-shot-decisions)
+checks the current speed and independently evaluates the
+[short descent](../src/physics/descent.rs). It uses three distinct
+poses with measured lamp travel and a calibrated time to floor for the
+current foot height. The version 2 profile covers measured descents
+up to 1,002.90 px/s. When the estimates disagree, the landing interval
+widens to cover both forecasts.
+
+The short estimate applies to a descending flight only. The full
+`predict` command keeps the 977 px/s swing limit. See the
+[calibration workflow](phase-5.6/workflow.md#version-2-observations)
+for release and projectile evidence.
+
 ## Decisions and limits
 
 - **Space sequence.** All 65 observed jump-to-hook transitions used a

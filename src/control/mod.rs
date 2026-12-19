@@ -4,6 +4,7 @@ mod belief;
 mod blink;
 mod flight;
 mod history;
+pub(crate) mod learning;
 mod planner;
 mod route;
 
@@ -108,6 +109,7 @@ impl Decision {
 
 #[derive(Default)]
 pub(crate) struct Controller {
+    online: Option<Box<learning::Online>>,
     policy: Policy,
     belief: belief::Belief,
     scroll: Scroll,
@@ -216,7 +218,7 @@ impl Controller {
             self.history.reset_pose();
         }
         let estimate = self.history.observe(&mut frame, shield);
-        let evidence = if self.policy.active()
+        let mut evidence = if self.policy.active()
             && !stale
             && frame.active
             && scene.overflow == 0
@@ -228,6 +230,15 @@ impl Controller {
         } else {
             belief::Estimate::default()
         };
+        if let Some(estimator) = &mut self.online {
+            if evidence.policy.active()
+                && (scene.find(FLOOR).is_some() || scene.find(GAP).is_some())
+            {
+                evidence.learned = Some(estimator.observe(frame, &evidence, scene.rush > 0));
+            } else {
+                estimator.reset();
+            }
+        }
         self.flight.evidence = evidence;
         if evidence.policy.tracking
             && evidence.exit
@@ -361,6 +372,33 @@ impl Controller {
             }
             None => {}
         }
+        // Finish an owned tap through a short flash. A rising measured
+        // face, foot or cross is required. Never synthesize a launch.
+        if let (Some(m), Some((Action::Jump, start))) = (evidence.learned, self.flight.held)
+            && frame.hook.is_none()
+            && scene.hp > 0
+            && !out.rush
+            && frame.t - start <= (m.profile.tap_visibility_us + m.repeat_us as f64) * 1e-6
+            && (frame.healing_y.is_some() || evidence.blink)
+        {
+            let prev = self.recent[1];
+            let rising = frame.face.zip(prev.face).is_some_and(|(a, b)| a.1 < b.1)
+                || frame.feet.zip(prev.feet).is_some_and(|(a, b)| a.1 < b.1)
+                || frame.healing_y.zip(prev.healing_y).is_some_and(|(a, b)| {
+                    a < b && f64::from(a.abs_diff(b)) <= m.profile.cross_step
+                });
+            let rising_face = evidence.blink
+                && frame.face.is_some_and(|(_, y)| y < 525)
+                && !self.flight.laser_jump;
+            if rising
+                || rising_face
+                || ((self.flight.airborne || evidence.blink)
+                    && evidence.progress == Some(0)
+                    && m.recent(frame.t - prev.t))
+            {
+                return self.flight.jump_tap(out, start);
+            }
+        }
         if let Some((Action::Jump, start)) = self.flight.held
             && self.flight.airborne
             && scene.hp > 0
@@ -436,6 +474,9 @@ impl Controller {
         // Damage flashes hide Ade while terrain keeps moving. Scroll
         // expires old samples itself. Require a fresh pose after every loss.
         if reason != "lost-player" {
+            if let Some(estimator) = &mut self.online {
+                estimator.reset();
+            }
             self.scroll = Scroll::default();
             self.belief = belief::Belief::default();
             self.history = history::History::default();

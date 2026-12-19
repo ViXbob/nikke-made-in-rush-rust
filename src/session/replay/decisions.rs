@@ -6,14 +6,15 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
-use crate::control::{Action, Controller, Decision, Policy, State};
+use crate::control::{Action, Controller, Decision, Policy, State, learning::Player};
 use crate::physics::{self, Frame, Press};
 use crate::recording::{self, Sample};
 use crate::session::{csv, p99};
 use crate::vision::{Scene, Size};
 
 pub(super) struct Decisions {
-    policy: Controller,
+    policy: Player,
+    learned_trace: Option<BufWriter<File>>,
     shadow: Option<Controller>,
     trace: Option<BufWriter<File>>,
     focus: Option<Vec<(u64, u64, bool)>>,
@@ -36,6 +37,12 @@ impl Decisions {
             "decisions require the calibrated 960 x 740 layout"
         );
         let focus = options.focus_log.as_deref().map(read_focus).transpose()?;
+        let loaded = options.learning.load()?.zip(options.learning.phase56);
+        let learned_trace = options
+            .learning_log
+            .as_deref()
+            .map(|path| csv::create(path, csv::LEARNING))
+            .transpose()?;
         let trace = options
             .diagnostics
             .as_deref()
@@ -43,7 +50,14 @@ impl Decisions {
             .transpose()?;
         let mut policy = Policy::predictive(options.phase55);
         policy.shadow = trace.is_some() && !options.phase55;
-        let shadow = (trace.is_some() && options.phase55).then(|| {
+        let shadow = (trace.is_some()
+            && (options.phase55
+                || (loaded.is_some()
+                    && options.learning.phase56 != Some(crate::model::Mode::Shadow))))
+        .then(|| {
+            if loaded.is_some() {
+                return Controller::new(Policy::predictive(true));
+            }
             Controller::new(Policy {
                 shadow: true,
                 ..Policy::default()
@@ -56,7 +70,8 @@ impl Decisions {
             csv::PLAN
         )?;
         Ok(Self {
-            policy: Controller::new(policy),
+            policy: Player::new(policy, loaded),
+            learned_trace,
             trace,
             shadow,
             focus,
@@ -88,11 +103,20 @@ impl Decisions {
             sample.space.is_some()
         };
         let start = Instant::now();
-        let mut d = self
-            .policy
-            .step(scene, sample.timestamp_us, sample.observed_us, focused);
+        let (mut d, candidate) =
+            self.policy
+                .step(scene, sample.timestamp_us, sample.observed_us, focused);
         d.timing_us[1] = start.elapsed().as_micros() as u64;
         self.control_us.push(d.timing_us[1]);
+        if let Some(log) = &mut self.learned_trace {
+            csv::write_learning(
+                log,
+                i,
+                sample.timestamp_us,
+                sample.observed_us,
+                candidate.as_ref().unwrap_or(&d),
+            )?;
+        }
         if let Some(log) = &mut self.trace {
             let prior = self
                 .shadow
@@ -104,7 +128,7 @@ impl Decisions {
                 sample.timestamp_us,
                 sample.observed_us,
                 &d,
-                prior.as_ref(),
+                candidate.as_ref().or(prior.as_ref()),
             )?;
         }
         if d.action.press() {
@@ -203,6 +227,9 @@ impl Decisions {
     }
 
     pub fn finish(mut self) -> Result<()> {
+        if let Some(log) = &mut self.learned_trace {
+            log.flush()?;
+        }
         if let Some(log) = &mut self.trace {
             log.flush()?;
         }

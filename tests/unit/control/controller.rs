@@ -15,6 +15,8 @@ mod phase55_gap;
 mod phase55_recovery;
 #[path = "phase55/timing.rs"]
 mod phase55_timing;
+#[path = "phase56.rs"]
+mod phase56;
 #[path = "routes.rs"]
 mod routes;
 #[path = "rush.rs"]

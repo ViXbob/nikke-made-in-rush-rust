@@ -16,6 +16,7 @@ pub(crate) struct Score {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
+    pub rank: super::rank::Ranking,
     pub gap: gap::Assessment,
     pub now: Score,
     pub wait: Score,

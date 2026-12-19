@@ -11,7 +11,8 @@ nikke-coin-rush-rust/
 ├── build.rs           # Compile native bridges and embed CUDA PTX
 ├── docs/              # Guides, calibration results and plan
 │   ├── play/          # Controller, logs and historical results
-│   └── phase-5.5/     # Tracking, transfers and healing designs
+│   ├── phase-5.5/     # Tracking, transfers and healing designs
+│   └── phase-5.6/     # Calibration, validation and batch learning
 ├── kernels/           # CUDA kernels and shared detection layout
 ├── native/            # D3D11/CUDA interop and Windows video rendering
 ├── recordings/        # Local gameplay, annotated replays and CSV exports
@@ -20,6 +21,8 @@ nikke-coin-rush-rust/
 │   ├── lib.rs         # Shared library entry point
 │   ├── session/       # Capture, replay, guarded live play and export
 │   ├── control/       # Movement states, route timing and beam search
+│   ├── calibration/   # Automatic archive import, fitting and matched replay
+│   ├── model/         # Validated snapshots and bounded batch updates
 │   ├── capture.rs     # Window selection, D3D11 frames and timestamps
 │   ├── space.rs       # Focused Space events
 │   ├── recording.rs   # Recording format, reader and writer
@@ -37,8 +40,9 @@ nikke-coin-rush-rust/
 ### Controller modules
 
 [Live play](../src/session/play.rs) and [decision replay](../src/session/replay/decisions.rs)
-call the same `Controller::step`. Use this map to find the code behind
-a [decision reason](play/controller.md).
+use the same [policy runner](../src/control/learning.rs). It runs the active
+controller and, in shadow mode, a separate candidate. Use this map to
+find the code behind a [decision reason](play/controller.md).
 
 | Responsibility | Source |
 | --- | --- |
@@ -52,6 +56,9 @@ a [decision reason](play/controller.md).
 | State estimates, motion cadence and object association | [belief.rs](../src/control/belief.rs) · [cadence.rs](../src/control/belief/cadence.rs) · [objects.rs](../src/control/belief/objects.rs) |
 | Takeoff, clearance and alignment checks | [route.rs](../src/control/route.rs) |
 | Beam search, route costs and transfer windows | [planner.rs](../src/control/planner.rs) · [world.rs](../src/control/planner/world.rs) · [window.rs](../src/control/planner/window.rs) |
+| Short descent, interception and first-action ranking | [descent.rs](../src/physics/descent.rs) · [gap.rs](../src/control/planner/window/gap.rs) · [rank.rs](../src/control/planner/rank.rs) |
+| Reviewed measurements and offline profile | [reviewed.rs](../src/calibration/reviewed.rs) · [fit.rs](../src/calibration/fit.rs) · [default.json](../src/model/default.json) |
+| Batch updates, validation and replay | [batch.rs](../src/model/batch.rs) · [validation.rs](../src/model/validation.rs) · [evaluate.rs](../src/calibration/evaluate.rs) |
 | Keyboard ownership and emergency release | [keyboard.rs](../src/session/play/keyboard.rs) |
 
 ## Run the tests
@@ -103,11 +110,16 @@ cargo test --release --locked --lib control::tests::phase55_
 
 ## Local recordings
 
-The [fixture catalog](FIXTURES.md) describes the 44 retained live runs
+The [fixture catalog](FIXTURES.md) describes the 44 fixed live runs
 and the supplementary checks. The [shared runner](../tests/unit/control/live.rs)
 always starts at the first frame. Each [listed attempt](../tests/unit/control/live/expectations.rs)
-uses its original `frames.rush` and `frames.csv` to check both controllers.
-The suite fails on a missing attempt or clock mismatch.
+uses its original `frames.rush` and `frames.csv` to check three controllers.
+The [supplementary CLI tests](../tests/integration/phase56.rs) cover the
+six live-33 and live-34 attempts. The separate
+[Phase 5.6 workflow](phase-5.6/workflow.md#compare-and-reproduce) compares
+all 53 attempts through live-35 in chronological order. Check a saved
+session directly with `replay-batch --journal recordings\live-35`.
+The suite fails on a missing required attempt or clock mismatch.
 
 ```powershell
 cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture

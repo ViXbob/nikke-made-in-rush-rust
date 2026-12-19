@@ -136,3 +136,66 @@ pub(super) fn write_diagnostics(
     )?;
     Ok(())
 }
+
+// Kept separate so the Phase 5.5 schema and existing exports stay stable.
+pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk";
+
+pub(super) fn write_learning(
+    out: &mut impl Write,
+    index: usize,
+    capture: u64,
+    observed: u64,
+    d: &crate::control::Decision,
+) -> Result<()> {
+    let m = d.evidence.learned;
+    let e = m.and_then(|p| p.event);
+    let r = d.comparison.rank;
+    let g = d.comparison.gap;
+    write!(
+        out,
+        "{index},{capture},{observed},{:?},{},{},",
+        d.action,
+        d.reason,
+        d.deadline
+            .map(|t| ((t * 1e6).round() as u64).to_string())
+            .unwrap_or_default()
+    )?;
+    if let Some(e) = e {
+        write!(out, "{},{},{},", e.row, e.step, e.dt_us)?;
+    } else {
+        write!(out, ",,,")?;
+    }
+    if let Some(m) = m {
+        write!(
+            out,
+            "{},",
+            m.brier.map(|v| v.to_string()).unwrap_or_default()
+        )?;
+        for p in m.cadence {
+            write!(out, "{p:.8},")?;
+        }
+        write!(
+            out,
+            "{},{:.4},{:.4},{:.4},",
+            m.repeat_us, m.speed, m.noise, m.cross_offset
+        )?;
+    } else {
+        write!(out, ",,,,,,,,,")?;
+    }
+    writeln!(
+        out,
+        "{},{},{},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{:.4}",
+        r.reference.unwrap_or(""),
+        r.choice,
+        r.ranked,
+        r.now,
+        r.wait,
+        r.uncertainty,
+        g.short,
+        g.now.unknown,
+        g.wait.unknown,
+        r.coast,
+        r.points_at_risk
+    )?;
+    Ok(())
+}

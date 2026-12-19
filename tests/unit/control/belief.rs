@@ -268,6 +268,77 @@ fn out_of_band_object_needs_an_existing_shot_and_a_plausible_path() {
 }
 
 #[test]
+fn projectile_uses_measured_travel_across_a_repeat_but_rejects_clutter() {
+    let model = std::sync::Arc::new(crate::model::ModelSnapshot::builtin().unwrap());
+    let mut online = crate::control::learning::Online::new(model, crate::model::Mode::Online);
+    let forecast = online.observe(pose(0, 377), &Estimate::default(), false);
+    for case in [
+        "coherent",
+        "ambiguous",
+        "stale",
+        "wrong speed",
+        "wrong slope",
+        "no shot",
+        "no lamp",
+    ] {
+        let mut tracker = Belief::default();
+        let mut flight = Flight {
+            held: Some((Action::Transfer, 1.)),
+            ..Default::default()
+        };
+        flight.evidence.learned = Some(forecast);
+        for (dt, x, y, lamp) in [
+            (31693, 377, 298, 566),
+            (52561, 453, 244, 537),
+            (63727, 453, 244, 537),
+            (84042, 491, 218, 522),
+        ] {
+            let last = dt == 84042;
+            let mut f = pose(0, x);
+            f.t = 1. + f64::from(dt) * 1e-6;
+            f.motion.speed = Some(717.);
+            f.anchor = Some(lamp);
+            let mut y = y;
+            if last {
+                match case {
+                    "ambiguous" => flight.evidence.ambiguous = true,
+                    "stale" => f.t += 0.10,
+                    "wrong speed" => f.motion.speed = Some(450.),
+                    "wrong slope" => y = 198,
+                    "no shot" => flight.held = None,
+                    "no lamp" => f.anchor = None,
+                    _ => {}
+                }
+            }
+            let scene = Scene::fixture(&[
+                Mark {
+                    kind: HOOK,
+                    left: x - 17,
+                    right: x + 18,
+                    top: y - 16,
+                    bottom: y + 17,
+                    ..Default::default()
+                },
+                Mark {
+                    kind: ANCHOR,
+                    left: lamp - 5,
+                    right: lamp + 6,
+                    top: 282,
+                    bottom: 293,
+                    ..Default::default()
+                },
+            ]);
+            let (latch, _, projectile) = tracker.observe_hook(&scene, &mut f, &flight, true);
+            assert!(!latch);
+            if last {
+                assert_eq!(f.hook.is_some(), case == "coherent", "{case}");
+                assert_eq!(projectile, case == "coherent", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn absent_measurements_decay_faster_in_clear_view_and_expire() {
     assert!(missed(0.9, 0.1) > missed(0.9, 0.95));
     assert!(missed(1., 1.).is_finite());

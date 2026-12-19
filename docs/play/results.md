@@ -11,6 +11,52 @@ batch and the latest commit can have lower scores. The [session log](../../recor
 and [result card](../../recordings/live-30/analysis/run-04/result-before-start.png)
 are local. The card is saved at the start of the following attempt.
 
+## Phase 5.6 training results
+
+Both batches used one elevated process each, three verified training
+restarts and no score cutoff. [Live-34](../../recordings/live-34/analysis/report.md)
+used the first profile and scored 396,755, 302,295 and **513,360**.
+It accepted a timing change after run 1 and rolled back after run 2.
+
+[Live-35](../../recordings/live-35/runs.csv) used the
+[version 2 profile](../../src/model/default.json) in `--phase56 batch` mode.
+Its best score was **536,805**, below the [record](#training-record).
+This checkpoint preserves the experiment and its open recovery case.
+
+| Run | Verified score | Frames | Confirmed shots while held | Processing p99 while armed | Change for next run |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [1](../../recordings/live-35/run-01/attempt.json) | 488,775 | 10,787 | 95 / 95 | 2.647 ms | Accepted scroll error update |
+| [2](../../recordings/live-35/run-02/attempt.json) | **536,805** | 11,285 | 103 / 103 | 2.687 ms | Kept the current model |
+| [3](../../recordings/live-35/run-03/attempt.json) | 434,810 | 9,925 | 84 / 84 | 2.974 ms | Batch complete |
+
+The three archives contain 31,997 frames and 601,597 detections. The
+gate recorded 498 presses and 498 releases. All attempts ended on
+stationary screens with Space up. Across 31,530 armed observations,
+the p99 of `processed_us - observed_us` was 2.798 ms with recording
+enabled. [Chronological replay](../phase-5.6/workflow.md#reproduce-a-saved-batch)
+reproduced each decision trace and update.
+
+Run 1's scroll error estimate fell from 2.2641 to 2.2424 px after
+validation on 40 later blocks. Runs 2 and 3 started with the same
+updated model. Timing and healing alignment stayed unchanged.
+Three attempts cannot establish a score gain from learning.
+
+### Live-35 healing release
+
+The controller confirmed all 282 shots, but one confirmed swing ended
+early. In [run 2](../../recordings/live-35/run-02/flight.csv), HP rose
+from 21 to 31 at frame 10967. The hook clipped at X 223 on frame 10984,
+repeated on 10985 and left view at 10986. The healing marker was still
+rising over a laser. The controller chose `Release / lost-player`
+254.311 ms before the scheduled deadline. The gate sent key-up
+252.393 ms early. HP fell from 30 to 20 at 11025.
+
+The [clip](../../recordings/live-35/run-02/healing-010967.rush) contains
+both events. The recorded frames cannot establish whether holding longer
+would have prevented damage. The later `lost-player` releases at 11098
+and 11147 ended jump taps. Keep those separate when reviewing the
+[recovery cases](../phase-5.6/README.md#live-34-and-live-35-review-cases).
+
 ## Phase 5.5 training results
 
 | Session | Best run | Verified score | What to inspect |
@@ -46,7 +92,7 @@ These three recordings remain separate from the fixed 44-run suite.
 
 ## Replay results
 
-The [regression suite](../FIXTURES.md) checks 44 complete live runs.
+The [fixed regression suite](../FIXTURES.md) checks 44 complete live runs.
 At the historical baseline `8e1226a`, the two policies produced the
 following decisions on the same 375,651 observations.
 

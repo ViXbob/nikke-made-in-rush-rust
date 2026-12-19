@@ -1,5 +1,6 @@
 //! Offline replay of the normalized scenes produced by the regression suite.
-//! Only tests write cache files. No focus, actions or controller state are cached.
+//! Only the regression and calibration importers write cache files.
+//! No focus, actions, learned parameters or controller state are cached.
 use super::{Edge, Mark, Scene};
 use crate::recording::Sample;
 use anyhow::{Context, Result, ensure};
@@ -40,10 +41,14 @@ static PIPELINE: LazyLock<u64> = LazyLock::new(|| {
     fingerprint(inputs)
 });
 
+pub(crate) fn detector_id() -> u64 {
+    *PIPELINE
+}
+
 fn identity(archive: &Path) -> Result<u64> {
     let meta = archive.metadata()?;
     Ok(fingerprint((
-        *PIPELINE,
+        detector_id(),
         archive,
         meta.len(),
         meta.modified()?,
@@ -106,10 +111,13 @@ impl Cache {
             .then_some(data)
     }
 
-    #[cfg(test)]
     pub(crate) fn store(&self, data: &[u8]) -> Result<()> {
         use std::io::Write;
-        ensure!(Some(data.len()) == self.bytes, "invalid scene cache length");
+        ensure!(
+            self.bytes
+                .map_or(data.len() <= 64 * 1024 * 1024, |n| n == data.len()),
+            "invalid scene cache length"
+        );
         let payload = zstd::bulk::compress(data, 1)?;
         let tag = fingerprint((self.key, payload.as_slice())).to_le_bytes();
         fs::create_dir_all(self.path.parent().unwrap())?;
@@ -138,7 +146,6 @@ impl Cache {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn encode(dst: &mut Vec<u8>, capture: u64, observed: u64, s: &Scene) {
     dst.extend(capture.to_le_bytes());
     dst.extend(observed.to_le_bytes());

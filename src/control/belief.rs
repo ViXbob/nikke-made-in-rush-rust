@@ -26,6 +26,7 @@ pub(crate) enum Hook {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Estimate {
+    pub learned: Option<super::learning::Forecast>,
     pub support: attachment::Support,
     pub policy: Policy,
     pub progress: Option<u8>,
@@ -248,6 +249,44 @@ impl Belief {
                 let px = self.horizontal.at(f.t, 1800.);
                 let py = self.vertical.at(f.t, 1000.);
                 cost = (f64::from(x) - px.x).abs() as i32 + (f64::from(y) - py.x).abs() as i32;
+                // Outbound motion advances with the playfield. After a
+                // duplicate the last distinct sample may be several
+                // callbacks old even though only one game step elapsed.
+                let calibrated = flight
+                    .evidence
+                    .learned
+                    .is_some_and(|m| m.profile.measured.is_some());
+                let supported = if x > u
+                    && y < v
+                    && let Some(m) = flight.evidence.learned
+                    && let Some(fit) = m.profile.measured
+                    && let Some((before, lamp)) = last.anchor.zip(f.anchor)
+                    && before > lamp
+                    && !flight.evidence.ambiguous
+                    && scene.objects().iter().filter(|o| o.kind == ANCHOR).count() == 1
+                    && let Some(speed) = f.motion.speed.filter(|v| *v > 0.)
+                {
+                    let p = m.profile;
+                    let shift = f64::from(before - lamp);
+                    let ticks = (shift * 60. / speed).round().max(1.);
+                    let dx = (f64::from(x - u) - p.hook_dx * ticks).abs();
+                    let dy = (f64::from(v - y) - p.hook_dy * ticks).abs();
+                    let consistent = (shift - speed * ticks / 60.).abs()
+                        <= p.scroll_error * ticks.sqrt() + m.noise;
+                    cost = (dx + dy).round() as i32;
+                    let plausible = consistent
+                        && dx <= fit.outward_error[0] * ticks + p.scroll_error
+                        && dy <= fit.outward_error[1] * ticks;
+                    rising = plausible
+                        && age.is_some_and(|age| age <= 0.100)
+                        && x > u
+                        && y < v
+                        && x < lamp
+                        && last.t >= shot.map_or(f.t, |(_, t)| t);
+                    plausible
+                } else {
+                    !calibrated && cost <= 100
+                };
                 // A repeat may keep an observed shot alive for its original
                 // deadline. It must never count as another rising sample.
                 let repeated = (x, y) == (u, v)
@@ -256,7 +295,7 @@ impl Belief {
                     && elapsed <= 0.05
                     && f.anchor == last.anchor
                     && f.healing_y == last.healing_y;
-                if y < 238 && !repeated && (!rising || cost > 100) {
+                if y < 238 && !repeated && (!rising || !supported) {
                     continue;
                 }
             } else if y < 238 {
@@ -491,6 +530,15 @@ impl Belief {
                 .swing
                 .as_ref()
                 .and_then(|s| s.prediction.map(|(p, _)| (s.fit_time, p)));
+            self.attachment.contact_bounds = flight.evidence.learned.and_then(|m| {
+                m.profile.measured.map(|_| {
+                    (
+                        m.profile.hook_offset + m.profile.hook_drift,
+                        m.profile.hook_row,
+                        m.profile.row_error,
+                    )
+                })
+            });
             self.attachment.observe(scene, *frame, fit)
         } else {
             self.attachment = attachment::Attachment::default();
@@ -514,6 +562,7 @@ impl Belief {
             self.distinct = Some(*frame);
         }
         Estimate {
+            learned: None,
             support,
             policy,
             progress,
