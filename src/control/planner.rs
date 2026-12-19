@@ -399,9 +399,22 @@ pub(super) fn ground(scene: &Scene, d: Decision, speed: f64) -> Option<Plan> {
 // aligns at input time and would be too late one tick later.
 pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed: f64) -> bool {
     let [a, b, f] = *recent;
-    let (Some((_, first)), Some((_, prev)), Some((_, face)), Some(last)) =
-        (a.face, b.face, f.face, b.anchor)
-    else {
+    // Swing keeps the first timestamp of each distinct measurement. Never
+    // mix face and cross heights in the velocity estimate. Crosses alone
+    // require the entire gap, lamp approach and calibrated hook below.
+    let healing = f.face.is_none();
+    let heights = if healing {
+        if scene.hp <= 0
+            || recent.iter().any(|r| r.face.is_some() || r.feet.is_some())
+            || !route::healing_descent(scene, recent, Some(x))
+        {
+            return false;
+        }
+        recent.map(|r| r.healing_y)
+    } else {
+        recent.map(|r| r.face.map(|p| p.1))
+    };
+    let ([Some(first), Some(prev), Some(face)], Some(last)) = (heights, b.anchor) else {
         return false;
     };
     let dt = f.t - a.t;
@@ -425,9 +438,11 @@ pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed
     let (next_x, next_y) = project(INPUT_DELAY + TICK);
     // Within normal reach, anticipate a laser or a skipped tick over a gap.
     let skipped = f64::from(last - x) > 1.5 * TICK * speed;
-    if scene.objects().iter().any(|m| {
-        (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
-    }) && route::transfer_ready(at_x, at_y, speed)
+    if !healing
+        && scene.objects().iter().any(|m| {
+            (m.kind == LASER || (skipped && m.kind == GAP)) && (m.left..m.right).contains(&ROOT_X)
+        })
+        && route::transfer_ready(at_x, at_y, speed)
         && !route::transfer_ready(next_x, next_y, speed)
     {
         return true;

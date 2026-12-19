@@ -1,5 +1,5 @@
-//! Match only current CUDA observations. A missing detection must never
-//! turn into an asserted landing surface or a collectible in a later frame.
+//! Associate CUDA observations across short occlusions. Only current
+//! measurements go to the annotation log and preview.
 use crate::vision::{Mark, Scene, Size, kind::*};
 
 #[derive(Clone, Debug)]
@@ -15,6 +15,13 @@ pub struct Tracker {
     next_id: u32,
     pub tracks: Vec<Track>,
     pub scroll: Option<i32>,
+    hidden: Vec<Missing>,
+}
+
+struct Missing {
+    track: Track,
+    seen: u64,
+    misses: u8,
 }
 
 fn moves_with_world(kind: i32) -> bool {
@@ -23,6 +30,9 @@ fn moves_with_world(kind: i32) -> bool {
 
 impl Tracker {
     pub fn update(&mut self, scene: &Scene, size: Size, us: u64) {
+        if scene.fragments < 0 || scene.total_score >= 0 || scene.overflow != 0 {
+            self.last = None;
+        }
         self.observe(scene.objects(), size, us);
     }
 
@@ -30,8 +40,11 @@ impl Tracker {
         let dt = us.saturating_sub(self.last.replace(us).unwrap_or(us));
         if dt == 0 || dt > 100_000 {
             self.tracks.clear();
+            self.hidden.clear();
             self.scroll = None;
         }
+        self.hidden
+            .retain(|m| m.misses <= 2 && us - m.seen <= 60_000);
         let scale = |n: i32| (n * size.height as i32 / 740).max(1);
         let rate = |delta: i32| (i64::from(delta) * 1_000_000 / dt.max(1) as i64) as i32;
         let old = std::mem::take(&mut self.tracks);
@@ -74,11 +87,30 @@ impl Tracker {
                     speeds.push(vx);
                 }
                 (old[i].id, Some((vx, rate(dy))))
+            } else if let Some((id, v)) = self.recover(mark, us, size) {
+                (id, Some(v))
             } else {
                 self.next_id += 1;
                 (self.next_id, None)
             };
             self.tracks.push(Track { id, mark, velocity });
+        }
+        for m in &mut self.hidden {
+            m.misses += 1;
+        }
+        for (track, unmatched) in old.into_iter().zip(available) {
+            let kind = track.mark.kind;
+            if unmatched
+                && track.velocity.is_some()
+                && (moves_with_world(kind)
+                    || matches!(kind, PLAYER | FEET | HEALING | BUBBLE | LASER))
+            {
+                self.hidden.push(Missing {
+                    track,
+                    seen: us - dt,
+                    misses: 1,
+                });
+            }
         }
         self.scroll = if speeds.is_empty() {
             None
@@ -86,6 +118,45 @@ impl Tracker {
             speeds.sort_unstable();
             Some(speeds[speeds.len() / 2])
         };
+    }
+
+    // Prefer adjacent observations. If those fail, accept a reappearance
+    // only near the predicted location. Keep the gate narrower than half
+    // the coin spacing and consume each match once.
+    fn recover(&mut self, mark: Mark, us: u64, size: Size) -> Option<(u32, (i32, i32))> {
+        let (x, y) = mark.center();
+        let scale = |n: i32| (n * size.height as i32 / 740).max(1);
+        let (_, i, vx, vy) = self
+            .hidden
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                if m.track.mark.kind != mark.kind {
+                    return None;
+                }
+                let (px, py) = m.track.mark.center();
+                let (dx, dy) = (x - px, y - py);
+                let dt = (us - m.seen) as i64;
+                let project = |speed| (i64::from(speed) * dt / 1_000_000) as i32;
+                let rate = |d| (i64::from(d) * 1_000_000 / dt) as i32;
+                let (vx, vy) = m.track.velocity?;
+                let cost = if moves_with_world(mark.kind) || mark.kind == LASER {
+                    let error = (dx - project(self.scroll.unwrap_or(vx))).abs();
+                    if dx > scale(3) || error > scale(14) || dy.abs() > scale(6) {
+                        return None;
+                    }
+                    error + dy.abs()
+                } else {
+                    let error = (dy - project(vy)).abs();
+                    if dx.abs() > scale(48) || error > scale(50) {
+                        return None;
+                    }
+                    dx.abs() + error
+                };
+                Some((cost, i, rate(dx), rate(dy)))
+            })
+            .min()?;
+        Some((self.hidden.swap_remove(i).track.id, (vx, vy)))
     }
 }
 

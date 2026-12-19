@@ -96,7 +96,8 @@ the next observation, which starts a new search.
   after one game tick requires three observations of the approaching lamp,
   a gap extending from under Ade to at least the lamp, and a
   predicted hook within the calibrated range. Rush disables this extra
-  reach. The healing-cross recovery keeps its stricter requirements.
+  reach. To use the extra reach with healing crosses, the controller
+  requires the full gap and a calibrated hook even after a skipped tick.
 
 Both decision and live frame CSVs include `plan_next`, `plan_delay_ms`,
 `plan_nodes`, `plan_depth`, `plan_utility` and `plan_risk`. These report
@@ -669,13 +670,37 @@ During healing, CUDA can identify a running or jumping Ade from a
 compact patch of tinted skin above a continuous costume outline. This
 also works during the first flash before the crosses fully appear.
 The crosses alone do not establish a face, a foot or a landing.
+The detector also searches up to 15 pixels either side of the usual
+cross positions, keeping all three offsets together during rotation.
+
+### Short gaps in detection
+
+The controller estimates the next shoe and healing-cross heights from
+two recent measurements and their timestamps. A repeated image adds
+no velocity sample. An estimate expires after 70 ms. A jump or hook
+transition resets shoe velocity. A single implausible displacement
+cannot establish a landing. If an existing jump loses the feet during
+healing, a visible rising face and nearby cross can finish the normal
+100 ms tap.
+
+If a known obstacle or laser ahead disappears, the planner can carry it
+forward for two missing observations within 50 ms. Two prior matches,
+measured scroll and current floor support are required. Conflicting
+terrain or another detected hazard cancels the estimate. Predicted
+boxes stay out of the raw object CSV, scroll estimator and hook checks.
+For three touching rabbits, CUDA looks for three separate raised red
+outlines on a common base and emits one obstacle per rabbit.
+
+### Chandelier recovery
 
 - `blink-takeoff` ends an existing jump tap when a damage blink hides
   Ade's shoes after takeoff. CUDA uses both green eyes and the costume
   outline during ascent, then estimates the tilted face from both ear
   trims without inventing a foot position. `blink-grapple` requires a
-  measured rise over a gap, an approaching lamp and the usual 60 ms
-  key-up interval. This recovery ends 200 ms into the jump.
+  measured rise over a gap or laser, an approaching lamp and the usual
+  60 ms key-up interval. A blink after a laser jump releases Space but
+  the controller retains the launch time while the beam and closing
+  lamp remain visible. This recovery ends 200 ms into the jump.
 - `pending-grapple` bridges the start of a first shot during a measured
   blink or chocolate effect. It requires a moving lamp. After 60 ms
   the hook must be on the lamp row within 75 px of the lamp center.
@@ -691,15 +716,30 @@ The crosses alone do not establish a face, a foot or a landing.
 - `tracking-hook` means three fresh frames confirm a hook moving left
   on the lamp row. Hook tracking alone lasts at most 350 ms from latch
   confirmation and ends by the planned release time.
-- `healing-swing` follows three fresh measurements of the healing crosses
-  after a confirmed hook moves out at the left edge. The crosses must be
-  rising at that point. This requires a calibrated swing, positive HP and
-  measured scroll speed. The planned release deadline stays in force.
-- `healing-transfer` uses the healing crosses during a swing.
-  It requires a visible gap under Ade, three descending measurements
-  after the swing apex, and an approaching chandelier in the normal
-  transfer window. The controller can follow the crosses for up to 60 ms
-  while waiting for that shot to appear.
+- `healing-swing` follows rising crosses when a confirmed hook exits
+  the left edge. If the flash starts later, the controller remembers
+  the tracked exit. During ascent, the crosses must rise with two visible
+  poses above a gap extending to the right edge. Near the apex, two high
+  poses over a gap and a cross near the last foot position can bridge
+  the first two observations.
+  This can delay the fitted release by up to two game ticks, subject to
+  the 820 ms hold limit. A clipped hook at the left edge can also
+  maintain a confirmed swing if the lamp keeps moving and the recent
+  shoe and healing positions agree. This path keeps the original deadline.
+- After release, `coast` can preserve a calibrated swing through a
+  short pose loss over a gap or a beam extending to the next lamp.
+  The controller checks the tracked hook exit, HP, scroll and proximity
+  to the recent pose. A recent shield blocks this extra laser recovery.
+- `healing-transfer` requires a visible gap or a beam reaching the next
+  lamp, three descending measurements and an approaching chandelier.
+  For a distant lamp, the controller
+  projects the last three distinct cross positions at their original
+  timestamps. Only a shot aligned at dispatch and too late one tick later
+  can use this extended range. Face and cross heights stay separate.
+- `pending-transfer` follows a shot fired from the healing crosses.
+  It allows 60 ms for the projectile to appear, 100 ms for it to rise
+  toward the lamp and 135 ms to settle. These deadlines all start at
+  dispatch. Three settled hook observations still confirm the attachment.
 
 If the hook and player disappear without a valid recovery signal, the
 key is released. The normal hook deadline still applies. After the pose returns, the

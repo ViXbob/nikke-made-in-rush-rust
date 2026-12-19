@@ -100,7 +100,7 @@ pub(super) fn rush_takeoff(scene: &Scene, recent: &[Frame; 3], anchor: Option<i3
 }
 
 // A tilted jump can expose both ear trims while pickups cover the
-// shoes. Follow only a measured rise across a gap with a closing lamp.
+// shoes. Follow only a measured rise over a hazard with a closing lamp.
 pub(super) fn blink_ascent(scene: &Scene, recent: &[Frame; 3]) -> Option<i32> {
     let [a, b, f] = *recent;
     let (first, prev, y) = (a.face?.1, b.face?.1, f.face?.1);
@@ -121,11 +121,43 @@ pub(super) fn blink_ascent(scene: &Scene, recent: &[Frame; 3]) -> Option<i32> {
         && scene
             .objects()
             .iter()
-            .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x))
+            .any(|m| matches!(m.kind, GAP | LASER) && m.left <= ROOT_X && m.right >= x))
     .then_some(y)
 }
 
-// A transfer on the healing marker alone requires a visible gap, a
+// A damage blink can start before the first airborne pose. Retain
+// the time of a dispatched laser jump only while its lamp approaches.
+pub(super) fn laser_approach(scene: &Scene, recent: &[Frame; 3]) -> bool {
+    let [a, b, f] = *recent;
+    let (Some(x0), Some(x1), Some(x)) = (a.anchor, b.anchor, f.anchor) else {
+        return false;
+    };
+    scene.hp > 0
+        && scene.rush < 0
+        && f.t - a.t <= 0.080
+        && (0..=55).contains(&(x0 - x1))
+        && (0..=55).contains(&(x1 - x))
+        && x0 > x
+        && x >= ROOT_X + 100
+        && f.motion
+            .speed
+            .is_some_and(|s| (400.0..=1150.0).contains(&s))
+        && scene
+            .objects()
+            .iter()
+            .any(|m| m.kind == LASER && m.left <= ROOT_X + 45 && m.right >= x)
+}
+
+// A laser must be visible below Ade and extend to the approaching
+// lamp. A short green flash at Ade's feet cannot enable a transfer.
+pub(super) fn laser_crossing(scene: &Scene, x: i32) -> bool {
+    scene
+        .objects()
+        .iter()
+        .any(|m| m.kind == LASER && m.left <= ROOT_X && m.right >= x && x >= ROOT_X + 100)
+}
+
+// A transfer on the healing marker alone requires a visible hazard, a
 // descending marker and a second observation of the approaching lamp.
 pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {
     let [a, b, f] = *recent;
@@ -134,13 +166,17 @@ pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option
     else {
         return false;
     };
-    y0 < y1
-        && y1 < y2
+    scene.hp > 0
+        && scene.rush <= 0
+        && (0.0..=0.080).contains(&(f.t - a.t))
+        && (1..=55).contains(&(y1 - y0))
+        && (1..=55).contains(&(y2 - y1))
         && (1..=55).contains(&(last - x))
-        && scene
-            .objects()
-            .iter()
-            .any(|m| m.kind == GAP && (m.left..m.right).contains(&ROOT_X))
+        && (laser_crossing(scene, x)
+            || scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == GAP && (m.left..m.right).contains(&ROOT_X)))
 }
 
 /// Is a hook fired on this descent aligned with the next chandelier?

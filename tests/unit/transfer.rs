@@ -7,6 +7,238 @@ use anyhow::Result;
 use std::{fs, path::Path};
 
 #[test]
+#[ignore = "requires live-22, live-25 and live-26 rabbit damage clips and CUDA"]
+fn jumps_before_grouped_rabbits() -> Result<()> {
+    for (session, run, start, len, hit, jump) in [
+        (22, 3, 6464, 126, 6499, 6486),
+        (25, 4, 6869, 125, 6904, 6892),
+        (26, 1, 7801, 121, 7836, 7824),
+        (26, 5, 7022, 126, 7057, 7046),
+    ] {
+        let dir = format!("recordings/live-{session}/run-{run:02}");
+        let file = format!("damage-{hit:06}.rush");
+        replay_observations(
+            Path::new(&dir),
+            Some(&file),
+            start,
+            len,
+            start..jump,
+            |i, _, d| {
+                if i == jump {
+                    assert_eq!(d.action, Action::Jump);
+                    assert!(d.frame.grounded());
+                } else if (jump + 1..=hit).contains(&i) {
+                    assert!(!d.action.press(), "second jump at {i}");
+                    if i == hit {
+                        assert!(!d.action.down());
+                    }
+                } else if session == 22 {
+                    // The recorded collision led to a blink on the next
+                    // laser jump. Reacquire only after three measured faces.
+                    match i {
+                        6571 => assert_eq!(d.action, Action::Jump),
+                        6572 => assert_eq!(d.action, Action::Release),
+                        6573..=6581 => assert_eq!(d.action, Action::Wait),
+                        6582 => {
+                            assert_eq!(d.anchor, Some(397));
+                            assert_eq!((d.action, d.reason), (Action::Grapple, "blink-grapple"));
+                        }
+                        6583..=6585 => {
+                            assert_eq!((d.action, d.reason), (Action::Hold, "pending-grapple"))
+                        }
+                        6586 => assert_eq!(d.action, Action::Release),
+                        _ => {}
+                    }
+                }
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-25 and live-26 laser healing clips and CUDA"]
+fn recovers_after_release_above_a_laser() -> Result<()> {
+    for (session, run, clip, start, len, first, shot, hit) in [
+        (25, 5, "healing-004960.rush", 4924, 144, 4965, 4970, 4978),
+        (26, 2, "healing-003754.rush", 3718, 148, 3757, 3767, 3775),
+    ] {
+        let dir = format!("recordings/live-{session}/run-{run:02}");
+        replay_observations(
+            Path::new(&dir),
+            Some(clip),
+            start,
+            len,
+            start..first,
+            |i, c, d| {
+                if (first..shot).contains(&i) {
+                    assert!(c.flight.swing.is_some() && d.frame.laser_top.is_some());
+                    assert_eq!((d.action, d.reason), (Action::Wait, "coast"));
+                }
+                if i == shot {
+                    assert_eq!(d.action, Action::Transfer);
+                    assert!(d.frame.healing_y.is_some() && d.frame.laser_top.is_some());
+                }
+                if (shot + 1..=hit).contains(&i) {
+                    assert!(!d.action.press() && c.flight.swing.is_none());
+                    if i == hit {
+                        assert!(!d.action.down());
+                    }
+                }
+            },
+        )?;
+    }
+    // A shield can disappear for one frame in the same glow. Keep this
+    // successful landing rather than issuing a speculative transfer.
+    replay_observations(
+        Path::new("recordings/live-26/run-05"),
+        Some("healing-004366.rush"),
+        4331,
+        125,
+        4331..4456,
+        |i, _, d| {
+            if i == 4449 {
+                assert!(d.frame.grounded());
+            }
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires live-26 healing clips and CUDA"]
+fn repeated_frames_during_healing_preserve_the_release_and_next_shot() -> Result<()> {
+    for (run, clip, start, len, first, release, shot, end) in [
+        (2, "healing-007733.rush", 7698, 82, 7736, 7739, 7743, 7756),
+        (3, "healing-007723.rush", 7688, 79, 7727, 7729, 7744, 7748),
+        (4, "healing-005042.rush", 5007, 104, 5052, 5074, 5088, 5098),
+    ] {
+        let dir = format!("recordings/live-26/run-{run:02}");
+        replay_observations(
+            Path::new(&dir),
+            Some(clip),
+            start,
+            len,
+            start..first,
+            |i, c, d| {
+                if (first..release).contains(&i) {
+                    assert_eq!(d.action, Action::Hold, "{run} frame {i}");
+                    if run != 2 {
+                        assert!(c.flight.swing.is_some());
+                    }
+                } else if i == release {
+                    assert_eq!(d.action, Action::Release);
+                    assert_eq!(
+                        d.reason,
+                        if run == 2 {
+                            "tap-complete"
+                        } else {
+                            "swing-release"
+                        }
+                    );
+                } else if (release + 1..shot).contains(&i) {
+                    assert_eq!(d.action, Action::Wait);
+                } else if i == shot {
+                    assert!(d.anchor.is_some());
+                    assert_eq!(
+                        d.action,
+                        if run == 2 {
+                            Action::Grapple
+                        } else {
+                            Action::Transfer
+                        }
+                    );
+                } else if (shot + 1..end).contains(&i) {
+                    // A proposed shot cannot establish an attachment in footage
+                    // where Space was never pressed.
+                    assert!(c.flight.swing.is_none());
+                    assert_eq!(d.action, Action::Hold);
+                } else if i == end {
+                    assert_eq!(d.action, Action::Release);
+                }
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-25 run 3, healing-004160.rush and CUDA"]
+fn rising_healing_crosses_after_an_earlier_hook_exit() -> Result<()> {
+    replay_observations(
+        Path::new("recordings/live-25/run-03"),
+        Some("healing-004160.rush"),
+        4124,
+        92,
+        0..4167,
+        |i, controller, d| match i {
+            4157 => assert_eq!(d.frame.hook, Some((228, 288))),
+            4167..=4174 => {
+                assert_eq!(d.action, Action::Hold);
+                assert!(controller.flight.swing.as_ref().unwrap().following_heal);
+            }
+            4175 => assert_eq!((d.action, d.reason), (Action::Release, "swing-release")),
+            4176..=4192 => assert_eq!((d.action, d.reason), (Action::Wait, "coast")),
+            4193 => {
+                assert_eq!(d.anchor, Some(609));
+                assert_eq!((d.action, d.reason), (Action::Transfer, "healing-transfer"));
+            }
+            4194..=4197 => assert_eq!(d.action, Action::Hold),
+            4198 => assert_eq!(d.action, Action::Release),
+            4199.. => assert!(!d.action.down() && controller.flight.swing.is_none()),
+            _ => {}
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires live-24 full archive, focus log and CUDA"]
+fn healing_at_the_apex_after_the_hook_has_left() -> Result<()> {
+    let mut catches = 0;
+    let mut shot = false;
+    replay_observations(
+        Path::new("recordings/live-24/run-01"),
+        Some("frames.rush"),
+        0,
+        12012,
+        0..11974,
+        |i, controller, d| {
+            if matches!(d.action, Action::Grapple | Action::Transfer) {
+                shot = true;
+            }
+            if shot && controller.flight.swing.is_some() {
+                catches += 1;
+                shot = false;
+            }
+            match i {
+                11946 => assert_eq!(d.reason, "attached"),
+                11974..=11975 => {
+                    assert!(d.frame.hook.is_none() && d.frame.face.is_none());
+                    assert_eq!((d.action, d.reason), (Action::Hold, "healing-swing"));
+                }
+                11976 => assert_eq!((d.action, d.reason), (Action::Release, "swing-release")),
+                11977..=11989 => {
+                    assert!(controller.flight.swing.is_some());
+                    assert_eq!((d.action, d.reason), (Action::Wait, "coast"));
+                }
+                11990 => {
+                    assert_eq!((d.anchor, d.frame.healing_y), (Some(650), Some(399)));
+                    assert_eq!((d.action, d.reason), (Action::Transfer, "healing-transfer"));
+                }
+                // There was no such shot in the recording. Hold through input
+                // latency, then release without counting a new attachment.
+                11991..=11993 => assert_eq!(d.action, Action::Hold),
+                11994 => assert_eq!(d.action, Action::Release),
+                11995.. => assert_eq!(d.action, Action::Wait),
+                _ => {}
+            }
+            assert_eq!(d.reason == "stationary", i == 12011);
+        },
+    )?;
+    assert_eq!(catches, 114);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires all five live-23 frame archives, focus logs and CUDA"]
 fn full_runs_preserve_catches_and_recover_missed_windows() -> Result<()> {
     let mut gpu = Detector::new(physics::REFERENCE, None)?;

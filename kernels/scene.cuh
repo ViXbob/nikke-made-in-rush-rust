@@ -164,6 +164,27 @@ __device__ int healing_cross(View v, int x, int y) {
     return n;
 }
 
+__device__ int healing_group(View v, int x, int y) {
+    int l = healing_cross(v, x - 23, y - 25);
+    int m = healing_cross(v, x, y);
+    if (l < 7 && m < 7) return 0;
+    int r = healing_cross(v, x + 23, y - 44);
+    return (l >= 7) + (m >= 7) + (r >= 7) >= 2 ? l + m + r : 0;
+}
+
+// Adjacent rabbits have touching black bases. Verify three separate
+// red outlines above the pedestals without sharing pixels between them.
+__device__ int rabbit_outline(View v, int x) {
+    int red = 0;
+    for (int u = x - 18; u <= x + 18; u += 2) {
+        for (int y = 510; y < 551; y += 2) {
+            uchar4 p = v(u, y);
+            red += p.x >= 145 && p.y < 44 && p.z < 53;
+        }
+    }
+    return red;
+}
+
 // The mint overlay lifts black costume ink along a narrow RGB ramp.
 // Use the silhouette all the way down to the foot, including tinted rows.
 __device__ bool healing_ink(uchar4 p) {
@@ -290,6 +311,19 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
                 if (start < 0) continue;
                 int width = i - start, mid = (start + i) / 2;
                 start = -1;
+                if (width >= 115 && width <= 122) {
+                    // Three 41 px feet separated by one 38 px coin step.
+                    // Require a visible platform at the edge of the group.
+                    if (!a[max(0, i - width - 3)] && !a[min(i + 3, WIDTH - 1)]) continue;
+                    int x = mid + LEFT;
+                    int score = min(rabbit_outline(v, x - 38), rabbit_outline(v, x));
+                    score = min(score, rabbit_outline(v, x + 38));
+                    if (score >= 15) {
+                        for (int dx = -38; dx <= 38; dx += 38)
+                            add(s, OBSTACLE, x + dx - 22, 510, x + dx + 23, 596, 50 + score);
+                    }
+                    continue;
+                }
                 if (width < 29 || width > 46 || !a[mid]) continue;
                 // The rabbit outline rises well above the tablecloth.
                 // Require a substantial red silhouette, even over dark scenery.
@@ -377,7 +411,7 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
     } else {
         // Face colors stay stable as Ade rotates. Accumulate a vertical
         // profile, then refine the dominant band with its pixel centroid.
-        __shared__ int hair[WIDTH], hx[WIDTH], healing[WIDTH];
+        __shared__ int hair[WIDTH], hx[WIDTH], healing[WIDTH], healing_x[WIDTH];
         __shared__ int skin[WIDTH], skin_x[WIDTH], green[WIDTH];
         __shared__ int eyes[WIDTH], ears[WIDTH];
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
@@ -428,10 +462,23 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
             ears[i] = y >= 350 && y <= 440 ? ear_pair(v, y) : 0;
             // The three crosses retain their offsets while fading at
             // different times. Y is the center of the lowest cross.
-            int l = healing_cross(v, 263, y - 25);
-            int m = healing_cross(v, 286, y);
-            int r = healing_cross(v, 309, y - 44);
-            healing[i] = (l >= 7) + (m >= 7) + (r >= 7) >= 2 ? l + m + r : 0;
+            // When Ade rotates the whole pattern can move horizontally.
+            // Keep the calibrated match if present. Move all three samples
+            // together so unrelated green flashes cannot supply one arm each.
+            int cx = 286, score = healing_group(v, cx, y);
+            if (!score) {
+                for (int dx = 1; dx <= 15; ++dx) {
+                    for (int x = 286 - dx; x <= 286 + dx; x += 2 * dx) {
+                        int candidate = healing_group(v, x, y);
+                        if (candidate > score) {
+                            cx = x;
+                            score = candidate;
+                        }
+                    }
+                }
+            }
+            healing_x[i] = cx;
+            healing[i] = score;
         }
         __syncthreads();
         for (int i = tid; i < BOTTOM - TOP; i += blockDim.x) {
@@ -448,13 +495,17 @@ extern "C" __global__ void landmarks(const uchar4* pixels, int w, int h, Scene* 
         for (int i = 1; i < BOTTOM - TOP; ++i) {
             if ((d[i] & 65535) > (d[peak] & 65535)) peak = i;
             if ((d[i] >> 16) > (d[back] >> 16)) back = i;
-            if (healing[i] > healing[glow]) glow = i;
+            if (healing[i] && (!healing[glow] ||
+                (healing_x[i] == 286 && healing_x[glow] != 286) ||
+                ((healing_x[i] == 286) == (healing_x[glow] == 286) && healing[i] > healing[glow])))
+                glow = i;
             if (ears[i] > ears[pair]) pair = i;
             mint_pixels += green[i];
         }
         if (healing[glow]) {
             int y = TOP + glow;
-            add(s, HEALING, 253, y - 54, 320, y + 11, 100 * healing[glow] / 27);
+            int x = healing_x[glow];
+            add(s, HEALING, x - 33, y - 54, x + 34, y + 11, 100 * healing[glow] / 27);
         }
         // The glow can begin before two complete crosses appear. Require
         // a compact face and matching tinted costume pixels in both cases.

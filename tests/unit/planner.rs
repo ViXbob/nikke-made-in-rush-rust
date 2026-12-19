@@ -250,6 +250,34 @@ fn a_last_tick_can_be_out_of_range_but_aligned_at_dispatch() {
 }
 
 #[test]
+fn healing_markers_only_close_a_window_over_a_gap_reaching_the_lamp() {
+    let mut gap = Scene::fixture(&[span(GAP, 209, 750)]);
+    let samples =
+        [(0., 341, 716), (0.031656, 367, 683), (0.067472, 399, 650)].map(|(t, y, x)| Frame {
+            t,
+            healing_y: Some(y),
+            anchor: Some(x),
+            ..Frame::default()
+        });
+    assert!(closing_transfer(&gap, &samples, 650, 941.));
+    let short = Scene::fixture(&[span(GAP, 209, 649)]);
+    assert!(!closing_transfer(&short, &samples, 650, 941.));
+    for case in ["mixed", "missing", "stalled", "stale", "rising"] {
+        let mut bad = samples;
+        match case {
+            "mixed" => bad[0].face = Some((287, 341)),
+            "missing" => bad[1].healing_y = None,
+            "stalled" => bad[1].anchor = Some(650),
+            "stale" => bad[0].t -= 0.020,
+            _ => bad[1].healing_y = Some(400),
+        }
+        assert!(!closing_transfer(&gap, &bad, 650, 941.), "{case}");
+    }
+    gap.hp = 0;
+    assert!(!closing_transfer(&gap, &samples, 650, 941.));
+}
+
+#[test]
 fn predictive_shots_require_a_moving_lamp_descent_and_hazard() {
     let gap = Scene::fixture(&[span(GAP, 209, 751)]);
     let floor = Scene::fixture(&[span(FLOOR, 209, 751)]);

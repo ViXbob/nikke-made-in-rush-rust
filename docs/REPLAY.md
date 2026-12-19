@@ -98,11 +98,18 @@ play and when the digits are unreadable.
 ### Object data
 
 Bounds include the title bar and side margins of the normalized image.
-Right and bottom coordinates are exclusive. Track IDs and velocities use
-adjacent observations. Positive X goes right and positive Y goes down.
-A missing observation ends the object's track.
-A repeated timestamp or gap over 100 ms resets tracking. A single selected
-frame has no velocity history.
+Right and bottom coordinates are exclusive. Positive X goes right and
+positive Y goes down. Each row represents a measured CUDA box.
+
+The tracker matches adjacent observations first. A moving pickup, lamp,
+obstacle, laser, bubble or part of Ade's pose can recover its ID after
+up to two missed frames within 60 ms of the last measurement. The new
+position must agree with the previous velocity or measured scroll.
+Velocity uses the whole interval between measurements. No rows are
+inserted during the gap. Hook and platform tracks require continuous
+observations. Repeated timestamps, gaps over 100 ms, inactive scenes
+and detection overflow reset tracking. A single selected frame has no
+velocity history.
 
 In the frame CSV, `scroll_px_s` is the median horizontal velocity of
 matched coins, items, obstacles and anchors. Leftward movement gives a negative

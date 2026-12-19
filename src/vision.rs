@@ -147,6 +147,16 @@ pub struct Scene {
 const _: () = assert!(size_of::<Scene>() == 3132);
 
 impl Scene {
+    // Called only on a private planning copy. Measured objects always
+    // take precedence and the CUDA layout and raw annotations stay intact.
+    pub(crate) fn add_prediction(&mut self, mut mark: Mark) {
+        if let Some(slot) = self.marks.get_mut(self.count as usize) {
+            mark.quality = 0;
+            *slot = mark;
+            self.count += 1;
+        }
+    }
+
     pub fn objects(&self) -> &[Mark] {
         &self.marks[..self.count as usize]
     }

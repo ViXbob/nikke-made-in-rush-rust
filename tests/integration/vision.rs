@@ -308,6 +308,59 @@ fn orange_hp_is_left_aligned_and_distinct_from_rush() -> Result<()> {
 }
 
 #[test]
+fn adjacent_rabbits_need_three_outlines_and_a_platform() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![60; SIZE.bytes()];
+    let set = |p: &mut [u8], x: usize, y: usize, color: [u8; 4]| {
+        p[4 * (y * 960 + x)..][..4].copy_from_slice(&color);
+    };
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        set(&mut pixels, x, y, [255; 4]);
+    }
+    set(&mut pixels, 425, 53, [205, 168, 52, 255]);
+    for y in 590..594 {
+        for x in 466..584 {
+            set(&mut pixels, x, y, [0; 4]);
+        }
+    }
+    for cx in [487, 525, 563] {
+        for x in cx - 4..cx + 4 {
+            for y in 515..536 {
+                set(&mut pixels, x, y, [200, 0, 0, 255]);
+            }
+        }
+    }
+    assert!(
+        gpu.detect(Input::Replay(&pixels), None)?
+            .find(OBSTACLE)
+            .is_none()
+    );
+    for x in 209..751 {
+        set(&mut pixels, x, 594, [150, 20, 20, 255]);
+        set(&mut pixels, x, 597, [210, 160, 20, 255]);
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    let xs: Vec<_> = scene
+        .objects()
+        .iter()
+        .filter(|m| m.kind == OBSTACLE)
+        .map(|m| m.center().0)
+        .collect();
+    assert_eq!(xs, [487, 525, 563]);
+    for x in 521..529 {
+        for y in 515..536 {
+            set(&mut pixels, x, y, [60; 4]);
+        }
+    }
+    assert!(
+        gpu.detect(Input::Replay(&pixels), None)?
+            .find(OBSTACLE)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![0; SIZE.bytes()];
@@ -334,6 +387,18 @@ fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<(
         assert_eq!(
             scene.find(HEALING).map(|h| h.center()),
             (i > 0).then_some((286, 371))
+        );
+    }
+    // All crosses shift together on the rotating descent over a laser.
+    for dx in [-2i32, 12, 25] {
+        let mut shifted = pixels.clone();
+        for row in &mut shifted.as_chunks_mut::<{ 960 * 4 }>().0[320..400] {
+            row.copy_within(240 * 4..330 * 4, (240 + dx) as usize * 4);
+        }
+        let s = gpu.detect(Input::Replay(&shifted), None)?;
+        assert_eq!(
+            s.find(HEALING).map(|m| m.center()),
+            (dx <= 15).then_some((286 + dx, 371))
         );
     }
     // A compact patch of tinted skin alone is still insufficient.

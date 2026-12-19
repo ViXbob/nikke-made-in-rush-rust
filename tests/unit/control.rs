@@ -113,6 +113,35 @@ fn jumps_a_standalone_obstacle_only_with_a_clear_landing() {
 }
 
 #[test]
+fn a_missing_rabbit_on_the_takeoff_frame_keeps_the_jump() {
+    let mut normal = Controller::default();
+    let mut occluded = Controller::default();
+    for i in 0..=23 {
+        let x = 640 - 10 * i;
+        let mut marks = vec![
+            person(PLAYER, 540),
+            person(FEET, 590),
+            mark(FLOOR, 209, 751, 591),
+            mark(SILVER, x + 72, x + 96, 440),
+            mark(OBSTACLE, x - 22, x + 23, 553),
+        ];
+        let reference = tick(&mut normal, i, &Scene::fixture(&marks));
+        if reference.action == Action::Jump {
+            marks.pop();
+        }
+        let raw = Scene::fixture(&marks);
+        let actual = tick(&mut occluded, i, &raw);
+        assert_eq!(actual.action, reference.action, "frame {i}");
+        if reference.action == Action::Jump {
+            assert!(raw.find(OBSTACLE).is_none());
+            assert_eq!(actual.reason, "obstacle");
+            return;
+        }
+    }
+    panic!("expected takeoff before the rabbit");
+}
+
+#[test]
 fn damage_occlusion_preserves_world_motion_but_requires_three_fresh_poses() {
     let mut c = Controller::default();
     for i in 0..=32 {
@@ -463,19 +492,19 @@ fn a_healing_flash_can_bridge_a_dispatched_shot_but_cannot_confirm_it() {
     assert!(flight.swing.is_none());
     let mut bad = recent;
     bad[1].healing_y = None;
-    assert!(!Flight::pending_grapple(&gap, &bad, 0.016));
+    assert!(!flight.pending_grapple(&gap, &bad, 0.016));
     bad = recent;
     bad[2].anchor = Some(520);
-    assert!(!Flight::pending_grapple(&gap, &bad, 0.016));
-    assert!(!Flight::pending_grapple(&gap, &recent, 0.061));
+    assert!(!flight.pending_grapple(&gap, &bad, 0.016));
+    assert!(!flight.pending_grapple(&gap, &recent, 0.061));
     recent[2].hook = Some((401, 303));
-    assert!(Flight::pending_grapple(&gap, &recent, 0.039));
-    assert!(!Flight::pending_grapple(&gap, &recent, 0.061));
+    assert!(flight.pending_grapple(&gap, &recent, 0.039));
+    assert!(!flight.pending_grapple(&gap, &recent, 0.061));
     recent[2].hook = Some((449, 288));
-    assert!(Flight::pending_grapple(&gap, &recent, 0.084));
-    assert!(!Flight::pending_grapple(&gap, &recent, 0.136));
+    assert!(flight.pending_grapple(&gap, &recent, 0.084));
+    assert!(!flight.pending_grapple(&gap, &recent, 0.136));
     recent[2].hook = Some((395, 288));
-    assert!(!Flight::pending_grapple(&gap, &recent, 0.084));
+    assert!(!flight.pending_grapple(&gap, &recent, 0.084));
 }
 
 #[test]
@@ -708,7 +737,139 @@ fn healing_recovery_requires_a_confirmed_swing_and_a_visible_exit() {
 }
 
 #[test]
-fn healing_transfer_needs_a_gap_descent_and_an_approaching_chandelier() {
+fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
+    let gap = Scene::fixture(&[mark(GAP, 209, 750, 591)]);
+    let mut flight = Flight {
+        held: Some((Action::Grapple, 0.)),
+        ..Flight::default()
+    };
+    let mut latch = Frame {
+        t: 0.095,
+        hook: Some((389, 288)),
+        ..Frame::default()
+    };
+    latch.motion.speed = Some(881.);
+    flight.latch(latch);
+    let swing = flight.swing.as_mut().unwrap();
+    let pose = Frame {
+        face: Some((284, 250)),
+        feet: Some((274, 283)),
+        t: 0.535,
+        ..Frame::default()
+    };
+    let mut flash = Frame {
+        t: 0.570,
+        healing_y: Some(291),
+        ..Frame::default()
+    };
+    flash.motion.speed = Some(960.);
+    let first = [pose, Frame { t: 0.544, ..pose }, flash];
+    assert!(!swing.apex_flash(&gap, &first, 0.));
+    swing.hook_at_edge = true;
+    assert!(swing.apex_flash(&gap, &first, 0.));
+    let floor = Scene::fixture(&[mark(FLOOR, 209, 750, 591)]);
+    assert!(!swing.apex_flash(&floor, &first, 0.));
+    let mut bad = gap.clone();
+    bad.hp = 0;
+    assert!(!swing.apex_flash(&bad, &first, 0.));
+    bad.hp = 27;
+    bad.rush = 80;
+    assert!(!swing.apex_flash(&bad, &first, 0.));
+    for case in [
+        "late", "stale", "falling", "hook", "missing", "distant", "speed",
+    ] {
+        let mut rows = first;
+        match case {
+            "late" => rows[2].t = 0.594,
+            "stale" => rows[0].t -= 0.1,
+            "falling" => rows[1].face = Some((284, 265)),
+            "hook" => rows[1].hook = Some((315, 288)),
+            "missing" => rows[2].healing_y = None,
+            "distant" => rows[2].healing_y = Some(380),
+            _ => rows[2].motion.speed = None,
+        }
+        assert!(!swing.apex_flash(&gap, &rows, 0.), "{case}");
+    }
+    let second = [
+        first[1],
+        flash,
+        Frame {
+            t: 0.584,
+            healing_y: Some(288),
+            ..flash
+        },
+    ];
+    assert!(!swing.apex_flash(&gap, &second, 0.));
+    assert_eq!(flight.occluded_hold(&gap, &first), Some("healing-swing"));
+    assert_eq!(flight.occluded_hold(&gap, &second), Some("healing-swing"));
+    let third = [
+        flash,
+        second[2],
+        Frame {
+            t: 0.591,
+            ..second[2]
+        },
+    ];
+    assert_eq!(flight.occluded_hold(&gap, &third), None);
+    assert_eq!(flight.healing_height(&gap, &third), Some(288));
+}
+
+#[test]
+fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
+    let gap = Scene::fixture(&[mark(GAP, 209, 750, 591)]);
+    let mut flight = Flight {
+        held: Some((Action::Transfer, 0.)),
+        airborne: true,
+        healing_transfer: true,
+        ..Flight::default()
+    };
+    let sample = |t, lamp, y, hook| {
+        let mut f = Frame {
+            t,
+            active: true,
+            healing_y: Some(y),
+            anchor: Some(lamp),
+            hook,
+            ..Frame::default()
+        };
+        f.motion.speed = Some(930.);
+        f
+    };
+    let mut recent = [
+        sample(-0.017, 665, 382, None),
+        sample(0., 650, 399, None),
+        sample(0.015, 650, 399, None),
+    ];
+    assert!(Flight::flying_transfer(&gap, &recent, 0.015));
+    assert!(!Flight::flying_transfer(&gap, &recent, 0.061));
+    for f in [
+        sample(0.032, 620, 435, Some((401, 317))),
+        sample(0.049, 604, 455, Some((439, 293))),
+        sample(0.067, 588, 476, Some((476, 270))),
+        sample(0.083, 572, 499, Some((515, 250))),
+        sample(0.101, 557, 521, Some((522, 288))),
+        sample(0.117, 541, 542, Some((506, 288))),
+    ] {
+        recent.rotate_left(1);
+        recent[2] = f;
+        assert_eq!(
+            flight.occluded_hold(&gap, &recent),
+            Some("pending-transfer")
+        );
+        assert!(flight.swing.is_none());
+    }
+    assert!(!Flight::flying_transfer(&gap, &recent, 0.136));
+    let mut stray = recent;
+    stray[2].hook = Some((403, 288));
+    assert!(!Flight::flying_transfer(&gap, &stray, 0.117));
+    recent.rotate_left(1);
+    recent[2] = sample(0.134, 526, 561, Some((491, 288)));
+    assert_eq!(flight.occluded_hold(&gap, &recent), Some("tracking-hook"));
+    assert!(flight.swing.is_some());
+}
+
+#[test]
+fn healing_transfer_needs_a_hazard_descent_and_an_approaching_chandelier() {
     let gap = Scene::fixture(&[mark(GAP, 209, 751, 591), mark(ANCHOR, 597, 607, 287)]);
     let floor = Scene::fixture(&[mark(FLOOR, 209, 751, 591)]);
     let recent = [360, 375, 392].map(|y| Frame {
@@ -717,6 +878,15 @@ fn healing_transfer_needs_a_gap_descent_and_an_approaching_chandelier() {
         ..Default::default()
     });
     assert!(route::healing_descent(&gap, &recent, Some(602)));
+    let beam = Scene::fixture(&[mark(LASER, 209, 751, 570)]);
+    assert!(route::healing_descent(&beam, &recent, Some(602)));
+    for (left, right) in [(209, 333), (209, 601), (292, 751)] {
+        let short = Scene::fixture(&[mark(LASER, left, right, 570)]);
+        assert!(!route::healing_descent(&short, &recent, Some(602)));
+    }
+    let mut stale = recent;
+    stale[2].t = 0.081;
+    assert!(!route::healing_descent(&beam, &stale, Some(602)));
     assert!(!route::healing_descent(&floor, &recent, Some(602)));
     assert!(!route::healing_descent(&gap, &recent, None));
     assert!(!route::healing_descent(&gap, &recent, Some(615)));

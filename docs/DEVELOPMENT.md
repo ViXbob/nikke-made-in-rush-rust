@@ -218,6 +218,31 @@ including all Rush and closing transfers, the changed decisions in each
 run, and the five stationary stops. The earlier analysis executable
 predates the RUSH0003 archive format.
 
+The live-24 test replays all 12,012 frames in `recordings/live-24/run-01/`.
+It uses the focus flags from `frames.csv` and verifies the 114 original
+attachments. At 11974 the healing crosses replace the last visible pose.
+The test checks two holds, a release at 11976 and a new transfer at 11990.
+The original frames contain no projectile from that shot, so the test
+also checks that Space comes back up and there is no retry.
+
+The live-25 run 3 test uses the annotations and `healing-004160.rush`.
+The hook leaves before the pickup. The crosses rise with Ade's last
+two visible poses above a gap that extends to the right edge. The test
+checks the continued hold at 4167, release at 4175 and transfer at 4193.
+
+The obstacle and laser regressions also use live-22 run 3
+`damage-006499.rush`, live-25 run 4 `damage-006904.rush`, run 5
+`healing-004960.rush` and the live-26 CSVs and clips. Check the four
+triple-rabbit jumps, including live-22 at 6486 followed by a grapple at
+6582 during a damage blink. In live-26,
+verify rabbit jumps at 7824 and 7046 in runs 1 and 5. Run 2 should
+transfer over the laser at 3767 and finish the later jump tap at 7739.
+Run 3 should retain the swing across a duplicate and transfer at 7744.
+In run 4, check that Space stays down at 5054, comes up at 5074 and
+the controller proposes a transfer at 5088. The shielded landing in
+run 5 should keep its original actions. The following command runs
+all the automatic transfer fixtures without the manual recordings.
+
 ```powershell
 cargo test --release --locked control::transfer_tests:: -- --ignored
 cargo test --release --locked control::planner::

@@ -1,5 +1,6 @@
 //! Causal Space policy shared by replay, live preview and live control.
 //! Recorded key transitions are never inputs to this module.
+mod history;
 mod planner;
 mod route;
 
@@ -15,6 +16,7 @@ use crate::vision::{Scene, kind::*};
 use route::{Landing, next_anchor, project, takeoff, transfer_ready};
 
 pub(crate) const STALE_US: u64 = 100_000;
+const MAX_SWING_HOLD: f64 = 0.820;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -76,7 +78,8 @@ struct Swing {
     prediction: Option<(physics::Prediction, f64)>,
     // A transfer can latch while a pickup effect covers the entire pose.
     highest: Option<i32>,
-    // Only a tracked exit at the left boundary can start recovery.
+    // A heal can start long after the hook has scrolled off the left edge.
+    hook_at_edge: bool,
     following_heal: bool,
     during_rush: bool,
     descent: [Frame; 3],
@@ -89,15 +92,19 @@ impl Swing {
     fn observe(&mut self, frame: Frame, rush: bool) -> bool {
         self.during_rush |= rush;
         let last = self.descent[2];
-        if frame.face.is_none()
-            || frame.feet.is_none()
-            || frame.hook.is_some()
-            || frame.anchor.is_none()
-        {
+        let pose = frame.face.is_some() && frame.feet.is_some();
+        let crosses = self.following_heal
+            && frame.face.is_none()
+            && frame.feet.is_none()
+            && frame.healing_y.is_some();
+        if !(pose || crosses) || frame.hook.is_some() || frame.anchor.is_none() {
             self.descent = [Frame::default(); 3];
             return false;
         }
-        if last.face == frame.face && last.anchor == frame.anchor {
+        if last.face == frame.face
+            && last.anchor == frame.anchor
+            && (pose || last.healing_y == frame.healing_y)
+        {
             return false;
         }
         self.descent.rotate_left(1);
@@ -112,8 +119,47 @@ impl Swing {
             0.455
         } else {
             self.prediction.map_or(0.640, |(p, _)| {
-                (self.confirmed - start + p.seconds - 0.462).clamp(0.45, 0.82)
+                (self.confirmed - start + p.seconds - 0.462).clamp(0.45, MAX_SWING_HOLD)
             })
+        }
+    }
+
+    // The first two crosses cannot yet supply a three-sample trace. Bridge
+    // only the transition from a high, visible pose to a matching flash.
+    // The fitted release can fall inside this interval. Never move it by
+    // more than two game ticks or exceed the absolute hold limit.
+    fn apex_flash(&self, scene: &Scene, recent: &[Frame; 3], start: f64) -> bool {
+        let [a, b, f] = *recent;
+        let (Some((_, face)), Some((_, feet)), Some(y)) = (a.face, a.feet, f.healing_y) else {
+            return false;
+        };
+        if !self.hook_at_edge
+            || self.prediction.is_none()
+            || f.face.is_some()
+            || f.feet.is_some()
+            || scene.hp <= 0
+            || scene.rush > 0
+            || f.t - start >= (self.hold_time(start, false) + 2. / 60.).min(MAX_SWING_HOLD)
+            || f.t - a.t > 0.080
+            || a.healing_y.is_some()
+            || recent.iter().any(|r| r.hook.is_some())
+            || !f
+                .motion
+                .speed
+                .is_some_and(|v| (400.0..=1150.0).contains(&v))
+            || face > 305
+            || feet.abs_diff(y) > 30
+            || !scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == GAP && (m.left..m.right).contains(&physics::ROOT_X))
+        {
+            return false;
+        }
+        match (b.face, b.feet, b.healing_y) {
+            (Some((_, prev)), Some((_, foot)), None) => prev <= face && foot.abs_diff(y) <= 30,
+            (None, None, Some(prev)) => self.following_heal && prev.abs_diff(y) <= 15,
+            _ => false,
         }
     }
 }
@@ -121,9 +167,11 @@ impl Swing {
 #[derive(Default)]
 struct Flight {
     launch: Option<f64>,
+    laser_jump: bool,
     airborne: bool,
     swing: Option<Swing>,
     attempted: bool,
+    healing_transfer: bool,
     held: Option<(Action, f64)>,
     released: Option<f64>,
 }
@@ -131,6 +179,7 @@ struct Flight {
 #[derive(Default)]
 pub(crate) struct Controller {
     scroll: Scroll,
+    history: history::History,
     previous: Option<(u64, u64)>,
     recent: [Frame; 3],
     flight: Flight,
@@ -155,7 +204,17 @@ impl Controller {
                         || observed - o > STALE_US
                         || capture - c > STALE_US
                 });
-        let frame = Frame::new(scene, observed as f64 * 1e-6, focused, &mut self.scroll);
+        let mut frame = Frame::new(scene, observed as f64 * 1e-6, focused, &mut self.scroll);
+        let shield = scene.find(BUBBLE).is_some();
+        // A launch or a hook transition changes the animation and invalidates
+        // the prior shoe velocity. The independent glow can continue.
+        let last = self.recent[2];
+        if self.flight.held.is_some_and(|(_, start)| start == last.t)
+            || last.hook.is_some() != frame.hook.is_some()
+        {
+            self.history.reset_pose();
+        }
+        let estimate = self.history.observe(&mut frame, shield);
         self.still = if frame.motion.step == Some(0) {
             self.still + 1
         } else {
@@ -167,12 +226,14 @@ impl Controller {
             action: Action::Wait,
             reason: "waiting",
             rush: scene.rush > 0,
-            shield: scene.find(BUBBLE).is_some(),
+            shield,
             magnet_visible: scene.find(MAGNET).is_some(),
             anchor: next_anchor(scene),
             landing: None,
             plan: None,
         };
+        let hazards = self.history.hazards(scene, frame);
+        let scene = hazards.as_ref().unwrap_or(scene);
         self.recent.rotate_left(1);
         self.recent[2] = frame;
         // Two lamps can be visible at once. During descent, measure the
@@ -236,24 +297,52 @@ impl Controller {
             if let Some(reason) = self.flight.occluded_hold(scene, &self.recent) {
                 return out.set(State::Grappling, Action::Hold, reason);
             }
-            if self.flight.airborne
-                && !self.flight.attempted
+            if let Some((Action::Jump, start)) = self.flight.held
+                && self.flight.airborne
+                && scene.hp > 0
+                && !out.rush
+                && let (Some((_, face)), Some(y)) = (frame.face, frame.healing_y)
+                && (395..=520).contains(&face)
+                && (0..=65).contains(&(y - face))
+                && (estimate.feet.is_some_and(|feet| feet.abs_diff(y) <= 60)
+                    || self.recent[1]
+                        .healing_y
+                        .is_some_and(|prev| prev.abs_diff(y) <= 20))
+            {
+                return self.flight.jump_tap(out, start);
+            }
+            if !self.flight.attempted
                 && self.flight.swing.is_none()
                 && (self.flight.released.is_some()
                     || matches!(self.flight.held, Some((Action::Jump, _))))
                 && self.flight.launch.is_some_and(|t| frame.t - t <= 0.200)
                 && frame.hook.is_none()
-                && let Some(y) = route::blink_ascent(scene, &self.recent)
             {
-                // Takeoff was observed before the trail hid the shoes.
-                // End the tap now to leave time for the Space-up interval.
-                if matches!(self.flight.held, Some((Action::Jump, _))) {
-                    return self.flight.release(out, State::Jumping, "blink-takeoff");
+                let beam = self.flight.laser_jump && route::laser_approach(scene, &self.recent);
+                if (self.flight.airborne || beam)
+                    && let Some(y) = route::blink_ascent(scene, &self.recent)
+                {
+                    self.flight.airborne = true;
+                    // End the tap now to leave time for the Space-up interval.
+                    if matches!(self.flight.held, Some((Action::Jump, _))) {
+                        return self.flight.release(out, State::Jumping, "blink-takeoff");
+                    }
+                    return self.flight.update(scene, &self.recent, out, y);
                 }
-                return self.flight.update(scene, &self.recent, out, y);
+                if beam {
+                    // Release on lost pose as usual. Preserve only the
+                    // jump clock until three visible faces confirm ascent.
+                    if self.flight.held.is_some() {
+                        return self.flight.release(out, State::Jumping, "lost-player");
+                    }
+                    return out.set(State::Jumping, Action::Wait, "watch-hook");
+                }
             }
             if let Some(y) = self.flight.healing_height(scene, &self.recent) {
                 return self.flight.update(scene, &self.recent, out, y);
+            }
+            if let Some(d) = self.flight.bridge(scene, &self.recent, out, estimate) {
+                return d;
             }
             Some("lost-player")
         } else {
@@ -268,6 +357,7 @@ impl Controller {
             // expires old samples itself. Require a fresh pose after every loss.
             if reason != "lost-player" {
                 self.scroll = Scroll::default();
+                self.history = history::History::default();
                 self.still = 0;
             }
             self.recent = [Frame::default(); 3];
@@ -289,6 +379,7 @@ impl Flight {
                 .zip(f.motion.speed)
                 .and_then(|((x, _), v)| physics::trajectory(v, Some(x))),
             highest: f.face.map(|p| p.1),
+            hook_at_edge: false,
             following_heal: false,
             during_rush: false,
             descent: [Frame::default(); 3],
@@ -318,14 +409,26 @@ impl Flight {
     // Bridge input latency only with a moving lamp and a measured marker.
     // Beyond that require the hook on the lamp row. The normal three
     // observations are still needed to latch.
-    fn pending_grapple(scene: &Scene, recent: &[Frame; 3], held: f64) -> bool {
+    fn pending_grapple(&self, scene: &Scene, recent: &[Frame; 3], held: f64) -> bool {
         let [_, b, f] = *recent;
         let (Some(prev), Some(x)) = (b.anchor, f.anchor) else {
             return false;
         };
+        // A blink can cover the next observation immediately after
+        // dispatch. The lamp keeps moving past the firing boundary.
+        let beam = self.laser_jump
+            && x >= 330
+            && f.laser_top.is_some()
+            && scene.hp > 0
+            && scene.rush < 0
+            && scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == LASER && m.left <= physics::ROOT_X && m.right >= x);
         if held > 0.135
             || !(1..=55).contains(&(prev - x))
-            || (Self::healing_trace(scene, recent).is_none()
+            || (!beam
+                && Self::healing_trace(scene, recent).is_none()
                 && route::blink_ascent(scene, recent).is_none())
         {
             return false;
@@ -337,6 +440,43 @@ impl Flight {
                     || (f.hook_in_range() && u.abs_diff(x) <= 75)
             }
         }
+    }
+
+    // On a long transfer the projectile rises to the right for several
+    // ticks before it settles and starts moving left with the chandelier.
+    fn flying_transfer(scene: &Scene, recent: &[Frame; 3], held: f64) -> bool {
+        let [a, b, f] = *recent;
+        let (Some(lamp), Some(last)) = (f.anchor, b.anchor) else {
+            return false;
+        };
+        if held > 0.135 || Self::healing_trace(scene, recent).is_none() {
+            return false;
+        }
+        // One duplicate can follow a measured advance. It buys no time
+        // beyond the same input and projectile deadlines.
+        let duplicate = last == lamp
+            && b.hook == f.hook
+            && b.healing_y == f.healing_y
+            && a.anchor.is_some_and(|x| (1..=55).contains(&(x - last)));
+        let Some((x, y)) = f.hook else {
+            let resumed = a.anchor == b.anchor
+                && a.healing_y == b.healing_y
+                && b.hook.is_none()
+                && (1..=55).contains(&(last - lamp))
+                && matches!((b.healing_y, f.healing_y), (Some(u), Some(v)) if v > u);
+            return held <= 0.060 && (duplicate || resumed);
+        };
+        if !duplicate && !(1..=55).contains(&(last - lamp)) {
+            return false;
+        }
+        (f.hook_in_range() && x.abs_diff(lamp) <= 75)
+            || (held <= 0.100
+                && (330..lamp).contains(&x)
+                && (238..=347).contains(&y)
+                && (duplicate
+                    || b.hook.map_or(held <= 0.060, |(u, v)| {
+                        (1..=80).contains(&(x - u)) && (1..=55).contains(&(v - y))
+                    })))
     }
 
     // A healing flash or a low catch can hide Ade as the hook settles.
@@ -352,9 +492,11 @@ impl Flight {
                 return None;
             }
             let attached = physics::attached(recent);
-            if action == Action::Grapple && !attached && Self::pending_grapple(scene, recent, held)
-            {
+            if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
                 return Some("pending-grapple");
+            }
+            if self.healing_transfer && !attached && Self::flying_transfer(scene, recent, held) {
+                return Some("pending-transfer");
             }
             let (x, y) = f.hook?;
             // Observed chandelier centers were -73 to +65 px from the hook.
@@ -388,11 +530,107 @@ impl Flight {
                     .then_some("settling-hook");
             }
         }
-        let swing = self.swing.as_ref()?;
-        (f.t - swing.confirmed <= 0.350
+        let swing = self.swing.as_mut()?;
+        if swing.apex_flash(scene, recent, start) {
+            swing.following_heal = true;
+            return Some("healing-swing");
+        }
+        if f.t - swing.confirmed <= 0.350
             && held < swing.hold_time(start, scene.rush > 0)
-            && physics::tracking_hook(recent))
-        .then_some("tracking-hook")
+            && physics::tracking_hook(recent)
+        {
+            swing.hook_at_edge = f.hook.is_some_and(|(x, _)| x <= 240);
+            return Some("tracking-hook");
+        }
+        None
+    }
+
+    // A short dropout can preserve an already calibrated flight. Never
+    // dispatch a shot or latch a hook from an extrapolated position.
+    fn bridge(
+        &mut self,
+        scene: &Scene,
+        recent: &[Frame; 3],
+        out: Decision,
+        estimate: history::Estimate,
+    ) -> Option<Decision> {
+        let [_, b, f] = *recent;
+        let swing = self.swing.as_mut()?;
+        let (model, _) = swing.prediction?;
+        if !self.airborne
+            || scene.hp <= 0
+            || out.rush
+            || !swing.hook_at_edge
+            || f.t - swing.confirmed >= model.seconds
+            || !(400.0..=1150.0).contains(&f.motion.speed?)
+        {
+            return None;
+        }
+        let laser = !estimate.recently_shielded
+            && out.anchor.is_some_and(|x| route::laser_crossing(scene, x));
+        let gap = scene
+            .objects()
+            .iter()
+            .any(|m| m.kind == GAP && (m.left..m.right).contains(&physics::ROOT_X));
+        if !gap && !laser {
+            return None;
+        }
+        if let Some((_, start)) = self.held {
+            if f.t - start >= swing.hold_time(start, false) {
+                return None;
+            }
+            // Near the left clip boundary a repeated image can shrink the
+            // measured hook travel below the acquisition threshold. Require
+            // a moving chandelier and recent agreement of feet and crosses.
+            if let Some((x, y)) = f.hook {
+                let (prev, row) = b.hook?;
+                if x > 240
+                    || y.abs_diff(288) > 2
+                    || row.abs_diff(288) > 2
+                    || !(1..=35).contains(&(prev - x))
+                    || !(1..=55).contains(&(b.anchor? - f.anchor?))
+                    || estimate.healing?.abs_diff(estimate.feet?) > 45
+                {
+                    return None;
+                }
+            } else if !swing.following_heal {
+                return None;
+            }
+        } else if f.hook.is_some() || self.released.is_none() {
+            return None;
+        }
+        let supported = match f.healing_y {
+            Some(y) => {
+                let continuing = swing.following_heal
+                    && f.t - b.t <= 0.080
+                    && b.healing_y.is_some_and(|prev| prev.abs_diff(y) <= 55);
+                // During rotation the lowest cross can move a full
+                // sprite height from the last measured shoe line.
+                let close = estimate.feet.is_some_and(|feet| feet.abs_diff(y) <= 55)
+                    || estimate
+                        .healing
+                        .is_some_and(|cross| cross.abs_diff(y) <= 40);
+                continuing || close
+            }
+            None if !swing.following_heal
+                && f.hook.is_none()
+                && self.held.is_none()
+                && estimate.feet.is_some()
+                && (1..=55).contains(&(b.anchor? - out.anchor?)) =>
+            {
+                return Some(out.set(State::Releasing, Action::Wait, "coast"));
+            }
+            None => estimate.healing.is_some() && (swing.following_heal || f.hook.is_some()),
+        };
+        if !supported {
+            return None;
+        }
+        swing.following_heal = true;
+        if self.held.is_some() {
+            Some(out.set(State::Grappling, Action::Hold, "healing-swing"))
+        } else {
+            Some(out.set(State::Releasing, Action::Wait, "coast"))
+        }
     }
 
     // The hook normally leaves the screen well before the top of a swing.
@@ -422,16 +660,30 @@ impl Flight {
             let (Action::Grapple | Action::Transfer, _) = self.held? else {
                 return None;
             };
-            let ((x0, y0), (x1, y1)) = (a.hook?, b.hook?);
-            // The hook is clipped at x=209. Its last center is usually
-            // around 224. Reject a mid-screen loss or a falling player.
-            if x1 > 240
-                || !(1..=55).contains(&(x0 - x1))
-                || y0.abs_diff(288) > 2
-                || y1.abs_diff(288) > 2
-                || first - y < 5
-                || prev < y
-            {
+            // At the edge the hook is clipped at X 209. If it left earlier,
+            // require two measured poses rising with the crosses over a gap
+            // that still spans the remaining viewport.
+            let exit = match (a.hook, b.hook) {
+                (Some((x0, y0)), Some((x1, y1))) => {
+                    x1 <= 240
+                        && (1..=55).contains(&(x0 - x1))
+                        && y0.abs_diff(288) <= 2
+                        && y1.abs_diff(288) <= 2
+                }
+                (None, None) => {
+                    swing.hook_at_edge
+                        && a.face.zip(b.face).is_some_and(|(u, v)| v.1 < u.1)
+                        && a.feet.zip(b.feet).is_some_and(|(u, v)| {
+                            v.1 < u.1 && u.1.abs_diff(first) <= 30 && v.1.abs_diff(prev) <= 30
+                        })
+                        && scene
+                            .objects()
+                            .iter()
+                            .any(|m| m.kind == GAP && m.left <= physics::ROOT_X && m.right >= 746)
+                }
+                _ => false,
+            };
+            if !exit || first - y < 5 || prev < y {
                 return None;
             }
             swing.following_heal = true;
@@ -441,7 +693,10 @@ impl Flight {
 
     fn press(&mut self, out: Decision, action: Action, why: &'static str) -> Decision {
         self.held = Some((action, out.frame.t));
+        self.healing_transfer =
+            action == Action::Transfer && (out.frame.face.is_none() || out.frame.feet.is_none());
         if action == Action::Jump {
+            self.laser_jump = why == "laser-route";
             self.launch = Some(out.frame.t);
             out.set(State::Jumping, action, why)
         } else {
@@ -500,6 +755,9 @@ impl Flight {
         }
 
         let new_pose = self.swing.as_mut().is_some_and(|swing| {
+            if let Some((x, _)) = f.hook {
+                swing.hook_at_edge = x <= 240 && physics::tracking_hook(recent);
+            }
             swing.highest = Some(swing.highest.map_or(tracked_y, |y| y.min(tracked_y)));
             swing.observe(recent[2], out.rush)
         });
@@ -613,12 +871,14 @@ impl Flight {
             if can_fire
                 && descending
                 && !exiting_rush
-                && (!healing || route::healing_descent(scene, recent, out.anchor))
                 && let Some((x, v)) = out.anchor.zip(speed)
             {
-                let aligned = transfer_ready(x, tracked_y, v);
+                let aligned = transfer_ready(x, tracked_y, v)
+                    && (!healing
+                        || route::healing_descent(scene, recent, out.anchor)
+                        || (new_pose && route::healing_descent(scene, &swing.descent, out.anchor)));
                 let closing = new_pose
-                    && (planner::closing_transfer(scene, recent, x, v)
+                    && ((!healing && planner::closing_transfer(scene, recent, x, v))
                         || planner::closing_transfer(scene, &swing.descent, x, v));
                 let shot = (aligned || closing).then_some(Action::Transfer);
                 if swing.prediction.is_some() && !healing {
