@@ -2,6 +2,9 @@ use super::*;
 use crate::model::{Mode, ModelSnapshot};
 use std::sync::Arc;
 
+#[path = "handoff.rs"]
+mod handoff;
+
 fn trained(f: Frame) -> learning::Forecast {
     let mut online =
         learning::Online::new(Arc::new(ModelSnapshot::builtin().unwrap()), Mode::Online);
@@ -60,7 +63,7 @@ fn repeat_budget_uses_the_last_distinct_measurement_and_yields_to_detachment() {
         f.motion.speed = Some(720.);
         f
     };
-    flight.latch(frame(1., 408));
+    flight.latch(frame(1., 408), false);
     let mut recent = [frame(1.10, 340), frame(1.12, 316), frame(1.137101, 316)];
     let mut d = Controller::new(Policy::predictive(true)).step(&scene, 0, 0, true);
     d.frame = recent[2];
@@ -264,7 +267,7 @@ fn rush_entry_shortens_a_frozen_hold_on_the_same_callback() {
     d.frame.hook = Some((420, 288));
     d.frame.motion.speed = Some(750.);
     d.evidence.learned = Some(trained(d.frame));
-    flight.latch(d.frame);
+    flight.latch(d.frame, false);
     flight.freeze_release(&d);
     assert!(flight.deadline(&d).unwrap() > 0.5);
     d.frame.t = 0.5;
@@ -301,7 +304,7 @@ fn released_healing_bridge_cannot_refresh_itself_or_press_a_key() {
             ..Frame::default()
         };
         latch.motion.speed = Some(855.);
-        flight.latch(latch);
+        flight.latch(latch, false);
         flight.swing.as_mut().unwrap().hook_at_edge = true;
         flight.held = None;
         flight.released = Some(0.58);

@@ -123,6 +123,9 @@ pub(super) struct Belief {
     last_repeat: Option<f64>,
     distinct: Option<Frame>,
     hooks: [Frame; 3],
+    // Last jointly measured outbound hook and lamp. Kept separately
+    // from the three consecutive contacts needed for a latch.
+    outbound: Option<Frame>,
     horizontal: Axis,
     vertical: Axis,
     pose: Axis,
@@ -231,7 +234,46 @@ impl Belief {
             .held
             .filter(|(a, _)| matches!(a, Action::Grapple | Action::Transfer));
         let age = shot.map(|(_, t)| f.t - t);
-        let last = self.hooks[2];
+        let prior = self.hooks[2];
+        let tracked = flight
+            .evidence
+            .learned
+            .filter(|p| p.profile.motion.is_some());
+        let multi = scene
+            .objects()
+            .iter()
+            .filter(|m| m.kind == ANCHOR)
+            .nth(1)
+            .is_some();
+        let previous = self.outbound.filter(|a| {
+            tracked.is_some()
+                && shot.is_some_and(|(_, t)| a.t >= t)
+                && f.t > a.t
+                && f.t - a.t <= 0.055
+                && age.is_some_and(|v| v <= 0.100)
+        });
+        let partial = (prior.hook.is_none() || prior.anchor.is_none()) && previous.is_some();
+        let last = previous
+            .filter(|p| partial || p.t == prior.t)
+            .unwrap_or(prior);
+        let matched = tracked.and_then(|m| {
+            f.anchor?;
+            physics::projectile::lamp(
+                scene,
+                last.anchor?,
+                f.motion.speed?,
+                if partial || f.t - last.t > 1. / 60. {
+                    None
+                } else {
+                    f.motion.step
+                },
+                f.t - last.t,
+                m.profile.scroll_error,
+                m.noise,
+            )
+        });
+        let resolve = tracked.is_some() && (multi || partial);
+        let current = if resolve { matched } else { f.anchor };
         let mut best = None;
         let mut projectile = false;
         for m in scene.objects().iter().filter(|m| m.kind == HOOK) {
@@ -260,10 +302,10 @@ impl Belief {
                     && y < v
                     && let Some(m) = flight.evidence.learned
                     && let Some(fit) = m.profile.measured
-                    && let Some((before, lamp)) = last.anchor.zip(f.anchor)
+                    && let Some((before, lamp)) = last.anchor.zip(current)
                     && before > lamp
                     && !flight.evidence.ambiguous
-                    && scene.objects().iter().filter(|o| o.kind == ANCHOR).count() == 1
+                    && (!multi || matched.is_some())
                     && let Some(speed) = f.motion.speed.filter(|v| *v > 0.)
                 {
                     let p = m.profile;
@@ -289,12 +331,16 @@ impl Belief {
                 };
                 // A repeat may keep an observed shot alive for its original
                 // deadline. It must never count as another rising sample.
-                let repeated = (x, y) == (u, v)
+                let repeated = !partial
+                    && (x, y) == (u, v)
                     && self.hook == Hook::Flying
                     && age.is_some_and(|a| a <= 0.100)
                     && elapsed <= 0.05
                     && f.anchor == last.anchor
                     && f.healing_y == last.healing_y;
+                if resolve && !supported {
+                    rising = false;
+                }
                 if y < 238 && !repeated && (!rising || !supported) {
                     continue;
                 }
@@ -312,18 +358,48 @@ impl Belief {
         if apply {
             f.hook = best.map(|(_, p)| p);
         }
+        let measured = if resolve && multi && last.anchor.is_none() {
+            next_anchor(scene)
+        } else {
+            current
+        };
+        if tracked.is_some() {
+            self.outbound = if shot.is_none() || flight.swing.is_some() {
+                None
+            } else if f.hook.is_none() || f.hook == last.hook || f.anchor.is_none() {
+                previous
+            } else {
+                measured.map(|x| Frame {
+                    anchor: Some(x),
+                    ..*f
+                })
+            };
+        }
         let mut exit = false;
         let mut latch = false;
         if let Some((x, y)) = f.hook {
-            if last.hook != f.hook {
+            if prior.hook != f.hook {
                 self.horizontal.measure(f.t, x.into(), 4., 1800.);
                 self.vertical.measure(f.t, y.into(), 4., 1000.);
                 self.hooks.rotate_left(1);
-                self.hooks[2] = *f;
+                self.hooks[2] = Frame {
+                    anchor: measured,
+                    ..*f
+                };
                 latch = settled(&self.hooks)
                     || (scene.rush > 0
                         && flight.swing.is_none()
                         && shot.is_some_and(|(_, start)| rush_settled(&self.hooks, start)));
+                if latch
+                    && multi
+                    && let Some(m) = tracked
+                {
+                    // A crossing with the wrong lamp must not promote
+                    // the independent hook-only settlement heuristic.
+                    latch = matched.is_some_and(|lamp| {
+                        f64::from(x.abs_diff(lamp)) <= m.profile.hook_offset + m.profile.hook_drift
+                    });
+                }
                 self.hook =
                     if latch || (flight.swing.is_some() && physics::tracking_hook(&self.hooks)) {
                         Hook::Confirmed

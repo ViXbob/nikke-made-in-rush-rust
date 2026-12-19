@@ -33,7 +33,7 @@ tree. A fresh checkout needs the original full archives and logs.
 cargo build --release --locked
 $rush = '.\target\release\rush.exe'
 $manifest = 'recordings\phase56\corpus-35.json'
-$version = 'recordings\models\phase56-v2'
+$version = 'recordings\models\phase56-v3'
 & $rush import-auto --through 35 --output $manifest
 & $rush calibrate-auto --manifest $manifest --train-through 29 --output $version
 ```
@@ -41,9 +41,8 @@ $version = 'recordings\models\phase56-v2'
 The [importer](../../src/calibration/corpus.rs) checks session order and
 attempt counts. Each attempt needs `frames.rush`, `frames.csv` and a
 corresponding `runs.csv` row. The fixed corpus contains 44 live-23 through
-live-32 attempts. Live-33 and live-34 bring the routine test inventory
-to 50 attempts. Live-35 adds three more for a full chronological
-comparison of 53 attempts and 464,064 frames. Check these totals after
+live-32 attempts. Live-33 through live-35 add nine CLI checks for a total
+of 53 attempts and 464,064 frames. Check these totals after
 import. From live-34 onward the importer uses the number of rows in
 each session's `runs.csv`.
 An unverified score stays missing and cannot authorize a model update.
@@ -67,7 +66,7 @@ controller observations. Recorded actions never drive a policy.
 | `model.json` | Version, detector compatibility, supported ranges, timing priors, calibrated coefficients and evidence counts |
 | `report.json` | Source manifest, split membership, labels, score checks, units, validation coverage and invocation |
 | `events.csv` | Clocks, event anchors, gate times, observable outcomes and censoring. Join to the source frame and object logs to inspect each window. |
-| `inventory.tsv` | Source expressions, consumers, unit families, provisional classifications and review targets. This lexical inventory includes implementation constants and requires human review before replacing a rule. |
+| `inventory.tsv` | Source expressions with [reviewed consumer classifications](numeric-rules.md), units, evidence, constraints and regression checks. |
 
 The [fitter](../../src/calibration/fit.rs) uses earlier whole sessions
 through live-29 for the default fit. Live-30 tunes cadence decay and
@@ -79,8 +78,72 @@ The [25 reviewed high-speed labels](../../src/calibration/landings.csv)
 identify actual floor contacts, including the frame ranges for visual
 review. The short-range model uses descending feet, measured motion and
 the worst residual per landing. It widens the interval when a longer
-forecast disagrees. It cannot create a floor, infer a latch or extend
-the 977 px/s limit of the full trajectory fit.
+forecast disagrees. It cannot create a floor or infer a latch.
+
+### Version 3 motion review
+
+The [full swing fit](../PHYSICS.md#full-high-speed-swings-in-phase-56)
+adds 18 visually reviewed landings. Inspect `motion.flights` in
+`report.json` for the speed, hook X, release and landing times, and
+the error pair in seconds and pixels. A missing pair denotes abstention.
+`motion.sessions` groups support, coverage and errors by whole session.
+The short descent fit still uses the original labels.
+
+For [attachment outcomes](../../src/calibration/attachment_labels.csv),
+the review starts with 3,907 dispatched shots classified in the original
+through-live-35 fit. The review includes all 16 without controller
+confirmation. Within each session and action type, the remaining
+shots were ordered by attempt and frame, divided into thirds and sampled
+at each midpoint. This adds 78 shots. The image review covers offsets
+1, 4, 7, 10, 13 and 16 after dispatch in the full archives. Check the
+hook's motion relative to the lamp, Ade's swing and the actual release
+edge. A rope that persists only after an early release is ambiguous.
+A scene change before contact interrupts the observation.
+
+The review found 79 visible attachments, three misses, six ambiguous
+outcomes and six interruptions. On the 82 definite labels, the reference
+controller supplied one missed confirmation and no false confirmations.
+The reference grouping influenced sampling, so these are review counts.
+The rare misses cannot support a detailed model by launch angle or pose.
+
+The [fitter](../../src/calibration/motion.rs) estimates a pooled prior
+for each shot type using training sessions only. Each midpoint represents
+one third of its stratum. Each individually reviewed unconfirmed shot
+has unit weight. Interrupted shots are excluded. The estimate uses
+Jeffreys smoothing with the effective sample size from the weights.
+The lower and upper bounds use the Wilson formula with ambiguous shots
+treated as failures and successes respectively. They describe uncertainty
+for the historical firing policy. Shot selection and correlation within
+runs can still bias them. These priors cannot establish contact or
+provide an observed outcome for an unfired shot.
+
+The [lamp controls](../../src/calibration/lamp_labels.csv) include
+separate outgoing and incoming lamps and coin formations that trigger
+competing boxes. Inspect `motion.lamp_checks` for the expected outgoing
+center and the selected measurement. The [projectile tracker](../../src/control/belief.rs)
+can retain a jointly observed lamp and outbound hook through a brief
+missing observation. A new high hook requires a unique lamp consistent
+with measured travel and projectile motion. A missing hook clears the
+settlement sequence. The [motion tests](../../tests/unit/control/belief.rs)
+exercise competing targets, repeats, missing measurements and clutter.
+
+### Version 3 hazard and contact review
+
+The [scene label file](../../src/calibration/hazard_scenes.csv) records
+the center frame and three visual labels at offsets −5, 0 and +5.
+The symbols `-`, `l`, `r` and `o` denote clear, laser, rabbit and
+low obstacle. `b` means laser and obstacle together. `d`, `t` and `x`
+denote a double low obstacle, triple low obstacle and triple rabbit.
+`?` excludes an obscured sample from both classes.
+
+In `report.json`, `hazards.review.uniform` and `directed` separate sampled
+scenes from selected contacts. They report true positives, misses, false
+positives and true negatives in that order for laser and obstacle presence.
+An ID break means two visible samples had no common track ID. It can
+include a missing detection. `entries` measures delay from the first
+labeled positive sample after a labeled negative. The onset itself is
+interval-censored. `contact_counts` adds an unmeasurable bin for missing
+shoes or hazard geometry. See [the results](design-and-status.md#hazards-and-rewards).
 
 ### Version 2 observations
 
@@ -111,9 +174,9 @@ the current action. Later control always depends on a new observation.
 ## Compare and reproduce
 
 ```powershell
-$out = 'recordings\phase56\comparison-v2'
-$old = 'recordings\live-34\run-01\snapshot.json'
-& $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict
+$out = 'recordings\phase56\comparison-v3'
+$old = 'recordings\live-35\run-01\snapshot.json'
+& $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict --ablations
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json"
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json" --session 33 --run 2
 cargo test --release --locked -- --include-ignored --test-threads=10
@@ -126,6 +189,14 @@ fails on displaced or missing previously confirmed shots and changed
 stationary stops. Review every changed sequence, including unconfirmed
 presses. A test pass cannot demonstrate what the game would have done
 after different input.
+
+`--ablations` adds three isolated carryover histories and the experimental
+primary route objective. See [the carryover guide](carryover.md) for
+the six calibrated modes, guard cases and separate sensitivity test.
+`objective.json` and `objective-actions.csv` compare the experimental
+route objective with online control on the same starting profile.
+The experiment is scored independently of the strict acceptance checks.
+A failed experimental objective cannot replace the active one.
 
 By default the reference is Phase 5.5. For the original 47-attempt
 comparison, pass a manifest imported through live-33 and omit
@@ -221,7 +292,8 @@ editing the detector identity.
 - The controller keeps the existing beam and calibrated flight curves.
   The shared shot comparison can overrule the incumbent on supported
   decisions. Overlapping or unsupported alternatives retain the incumbent
-  as a tie-break. The model does not estimate a probability of attachment.
+  as a tie-break. The attachment interval only describes the historical
+  firing policy within each shot type.
 - The fitted payout ratio, HP reserve, passive drain, observed pickup
   heights and estimated hazard margins break ties after the established
   route and immediate-launch priorities. Replacing the main route
@@ -231,9 +303,9 @@ editing the detector identity.
   no automatic promotion of a learned profile or persistent privileged
   process. Online learning and batch learning are separate opt-ins.
 - Offline timings exclude Windows capture and dispatch. In live-35 the
-  armed processing p99 was 2.798 ms with full recording. A confirmed
-  hook can still be released prematurely, as in the
-  [healing case at 10986](../play/results.md#live-35-healing-release).
+  armed processing p99 was 2.798 ms with full recording. Schema 3
+  corrects the [release at 10986](../play/results.md#live-35-healing-release)
+  on replay. Its effect on a new attempt is unknown.
   The three live attempts cannot isolate the effect of the model update
   on the score.
 

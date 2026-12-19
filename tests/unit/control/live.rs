@@ -281,6 +281,10 @@ fn replay_session(session: usize) -> Result<()> {
                 "{name} changed stop at {i}"
             );
             match (session, run, i) {
+                // No visible marker at the edge. The earlier paired
+                // residual must not veto an independently supported bridge.
+                (26, 4, 5055..=5073) => assert_eq!(proposed.action, Action::Hold),
+                (26, 4, 5074) => assert_eq!(proposed.action, Action::Release),
                 (31, 4, 6444) => assert_eq!(
                     (proposed.action, proposed.evidence.latch),
                     (Action::Hold, false)

@@ -66,7 +66,7 @@ fn healing_recovery_requires_a_confirmed_swing_and_a_visible_exit() {
             held: Some((Action::Grapple, -0.115)),
             ..Flight::default()
         };
-        flight.latch(frame(0, Some(430), 530));
+        flight.latch(frame(0, Some(430), 530), false);
         flight
     };
     let flight = confirmed();
@@ -117,7 +117,7 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
         ..Frame::default()
     };
     latch.motion.speed = Some(881.);
-    flight.latch(latch);
+    flight.latch(latch, false);
     let swing = flight.swing.as_mut().unwrap();
     let pose = Frame {
         face: Some((284, 250)),
@@ -171,7 +171,7 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
         held: flight.held,
         ..Default::default()
     };
-    late.latch(latch);
+    late.latch(latch, false);
     late.swing.as_mut().unwrap().hook_at_edge = true;
     let mut late_rows = first;
     late_rows[2].t = 0.594;
@@ -268,7 +268,7 @@ fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
     recent[2] = sample(0.134, 526, 561, Some((491, 288)));
     assert_eq!(flight.pending_shot(&gap, &recent), Some(Pending::Caught));
     assert!(flight.swing.is_none());
-    flight.latch(recent[2]);
+    flight.latch(recent[2], false);
     assert_eq!(flight.pending_shot(&gap, &recent), None);
     let mut out = Controller::default().step(&gap, 0, 0, true);
     out.frame = recent[2];

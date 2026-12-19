@@ -74,7 +74,7 @@ the next observation, which starts a new search.
 
 ## Phase 5.6 shot decisions
 
-The [version 2 profile](../../src/model/default.json) estimates game
+The [built-in profile](../../src/model/default.json) estimates game
 progress from measured scroll. For a rising hook, the
 [tracker](../../src/control/belief.rs) compares distinct positions with
 the moving chandelier. A repeated image consumes time without adding
@@ -93,7 +93,11 @@ The [ranking](../../src/control/planner/rank.rs) can prefer a transfer,
 defer an ordinary shot or select a last resort when waiting leaves no
 plausible escape. Overlapping estimates retain the ordinary recommendation.
 An accepted first action constrains the beam for this observation only.
-Ground jumps, holds and releases still have separate rules.
+Schema 3 also [compares the first action](../../src/control/planner/first.rs)
+for ground jumps, initial shots, marker-guided transfers and optional
+releases. Each option carries separate estimates of fatal exposure,
+damage, unresolved outcomes and reward. Mandatory releases and key
+limits take precedence over planning.
 
 The calibrated score breaks ties after route utility and immediate
 launch priority. It values a gold coin at ten silver coins, counts each
@@ -194,6 +198,56 @@ controller uses observed face heights to judge the next descent.
 During damage flashes, fresh terrain and pickups can still supply scroll
 measurements. Ground jumps require three consecutive supported poses
 after the player reappears.
+
+### Phase 5.6 handoff from hook to healing markers
+
+For an owned, confirmed swing the [schema 3 transition](../../src/control/flight/continuity.rs)
+follows healing markers while the hook is visible. A measured overlap
+between the pose and marker starts the history. Two distinct marker
+observations with a measured or clipped hook must agree with the fitted
+height and movement. A repeat only ages the last observation.
+
+On an expected hook exit, fresh rising markers can sustain the hold
+even after the pose overlap expires. The controller freezes the last
+measured height error at the hook and checks the subsequent marker
+against that reference. Repeated small errors cannot move the reference
+toward an unrelated object. A new full pose after exit supersedes it.
+`marker-height`, `marker-motion`, `marker-missing` and `marker-expired`
+identify failed checks. A separated hook retires the swing. During
+Rush the screen wipe can contradict the lamp bounds while the player
+remains visible, so the full pose retains priority there.
+
+After key-up a plausible trajectory can survive a short blink or marker
+timeout. A surviving face or shoe must agree with recent measured body
+geometry. This check can only propose `Wait`. A new transfer requires a
+measured descent, a visible target and the normal input checks.
+
+In the [live-35 run 2 trace](results.md#live-35-healing-release), the
+hook clipped at 10984 and repeated at 10985. Replay holds at 10986
+through 11001, then releases at 11002 on the first observation after
+the original deadline. The jump taps at 11098 and 11147 still end
+independently. The later replay proposals cannot establish whether
+the different hold would have prevented damage.
+
+### Sources of recovery limits
+
+The [offline fit](../../src/calibration/fit.rs) supplies timing and
+marker statistics. Pixel distances refer to the 960 × 740 image.
+The fallbacks below are conservative rules for incomplete observations.
+They are not measured probabilities of attachment.
+
+| Check | Evidence and purpose |
+| --- | --- |
+| Marker height and motion | The profile uses the 97.5th percentile of absolute shoe-to-marker offset error and the 99th percentile of distinct vertical marker travel, in pixels. Initial acquisition allows the sum. After handoff the height must stay within one offset spread of the frozen residual and the motion error within one step. The partial-blink wait uses the same spread until there are enough labeled blink poses. |
+| Freshness | The fitted 95th percentile of observation intervals plus the 99th percentile of repeat intervals allows one duplicate before the next distinct sample. A repeat alone can consume only the latter budget. A fully hidden body after release without a marker gets one observation interval. Times are fitted in microseconds by speed and Rush context. |
+| Legacy marker and pose checks | The [attachment tracker](../../src/control/belief/attachment.rs) uses three distinct markers within 80 ms to check direction and compares them with the original curve. A 5 px net rise rejects nearly stationary centers. The coarse 80 px height and 45 px movement tolerances allow rotation. The [short pose history](../../src/control/history.rs) expires after 70 ms. Neither a repeated image nor an extrapolation supplies a new sample. |
+| Clipping and fallback geometry | The left crop starts at X 209. The older [exit checks](../../src/control/flight/healing.rs) allow a hook center up to X 240 as clipping approaches. A chandelier center may advance 1–55 px between images, while the clipped hook can move only 1–35 px. The 30 px shoe-overlap and 40–55 px continuity tolerances allow sprite rotation. X 746 means within 5 px of the right crop. |
+| Release and recovery | The [scheduled hold](../phase-5.5/healing.md#freeze-the-original-release-schedule) uses a 462 ms median release-to-contact offset, a 450 ms earliest voluntary release and an 820 ms absolute limit. Rush uses 455 ms. The unsupported and high-speed fallback holds use 640 ms. Marker tracking never extends a deadline. Safety releases can occur sooner. |
+
+[Synthetic controls](../../tests/unit/control/handoff.rs) cover absent
+overlap, stale markers, mismatched movement, detachment, reappearance
+and key balance. [Full replay tests](../../tests/integration/phase56.rs)
+also preserve the live-33 mixed poses and live-34 released flight.
 
 ## Phase 5.5 recovery checks
 

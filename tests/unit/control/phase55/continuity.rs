@@ -17,7 +17,7 @@ fn latched(s: &Scene) -> Flight {
         ..Frame::default()
     };
     frame.motion.speed = Some(740.);
-    f.latch(frame);
+    f.latch(frame, false);
     let mut d = decision(s, 1.);
     d.frame.healing_y = Some(522);
     f.freeze_release(&d);

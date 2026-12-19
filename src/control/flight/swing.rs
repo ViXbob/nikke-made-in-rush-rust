@@ -4,6 +4,9 @@ use crate::physics::{self, Frame};
 use crate::vision::{Scene, kind::GAP};
 
 pub(super) const MAX_SWING_HOLD: f64 = 0.820;
+// Rush uses a shorter fixed schedule in seconds, even on an entry
+// during a swing. See docs/phase-5.5/healing.md for the held-key limits.
+pub(super) const RUSH_HOLD: f64 = 0.455;
 
 impl Swing {
     // A repeated capture provides no new velocity measurement. Keep the
@@ -49,10 +52,16 @@ impl Swing {
         // Median release-to-contact was 462 ms. Bound the hold even
         // when the hook was outside the calibrated range.
         if rush {
-            0.455
+            RUSH_HOLD
         } else {
-            self.prediction.map_or(0.640, |(p, _)| {
-                (self.fit_time - start + p.seconds - 0.462).clamp(0.45, MAX_SWING_HOLD)
+            self.prediction.map_or(physics::fast::HOLD, |(p, _)| {
+                if p.fast() {
+                    // The high-speed fit is conditional on the existing
+                    // release policy. It must not move its own deadline.
+                    return physics::fast::HOLD;
+                }
+                (self.fit_time - start + p.seconds - 0.462)
+                    .clamp(crate::control::planner::MIN_RELEASE, MAX_SWING_HOLD)
             })
         }
     }
@@ -146,7 +155,7 @@ impl Flight {
         }
     }
 
-    pub(in crate::control) fn latch(&mut self, f: Frame) {
+    pub(in crate::control) fn latch(&mut self, f: Frame, rush: bool) {
         self.airborne = true;
         self.incoming = None;
         let origin = self
@@ -169,11 +178,27 @@ impl Flight {
             }),
             release_by: None,
             marker_support: None,
+            handoff: None,
             fit_time: origin.t,
             prediction: origin
                 .hook
                 .zip(origin.motion.speed)
-                .and_then(|((x, _), v)| physics::trajectory(v, Some(x))),
+                .and_then(|((x, _), v)| {
+                    physics::trajectory(v, Some(x)).or_else(|| {
+                        let (
+                            crate::control::Action::Grapple | crate::control::Action::Transfer,
+                            start,
+                        ) = self.held?
+                        else {
+                            return None;
+                        };
+                        let fit = self.evidence.learned?.profile.motion?.swing?;
+                        if rush || f.t < start || origin.t < start {
+                            return None;
+                        }
+                        fit.predict(v, x, physics::fast::HOLD - (origin.t - start))
+                    })
+                }),
             highest: f.face.map(|p| p.1),
             hook_at_edge: false,
             following_heal: false,

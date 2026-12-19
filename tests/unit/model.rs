@@ -116,6 +116,117 @@ fn guards_reject_unsafe_replay_and_unsupported_parameter_changes() {
 }
 
 #[test]
+fn independent_recovery_and_negative_cases_run_under_the_builtin_model() {
+    let m = Arc::new(ModelSnapshot::builtin().unwrap());
+    assert_eq!(
+        validation::guards::check(&m, &m, &mut || false).unwrap(),
+        None
+    );
+    assert!(validation::guards::check(&m, &m, &mut || true).is_err());
+    // A common failure is invisible to an equality check on its own.
+    let mut bad = m.as_ref().clone();
+    bad.repeat_us.fill(1);
+    bad.validate().unwrap();
+    let bad = Arc::new(bad);
+    assert_eq!(
+        validation::guards::check(&bad, &bad, &mut || false)
+            .unwrap()
+            .as_deref(),
+        Some("SettledRepeat")
+    );
+}
+
+// Controlled overlap events under a constant marker offset. One episode
+// spans sixteen repeated marker observations, independent of world motion.
+fn marker_recording(
+    model: Arc<ModelSnapshot>,
+    attempt: u32,
+    offset: i32,
+    episodes: usize,
+) -> (batch::AttemptReport, validation::Tape) {
+    let mut player = Player::new(Policy::predictive(true), Some((model, Mode::Batch)));
+    let mut audit = Audit::default();
+    let mark = |kind, x, y| Mark {
+        kind,
+        left: x - 4,
+        right: x + 4,
+        top: y - 2,
+        bottom: y + 2,
+        quality: 95,
+    };
+    for i in 0..1500usize {
+        let mut objects = vec![
+            mark(PLAYER, 287, 540),
+            mark(FEET, 287, 590),
+            Mark {
+                left: 209,
+                right: 751,
+                ..mark(FLOOR, 480, 591)
+            },
+            mark(GOLD, 720 - (i % 40) as i32 * 10, 580),
+        ];
+        if i / 250 < episodes && (80..96).contains(&(i % 250)) {
+            objects.push(mark(HEALING, 287, 590 - offset - 22));
+        }
+        let scene = Scene::fixture(&objects);
+        let t = (i + 1) as u64 * 16_667;
+        let (d, _) = player.step(&scene, t, t, true);
+        audit.push(i, t, t, &d).unwrap();
+        audit.tape.push(&scene, t, t, true);
+    }
+    let report = batch::AttemptReport {
+        attempt,
+        score: Some(1),
+        complete: true,
+        key_up: true,
+        stop: "stationary".into(),
+        frames_blake3: audit.digest(),
+        summary: audit.summary,
+    };
+    (report, audit.tape)
+}
+
+#[test]
+fn visibility_challenge_requires_disjoint_attempts_and_rolls_back_on_drift() {
+    let m = Arc::new(ModelSnapshot::builtin().unwrap());
+    let mut learner = BatchLearner::with_family(m.clone(), batch::Family::Visibility);
+    let target = m.physics.cross_offset as i32 + 10;
+    for (i, (episodes, offset, outcome)) in [
+        (4, target, "uncertain"),
+        (1, target, "uncertain"),
+        (4, target, "accepted"),
+        (3, target, "uncertain"),
+        (4, target - 20, "rollback"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pin = learner.snapshot();
+        let (report, tape) = marker_recording(pin.clone(), i as u32 + 1, offset, episodes);
+        let prior = tape.score(&m, &mut || false).unwrap();
+        let active = tape.score(&pin, &mut || false).unwrap();
+        assert_eq!(active.loss().episodes, episodes);
+        if i == 3 {
+            assert!(active.loss().marker_mae < prior.loss().marker_mae);
+            assert_eq!(active.digest, prior.digest);
+        }
+        let log = learner
+            .record(report, Mode::Batch, true, tape, || false)
+            .unwrap();
+        assert_eq!(log.change.disposition, outcome, "attempt {} {log:?}", i + 1);
+        if i == 2 {
+            assert!(learner.snapshot().physics.cross_offset > m.physics.cross_offset);
+            assert_eq!(
+                learner.snapshot().physics.scroll_error,
+                m.physics.scroll_error
+            );
+            assert_eq!(learner.snapshot().cadence, m.cadence);
+        }
+    }
+    assert_eq!(learner.snapshot(), m);
+}
+
+#[test]
 fn batch_updates_are_ordered_isolated_and_rollback_is_exact() {
     let original = model();
     let mut b = BatchLearner::new(original.clone());

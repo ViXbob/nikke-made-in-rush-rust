@@ -1,6 +1,8 @@
 //! Receding-horizon control. Branch at input and contact events, in
 //! seconds relative to the newest frame. Never queue a predicted key.
+mod first;
 pub(in crate::control) mod rank;
+pub(in crate::control) use first::jump;
 pub(crate) mod window;
 mod world;
 
@@ -18,6 +20,8 @@ const GRAPPLE_DELAY: f64 = 0.095;
 const TRANSFER_DELAY: f64 = 0.134;
 const TRANSFER_OFFSET: i32 = 60;
 const COOLDOWN: f64 = 0.060;
+// Earliest voluntary release in the original fitted swing schedule, seconds.
+pub(in crate::control) const MIN_RELEASE: f64 = 0.45;
 // Missing a proven trigger can cost an entire heal (10 HP). This prior
 // is smaller than one unshielded hit, and cannot rescue a fatal branch.
 const MISSED_WINDOW: f64 = 30.;
@@ -422,8 +426,8 @@ impl<'a> Search<'a> {
                     margin,
                     swing: true,
                 };
-                let due = (swing.contact() - 0.462).clamp(t + 0.45, t + 0.82);
-                shot.stage = Stage::Attached(swing, t + 0.45, due);
+                let due = (swing.contact() - 0.462).clamp(t + MIN_RELEASE, t + 0.82);
+                shot.stage = Stage::Attached(swing, t + MIN_RELEASE, due);
             } else {
                 shot.outcome.risk += 18. + 4.;
                 shot.stage = Stage::End;

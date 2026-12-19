@@ -94,7 +94,7 @@ fn transfer_waits_for_the_distant_lamp_and_rejects_late_shots() {
 #[test]
 fn repeated_images_do_not_retime_the_descent_or_bridge_a_pose_loss() {
     let mut flight = Flight::default();
-    flight.latch(Frame::default());
+    flight.latch(Frame::default(), false);
     let swing = flight.swing.as_mut().unwrap();
     let gap = Scene::fixture(&[mark(GAP, 209, 751, 591)]);
     let pose = |t, y, x| Frame {

@@ -41,10 +41,10 @@ press and about 372 pixels of travel.
 ## Offline regression
 
 The [live fixture suite](docs/FIXTURES.md) checks **44 fixed runs** from
-live-23 through live-32 and **six supplementary runs** from live-33 and live-34.
-That covers 432,067 frames with original focus flags. The separate
+live-23 through live-32 and **nine supplementary runs** from live-33 through live-35.
+That covers 464,064 frames with original focus flags. The separate
 [full-history comparison](docs/phase-5.6/workflow.md#compare-and-reproduce)
-includes live-35 for 53 runs and 464,064 frames. All checks run offline.
+also checks model updates and protected actions across all 53 runs. All checks run offline.
 Run the default tests without recordings. Use the second command when
 the local archives are available.
 

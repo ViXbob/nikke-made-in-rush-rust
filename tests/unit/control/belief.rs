@@ -17,6 +17,156 @@ fn pose(i: i32, x: i32) -> Frame {
 }
 
 #[test]
+fn independent_lamp_motion_resolves_a_competitor_but_never_invents_contact() {
+    let mut model = crate::model::ModelSnapshot::builtin().unwrap();
+    model.physics.motion = Some(crate::model::measured::Motion {
+        swing: None,
+        catches: [None, None],
+    });
+    let profile =
+        super::super::learning::Online::new(std::sync::Arc::new(model), crate::model::Mode::Frozen)
+            .observe(pose(0, 377), &Estimate::default(), false);
+    let mut flight = Flight {
+        held: Some((Action::Transfer, 1.)),
+        ..Default::default()
+    };
+    flight.evidence.learned = Some(profile);
+    let lamp = |x| Mark {
+        kind: ANCHOR,
+        left: x - 5,
+        right: x + 6,
+        top: 282,
+        bottom: 293,
+        ..Default::default()
+    };
+    let hook = |x, y| Mark {
+        kind: HOOK,
+        left: x - 17,
+        right: x + 18,
+        top: y - 16,
+        bottom: y + 17,
+        ..Default::default()
+    };
+    for (competitor, missing_hook, accept) in [
+        (229, true, true),
+        (229, false, true),
+        (537, true, false),
+        (508, true, false),
+    ] {
+        let mut b = Belief::default();
+        let mut first = pose(1, 415);
+        first.anchor = Some(553);
+        b.observe_hook(
+            &Scene::fixture(&[lamp(553), hook(415, 274)]),
+            &mut first,
+            &flight,
+            true,
+        );
+        let mut hidden = pose(2, 453);
+        hidden.anchor = None;
+        let occluded = if missing_hook {
+            Scene::fixture(&[])
+        } else {
+            Scene::fixture(&[hook(453, 246)])
+        };
+        let (latch, _, _) = b.observe_hook(&occluded, &mut hidden, &flight, true);
+        assert!(!latch);
+        assert_eq!(hidden.hook.is_none(), missing_hook);
+        let mut seen = pose(3, 491);
+        seen.anchor = Some(competitor);
+        let (latch, _, outbound) = b.observe_hook(
+            &Scene::fixture(&[lamp(competitor), lamp(523), hook(491, 218)]),
+            &mut seen,
+            &flight,
+            true,
+        );
+        assert!(!latch);
+        assert_eq!(outbound, accept);
+        assert_eq!(seen.hook.is_some(), accept);
+        assert_eq!(b.hooks[1].hook.is_none(), missing_hook);
+    }
+    // Three contacts on the row may look settled even though both
+    // visible lamps are outside the measured outgoing trajectory.
+    for (last, valid) in [(470, true), (644, false)] {
+        let mut b = Belief::default();
+        for (i, x) in [450, 435, 420].into_iter().enumerate() {
+            let mut f = pose(i as i32 + 1, x);
+            let u = if i == 2 { last } else { x + 50 };
+            f.anchor = Some(u);
+            let (latch, _, _) = b.observe_hook(
+                &Scene::fixture(&[lamp(u), lamp(707), hook(x, 288)]),
+                &mut f,
+                &flight,
+                true,
+            );
+            assert_eq!(latch, i == 2 && valid);
+        }
+    }
+}
+
+#[test]
+fn high_speed_model_requires_owned_non_rush_flight_and_supported_release() {
+    let model = std::sync::Arc::new(crate::model::ModelSnapshot::builtin().unwrap());
+    let profile = crate::control::learning::Online::new(model, crate::model::Mode::Frozen).observe(
+        pose(0, 400),
+        &Estimate::default(),
+        false,
+    );
+    for (shot, rush, expected) in [
+        (Some((Action::Transfer, 1.)), false, true),
+        (Some((Action::Transfer, 1.)), true, false),
+        (Some((Action::Jump, 1.)), false, false),
+        (Some((Action::Transfer, 0.8)), false, false),
+        (None, false, false),
+    ] {
+        let mut flight = Flight {
+            held: shot,
+            ..Default::default()
+        };
+        flight.evidence.learned = Some(profile);
+        let mut f = pose(6, 400);
+        f.motion.speed = Some(985.);
+        flight.latch(f, rush);
+        let swing = flight.swing.as_ref().unwrap();
+        assert_eq!(swing.prediction.is_some_and(|(p, _)| p.fast()), expected);
+        if expected {
+            assert_eq!(
+                flight.deadline(&crate::control::Controller::default().step(
+                    &Scene::fixture(&[]),
+                    1,
+                    1,
+                    true
+                )),
+                Some(1. + physics::fast::HOLD)
+            );
+        }
+    }
+}
+
+#[test]
+fn lamp_identity_requires_compatible_translation_under_clutter() {
+    let lamp = |x| Mark {
+        kind: ANCHOR,
+        left: x - 5,
+        right: x + 6,
+        top: 282,
+        bottom: 293,
+        ..Default::default()
+    };
+    let pair = Scene::fixture(&[lamp(275), lamp(737)]);
+    let identify =
+        |scene: &Scene, x, dx| physics::projectile::lamp(scene, x, 840., dx, 1. / 60., 2., 2.);
+    assert_eq!(identify(&pair, 289, Some(14)), Some(275));
+    assert_eq!(identify(&pair, 289, None), Some(275));
+    assert_eq!(identify(&pair, 289, Some(0)), None);
+    assert_eq!(identify(&pair, 522, None), None);
+    assert_eq!(identify(&pair, 330, None), None);
+    let aliases = Scene::fixture(&[lamp(275), lamp(261)]);
+    assert_eq!(identify(&aliases, 289, None), None);
+    assert_eq!(identify(&aliases, 289, Some(28)), Some(261));
+}
+
+#[test]
 fn projected_hook_bounds_follow_the_old_lamp_and_repeats_do_not_renew_contact() {
     let mut tracking = attachment::Attachment::default();
     let mut sample = |ms: i32, lamp: i32, bounds: Option<(i32, i32)>| {
@@ -221,7 +371,7 @@ fn clipped_hook_exit_needs_a_real_prior_swing_and_motion() {
     let scene = Scene::fixture(&[]);
     let mut flight = Flight::default();
     let mut belief = Belief::default();
-    flight.latch(pose(0, 420));
+    flight.latch(pose(0, 420), false);
     for (i, x) in [274, 258, 241, 241].into_iter().enumerate() {
         let mut f = pose(i as i32, x);
         belief.observe_hook(&scene, &mut f, &flight, false);

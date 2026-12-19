@@ -4,6 +4,10 @@ use anyhow::Result;
 use std::{fs, path::PathBuf, process::Command};
 
 fn run(session: usize, n: usize, count: usize) -> Result<()> {
+    run_profile(session, n, count, None)
+}
+
+fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>) -> Result<()> {
     let dir = format!("recordings/live-{session}/run-{n:02}");
     let out = PathBuf::from(format!(
         "recordings/test56-{}-{session}-{n}",
@@ -19,6 +23,11 @@ fn run(session: usize, n: usize, count: usize) -> Result<()> {
         "--focus-log",
         &format!("{dir}/frames.csv"),
     ]);
+    if let Some(model) = checkpoint {
+        let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(model)?)?;
+        assert_eq!(snapshot["schema"], 2);
+        cmd.args(["--model", model]);
+    }
     if std::env::var("RUSH_REPLAY_MODE").as_deref() != Ok("fresh") {
         cmd.args([
             "--scene-cache",
@@ -54,6 +63,7 @@ fn run(session: usize, n: usize, count: usize) -> Result<()> {
     let mut key = None;
     let mut confirmed = false;
     let mut catches = 0;
+    let mut swing_deadline = None;
     for (i, (((d, f), g), diag)) in rows
         .lines()
         .skip(1)
@@ -109,14 +119,22 @@ fn run(session: usize, n: usize, count: usize) -> Result<()> {
                 (2, 1607 | 8876) => assert_eq!(&r[3..5], ["Hold", "healing-swing"]),
                 (2, 9503) => {
                     assert_eq!(r[3], "Transfer");
-                    assert_eq!(details[24], "true");
+                    // The high-speed latch was outside v2's full swing
+                    // domain. Schema 3 carries a supported full curve.
+                    if checkpoint.is_some() {
+                        assert_eq!(details[24], "true");
+                    } else {
+                        assert_eq!(details[24], "false");
+                        assert!(!r[8].is_empty(), "missing full-curve landing");
+                        assert_eq!(details[19], "prefer-transfer");
+                    }
                 }
                 (2, 9504) => assert_eq!(r[3], "Hold"),
                 (3, 10849) => assert_eq!(&r[3..5], ["Hold", "settling-hook"]),
                 (3, 10850..=10855) => assert_eq!(r[3], "Hold"),
                 _ => (),
             }
-        } else {
+        } else if session == 34 {
             match (n, i) {
                 (1, 3983) => assert_eq!(r[3], "Transfer"),
                 (1, 3984 | 4107) => assert_eq!(r[3], "Hold"),
@@ -145,14 +163,40 @@ fn run(session: usize, n: usize, count: usize) -> Result<()> {
                 (1, 7720 | 8121) | (3, 5288 | 7123 | 10177) => assert_eq!(diag[27], "true"),
                 _ => {}
             }
+        } else if session == 35 && n == 2 {
+            match i {
+                10969 => assert_eq!(r[3], "Grapple"),
+                10976 => {
+                    assert_eq!(diag[27], "true");
+                    swing_deadline = Some(details[5].parse::<u64>()?);
+                }
+                10984..=11001 => {
+                    assert_eq!(r[3], "Hold", "unexpected release at {i}");
+                    assert_eq!(Some(details[5].parse::<u64>()?), swing_deadline);
+                    assert!(src[2].parse::<u64>()? < swing_deadline.unwrap());
+                    if i == 10986 {
+                        assert_eq!(r[4], "healing-swing");
+                    }
+                }
+                11002 => {
+                    assert!(src[2].parse::<u64>()? >= swing_deadline.unwrap());
+                    assert_eq!(&r[3..5], ["Release", "swing-release"]);
+                }
+                // These are unrelated jump taps after a blink. A recent
+                // heal cannot grant them any swing recovery privileges.
+                11097 | 11143 => assert_eq!(r[3], "Jump"),
+                11098 | 11147 => assert_eq!(&r[3..5], ["Release", "lost-player"]),
+                _ => {}
+            }
         }
         assert_eq!(r[4] == "stationary", i + 1 == count);
     }
     assert!(key.is_none());
-    let baseline = if session == 33 {
-        [63, 82, 98]
-    } else {
-        [73, 55, 99]
+    let baseline = match session {
+        33 => [63, 82, 98],
+        34 => [73, 55, 99],
+        35 => [95, 103, 84],
+        _ => unreachable!(),
     };
     assert!(catches >= baseline[n - 1]);
     for path in [decisions, learning, diagnostics] {
@@ -168,8 +212,10 @@ fn rescue_and_contested_transfer() -> Result<()> {
     run(33, 1, 8575)
 }
 #[test]
-#[ignore = "live-33 run 2 full archive and focus log"]
+#[ignore = "live-33 run 2 full archive, focus log and live-35 run 1 starting snapshot"]
 fn healing_repeats_and_high_speed_descent() -> Result<()> {
+    // The first live-35 snapshot is the unmodified schema 2 profile.
+    run_profile(33, 2, 9523, Some("recordings/live-35/run-01/snapshot.json"))?;
     run(33, 2, 9523)
 }
 #[test]
@@ -192,6 +238,24 @@ fn released_flight_during_healing() -> Result<()> {
 #[ignore = "requires live-34 run 3"]
 fn fast_landing_and_short_descent() -> Result<()> {
     run(34, 3, 10601)
+}
+
+#[test]
+#[ignore = "requires live-35 run 1"]
+fn first_batch_attempt_preserves_catches() -> Result<()> {
+    run(35, 1, 10787)
+}
+
+#[test]
+#[ignore = "requires live-35 run 2"]
+fn clipped_hook_passes_support_to_healing_markers() -> Result<()> {
+    run(35, 2, 11285)
+}
+
+#[test]
+#[ignore = "requires live-35 run 3"]
+fn final_batch_attempt_preserves_catches() -> Result<()> {
+    run(35, 3, 9925)
 }
 
 #[test]

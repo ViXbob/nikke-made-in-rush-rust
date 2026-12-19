@@ -25,6 +25,7 @@ pub(super) struct Swing {
     owned: bool,
     release_by: Option<f64>,
     marker_support: Option<f64>,
+    handoff: Option<continuity::MarkerTrack>,
     pub(super) fit_time: f64,
     // A latch outside the calibration range is still an observation.
     // Do not use an extrapolated landing for it.
@@ -200,7 +201,7 @@ impl Flight {
         // After an occlusion a low latch can reappear at floor height over
         // a gap. Three settled hook samples restore the swing, never a hold.
         if (self.airborne || f.support.is_none()) && self.swing.is_none() && self.attached(recent) {
-            self.latch(f);
+            self.latch(f, out.rush);
         }
 
         let (new_pose, estimate) = self.record_motion(scene, recent, &mut out, tracked_y);
@@ -256,7 +257,8 @@ impl Flight {
             if ready {
                 let cue = takeoff(scene, v, estimate, out.anchor, out.rush);
                 out.plan = planner::ground(scene, out, v);
-                if out.plan.map_or(cue.is_some(), |p| p.now() == Action::Jump) {
+                let prior = out.plan.map_or(cue.is_some(), |p| p.now() == Action::Jump);
+                if planner::jump(scene, &mut out, prior) {
                     let why = cue.unwrap_or(if estimate.is_some_and(|l| l.clear) {
                         "pickup-route"
                     } else {
@@ -319,11 +321,12 @@ impl Flight {
                 .objects()
                 .iter()
                 .any(|m| matches!(m.kind, GAP | LASER | OBSTACLE));
+        let compare = out.evidence.learned.is_some_and(|m| m.schema >= 3);
         let can_fire = ready
             && !self.attempted
             && f.hook.is_none()
             && speed.is_some()
-            && (out.rush || !clear)
+            && (compare || out.rush || !clear)
             && !exiting_rush;
         if let Some(swing) = &self.swing {
             let descending = swing

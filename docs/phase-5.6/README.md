@@ -1,8 +1,8 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
 **Start with the [detailed design and implementation status](design-and-status.md)**
-for the eight findings at checkpoint `adc26bd`, the live-35 healing
-failure and the [remaining work](design-and-status.md#remaining-work-in-priority-order).
+for the eight schema 3 changes, the live-35 healing replay and the
+[outcomes requiring new evidence](design-and-status.md#what-still-requires-new-evidence).
 This document retains the long-term specification and acceptance cases.
 
 **Design and acceptance criteria.** The objective is **700,000 points in one run**.
@@ -11,7 +11,8 @@ comparison baseline. The verified [training record](../play/results.md#training-
 remains 671,975. See the [implementation and offline workflow](workflow.md)
 for the opt-in modes and the [live-35 checkpoint](../play/results.md#phase-56-training-results)
 for the measured results. The [remaining limits](workflow.md#current-limits)
-include incomplete action ranking and a healing release after hook exit.
+include uncertainty in rare misses, marker offsets and live outcomes
+after a changed action.
 The existing [play commands](../PLAY.md) remain in effect.
 The sections below describe the complete design, including longer-term
 work on probability calibration and detector profiles.

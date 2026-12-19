@@ -4,6 +4,45 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+/// A prior for a dispatched shot under the recorded firing policy.
+/// It never supplies contact evidence or authorizes another attempt.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Attachment {
+    pub mean: f64,
+    pub lower: f64,
+    pub upper: f64,
+    pub reviewed: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Motion {
+    pub swing: Option<crate::physics::fast::SwingFit>,
+    pub catches: [Option<Attachment>; 2],
+}
+
+impl Motion {
+    pub fn attachment(self, transfer: bool) -> Option<Attachment> {
+        self.catches[usize::from(transfer)]
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if let Some(swing) = self.swing {
+            swing.validate()?;
+        }
+        for a in self.catches.iter().flatten() {
+            ensure!(
+                a.reviewed > 1
+                    && (0.0..=a.mean).contains(&a.lower)
+                    && (a.mean..=1.).contains(&a.upper),
+                "invalid attachment prior"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Measured {

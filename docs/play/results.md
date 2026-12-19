@@ -57,6 +57,11 @@ would have prevented damage. The later `lost-player` releases at 11098
 and 11147 ended jump taps. Keep those separate when reviewing the
 [recovery cases](../phase-5.6/README.md#live-34-and-live-35-review-cases).
 
+In [schema 3 replay](../phase-5.6/design-and-status.md#two-different-healing-failures)
+the controller holds through 11001, releases at the scheduled
+observation 11002 and proposes another transfer at 11017. This change
+has no measured live outcome yet.
+
 ## Phase 5.5 training results
 
 | Session | Best run | Verified score | What to inspect |

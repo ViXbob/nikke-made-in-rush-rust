@@ -45,7 +45,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// Profile compatibility follows detector semantics. A line-ending
 /// change or updating unrelated CLI dependencies must not invalidate
@@ -132,6 +132,11 @@ pub(crate) struct Evidence {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<measured::Motion>,
+    /// Horizontal and vertical reference-pixel contact allowances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured: Option<measured::Measured>,
     pub cross_offset: f64,
     pub cross_spread: f64,
@@ -194,8 +199,10 @@ impl ModelSnapshot {
         ensure!(
             matches!(
                 (self.schema, self.physics.measured.is_some()),
-                (1, false) | (VERSION, true)
-            ) && self.size == [960, 740]
+                (1, false) | (2 | VERSION, true)
+            ) && (self.schema >= 3) == self.physics.motion.is_some()
+                && (self.schema >= 3) == self.physics.body.is_some()
+                && self.size == [960, 740]
                 && self.detector == detector(),
             "model schema, reference size or detector mismatch"
         );
@@ -236,6 +243,15 @@ impl ModelSnapshot {
             "invalid observation time"
         );
         let p = &self.physics;
+        if let Some(motion) = p.motion {
+            ensure!(self.schema >= 3, "motion calibration requires schema 3");
+            motion.validate()?;
+        }
+        ensure!(
+            p.body
+                .is_none_or(|pad| self.schema >= 3 && pad.iter().all(|v| (0.0..=150.).contains(v))),
+            "invalid body contact bounds"
+        );
         if let Some(fit) = p.measured {
             fit.validate()?;
         }

@@ -20,9 +20,8 @@ cargo test --release --locked
 The default suite needs CUDA and runs with NIKKE closed. The
 [regression corpus](docs/FIXTURES.md) consists of **44 complete live
 runs** from live-23 through live-32, with 375,651 frames. The routine
-suite adds six live-33 and live-34 attempts for 50 runs and 432,067
-frames, plus a 300-frame archive round trip. Live-35 has three more
-attempts checked separately by chronological replay.
+suite adds nine live-33 through live-35 CLI replays for a total of
+53 runs and 464,064 frames, plus a 300-frame archive round trip.
 
 ```powershell
 cargo test --release --locked -- --include-ignored --test-threads=10
@@ -50,7 +49,8 @@ For Phase 5.6, [import and evaluate the complete history](docs/phase-5.6/workflo
 and verify the chronological journal. Through live-35 this covers 53
 attempts and 464,064 frames. Keep the original 47-attempt Phase 5.5
 comparison separate from comparisons against an earlier Phase 5.6 model.
-Keep snapshots and reports local.
+Use the [numeric rule catalog](docs/phase-5.6/numeric-rules.md) when
+adding a policy or detector threshold. Keep snapshots and reports local.
 Only the reviewed aggregate profile belongs in `src/model/default.json`.
 On a cold checkout, build the cache with the 44-run command or the importer.
 Use five or fewer workers for a fresh CUDA pass.

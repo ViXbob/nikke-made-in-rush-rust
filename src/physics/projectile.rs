@@ -2,6 +2,50 @@
 //! origin is the observation. The first visible sample includes response
 //! latency, so do not add the jump input delay or the old settling delay.
 use super::ROOT_X;
+use crate::vision::{Scene, kind::ANCHOR};
+
+/// Associate a *measured* old lamp with a new box. A lamp that moved
+/// against the scroll, or multiple compatible boxes, cannot determine
+/// projectile progress. With a partial observation test every feasible
+/// advance rather than assigning a zero shift.
+pub(crate) fn lamp(
+    scene: &Scene,
+    before: i32,
+    speed: f64,
+    step: Option<i32>,
+    elapsed: f64,
+    scroll_error: f64,
+    noise: f64,
+) -> Option<i32> {
+    if !speed.is_finite() || speed <= 0. || !elapsed.is_finite() || elapsed <= 0. {
+        return None;
+    }
+    let mut found = None;
+    for m in scene.objects().iter().filter(|m| m.kind == ANCHOR) {
+        let x = m.center().0;
+        let distance = before - x;
+        if !(1..=55).contains(&distance) {
+            continue;
+        }
+        let ticks = (f64::from(distance) * 60. / speed).round().max(1.);
+        // The one-tick allowance covers presentation phase. A large
+        // apparent shift without matching scroll is often a coin alias.
+        if step.is_none() && ticks > (elapsed * 60.).ceil() + 1. {
+            continue;
+        }
+        let tolerance = scroll_error * ticks.sqrt() + noise;
+        if (f64::from(distance) - speed * ticks / 60.).abs() > tolerance
+            || step.is_some_and(|s| f64::from(s.abs_diff(distance)) > tolerance)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(x);
+    }
+    found
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Hit {

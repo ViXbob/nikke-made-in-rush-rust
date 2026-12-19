@@ -2,6 +2,7 @@
 //! Distances use the 960 x 740 image. Time is in seconds, Y increases down.
 mod calibration;
 pub(crate) mod descent;
+pub(crate) mod fast;
 mod fit;
 mod motion;
 mod observations;
@@ -36,11 +37,19 @@ struct Model {
 pub(crate) struct Prediction {
     pub seconds: f64,
     hook: Option<f64>,
+    residual: Option<[i16; fast::KNOTS]>,
 }
 
 impl Prediction {
     pub fn feet_y(self, elapsed: f64) -> f64 {
         reference::CALIBRATED.feet_y(self, elapsed)
+            + self
+                .residual
+                .map_or(0., |v| fast::interpolate(v, elapsed / self.seconds))
+    }
+
+    pub fn fast(self) -> bool {
+        self.residual.is_some()
     }
 }
 
@@ -61,7 +70,11 @@ impl Model {
         if !seconds.is_finite() || seconds <= 0. {
             return None;
         }
-        Some(Prediction { seconds, hook })
+        Some(Prediction {
+            seconds,
+            hook,
+            residual: None,
+        })
     }
 
     fn feet_y(&self, prediction: Prediction, elapsed: f64) -> f64 {

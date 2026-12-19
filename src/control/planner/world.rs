@@ -13,6 +13,7 @@ pub(super) struct Outcome {
     fragments: i32,
     reward: f64,
     damage: f64,
+    incurred: f64,
     healing: f64,
     hit_cost: f64,
     value: Option<Value>,
@@ -22,6 +23,8 @@ pub(super) struct Outcome {
 
 #[derive(Clone, Copy, Debug)]
 struct Value {
+    primary: bool,
+    coins: f64,
     seen: u128,
     score: f64,
     gold: f64,
@@ -44,6 +47,8 @@ impl Outcome {
             if let Some(fit) = m.profile.measured {
                 let p = m.profile;
                 o.value = Some(Value {
+                    primary: evidence.policy.primary_points,
+                    coins: 0.,
                     seen: 0,
                     score: 0.,
                     gold: p.gold / p.silver,
@@ -84,6 +89,7 @@ impl Outcome {
             fragments: scene.fragments.clamp(0, 3),
             reward: 0.,
             damage: 10.,
+            incurred: 0.,
             healing: 10.,
             hit_cost: 18.,
             value: None,
@@ -95,6 +101,11 @@ impl Outcome {
     // Preserve the validated first-action and survival ordering. The
     // calibrated score breaks ties between equally supported routes.
     pub fn utility(&self) -> f64 {
+        if self.value.is_some_and(|v| v.primary) {
+            // This candidate is evaluated offline on matched inputs.
+            // Charge lost HP via the reserve only, not again as a hit.
+            return self.projected_score(super::HORIZON) - self.risk;
+        }
         self.reward + 3. * self.hp + if self.shield { 24. } else { 0. } - self.risk
     }
 
@@ -107,6 +118,19 @@ impl Outcome {
 
     pub fn calibrated(&self) -> bool {
         self.value.is_some()
+    }
+
+    pub(super) fn exposure(self, silver: f64) -> super::rank::Risk {
+        super::rank::Risk {
+            fatal: f64::from(self.fatal),
+            damage: self.incurred,
+            reward: if self.fatal {
+                0.
+            } else {
+                self.value.map_or(0., |v| v.coins * silver)
+            },
+            unresolved: 0.,
+        }
     }
 
     fn touch(&mut self, kind: i32) {
@@ -123,8 +147,11 @@ impl Outcome {
             GAP => self.fatal = true,
             LASER | OBSTACLE if self.shield => self.shield = false,
             LASER | OBSTACLE => {
+                self.incurred += self.damage.min(self.hp.max(0.));
                 self.hp -= self.damage;
-                self.risk += self.hit_cost;
+                if !self.value.is_some_and(|v| v.primary) {
+                    self.risk += self.hit_cost;
+                }
                 self.fatal |= self.hp <= 0.;
             }
             _ => {}
@@ -142,17 +169,24 @@ pub(super) struct World<'a> {
     pub scene: &'a Scene,
     pub speed: f64,
     events: Vec<Event>,
+    pad: Option<[f64; 2]>,
 }
 
 impl<'a> World<'a> {
     pub fn new(scene: &'a Scene, speed: f64) -> Self {
+        Self::swept(scene, speed, None)
+    }
+    pub fn swept(scene: &'a Scene, speed: f64, pad: Option<[f64; 2]>) -> Self {
         let time = |x| f64::from(x - ROOT_X) / speed;
         let mut events = Vec::new();
         for (index, m) in scene.objects().iter().enumerate() {
             let (enter, exit) = if is_pickup(m.kind) {
                 let t = time(m.center().0);
                 (t, t)
-            } else if matches!(m.kind, GAP | LASER | OBSTACLE) {
+            } else if matches!(m.kind, LASER | OBSTACLE) {
+                let dx = pad.map_or(0, |a| a[0].ceil() as i32);
+                (time(m.left - dx), time(m.right - 1 + dx))
+            } else if m.kind == GAP {
                 (time(m.left), time(m.right - 1))
             } else {
                 continue;
@@ -166,6 +200,7 @@ impl<'a> World<'a> {
             scene,
             speed,
             events,
+            pad,
         }
     }
 
@@ -237,9 +272,10 @@ impl<'a> World<'a> {
                     }
                     let a = from.max(e.enter);
                     let b = to.min(e.exit);
+                    let dy = self.pad.map_or(0., |pad| pad[1]);
                     [a, (a + b) / 2., b]
                         .iter()
-                        .any(|&t| feet(t) >= f64::from(m.top))
+                        .any(|&t| feet(t) + dy >= f64::from(m.top))
                 }
                 _ => {
                     let dy = feet(e.enter) - f64::from(m.center().1);
@@ -249,6 +285,11 @@ impl<'a> World<'a> {
                         && (v.pickup[0]..=v.pickup[1]).contains(&dy)
                     {
                         v.seen |= mask;
+                        v.coins += match m.kind {
+                            GOLD => v.gold,
+                            SILVER => 1.,
+                            _ => 0.,
+                        };
                         v.score += match m.kind {
                             GOLD => v.gold,
                             SILVER => 1.,

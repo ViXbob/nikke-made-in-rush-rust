@@ -272,13 +272,13 @@ attempts in one authorized batch. Every attempt starts with a fresh
 controller and input gate. The [shot comparison](play/controller.md#phase-56-shot-decisions)
 can advance or defer a transfer over a gap or exposed laser.
 
-Keep the [44 fixed runs](FIXTURES.md) and six supplementary CLI checks.
+Keep the [44 fixed runs](FIXTURES.md) and nine supplementary CLI checks.
 Evaluate newer complete sessions separately. The [live-35 checkpoint](play/results.md#phase-56-training-results)
 demonstrated a motion update and exact replay across three attempts.
-The [open recovery case](play/results.md#live-35-healing-release) is a
-confirmed swing released early during healing. Further work includes
-ranking all legal actions together and validating the fitted rewards
-before giving them priority over established route choices.
+The [healing regression](play/results.md#live-35-healing-release) now
+holds until the original deadline on replay. See the
+[schema 3 results](phase-5.6/design-and-status.md) for the first-action
+comparisons, hazard review and evidence on using calibrated rewards.
 
 ### Phase 6 — High-score optimization
 

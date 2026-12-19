@@ -150,8 +150,9 @@ impl RunUp {
         let landing = route::project(scene, speed, duration, margin);
         d.plan = planner::ground(scene, d, speed);
         d.landing = Some((landing.x, landing.clear));
+        let prior = d.plan.map_or(close_lip, |p| p.now() == Action::Jump);
         if f.motion.step.is_some_and(|dx| dx > 0)
-            && d.plan.map_or(close_lip, |p| p.now() == Action::Jump)
+            && planner::jump(scene, &mut d, prior)
             && let Some(cue) = route::takeoff(scene, speed, Some(landing), d.anchor, false)
         {
             // Without a returning pose, require a reachable lamp at the
@@ -186,7 +187,7 @@ impl Flight {
     // A gap takeoff can have just two visible faces before
     // the target leaves reach. Use the actual press clock, a fresh rise
     // and the current lamp. A prediction cannot supply either observation.
-    pub(super) fn recover_gap_jump(&mut self, scene: &Scene, d: Decision) -> Option<Decision> {
+    pub(super) fn recover_gap_jump(&mut self, scene: &Scene, mut d: Decision) -> Option<Decision> {
         let f = d.frame;
         let elapsed = f.t - self.jump_pressed?;
         if !self.gap_blink
@@ -234,6 +235,23 @@ impl Flight {
                 && (route::grapple_ready(lamp, y, v, elapsed, false)
                     || (y <= 445 && f64::from(lamp) - 2. * v / 60. < 397.))
             {
+                if d.evidence.learned.is_some_and(|m| m.schema >= 3)
+                    && planner::rank::choose(
+                        scene,
+                        &mut d,
+                        Action::Grapple,
+                        elapsed,
+                        planner::rank::Reference {
+                            aligned: true,
+                            closing: false,
+                            advance: false,
+                            marker: true,
+                        },
+                    )
+                    .is_none()
+                {
+                    return Some(d.set(State::Jumping, Action::Wait, "watch-hook"));
+                }
                 self.airborne = true;
                 return Some(self.press(d, Action::Grapple, "blink-grapple"));
             }

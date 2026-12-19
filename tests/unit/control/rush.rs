@@ -70,7 +70,7 @@ fn a_lingering_rush_lamp_is_skipped_only_over_clear_floor() {
     let transfer = |gauge, terrain| {
         let mut controller = Controller::default();
         // No landing estimate for a latch outside the fitted range.
-        controller.flight.latch(Frame::default());
+        controller.flight.latch(Frame::default(), true);
         for i in 0..=10 {
             let x = 676 - i * 16;
             let y = if i == 10 { 318 } else { 270 };

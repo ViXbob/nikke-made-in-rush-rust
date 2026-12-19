@@ -766,23 +766,43 @@ pub fn fit(opts: Fit) -> Result<()> {
     let mut history = Vec::new();
     let mut guard = Vec::new();
     let mut identity = blake3::Hasher::new();
+    let mut motion = super::motion::Review::default();
+    let mut hazards = super::hazards::Review::default();
     for labels in [
+        super::motion::LANDINGS,
+        super::motion::CONTACTS,
+        super::motion::LAMPS,
         super::reviewed::CONTACTS,
         super::reviewed::HAZARDS,
         include_str!("landings.csv"),
     ] {
-        identity.update(labels.replace("\r\n", "\n").as_bytes());
+        // Held-out reviews can change the report, never a trained ID.
+        for (i, line) in labels.lines().enumerate() {
+            if i == 0
+                || line
+                    .split(',')
+                    .next()
+                    .context("missing label session")?
+                    .parse::<u32>()?
+                    <= opts.train_through + 1
+            {
+                identity.update(line.as_bytes());
+                identity.update(b"\n");
+            }
+        }
     }
     let mut splits = vec![];
     for archive in &index.archives {
         let s = archive.id.session;
         let run = corpus::load(archive).with_context(|| archive.id.name())?;
+        hazards.add(&run)?;
         let mut c = Controller::new(Policy::predictive(true));
         let ds = run
             .inputs
             .iter()
             .map(|p| c.step(&p.scene, p.capture, p.observed, p.focus))
             .collect::<Vec<_>>();
+        motion.add(&run, &ds)?;
         let split = if s <= opts.train_through {
             history.push(transitions(&ds));
             events(&run, &ds, &mut train, &mut log)?;
@@ -911,6 +931,8 @@ pub fn fit(opts: Fit) -> Result<()> {
             quantile(&train.pickup_y, 0.975),
         ],
     )?;
+    let body = hazards.fit(opts.train_through)?;
+    let motion_fit = motion.fit(opts.train_through);
     let m = ModelSnapshot {
         schema: model::VERSION,
         detector: model::detector(),
@@ -943,6 +965,8 @@ pub fn fit(opts: Fit) -> Result<()> {
             heals: train.heal.len() as u32,
         },
         physics: Profile {
+            motion: Some(motion_fit),
+            body: Some(body),
             measured: Some(measured),
             cross_offset: cross,
             cross_spread: error(&train.cross, cross, 0.975),
@@ -996,6 +1020,10 @@ pub fn fit(opts: Fit) -> Result<()> {
         .map(|c| serde_json::json!({"source":c,"error":c.error(weights)}))
         .collect::<Vec<_>>();
     let report = serde_json::json!({
+        "motion":motion.report(motion_fit,m.physics.scroll_error),
+        "hazards":{"review":hazards, "contact_counts":hazards.evaluate(body),"contact_pad_xy":body,
+            "count_order":["tp","fn","fp","tn","unmeasurable"],"classes":["laser","obstacle"],
+            "scene_label_hash":blake3::hash(super::hazards::SCENES.replace("\r\n","\n").as_bytes()).to_hex().to_string()},
         "reviewed":{"training":train.review,"development":develop.review,"validation":validation.review,
          "development_contact_brier":develop.review.score(measured),"validation_contact_brier":validation.review.score(measured),
          "contact_labels":super::reviewed::CONTACTS,"hazard_labels":super::reviewed::HAZARDS,

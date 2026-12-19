@@ -1,11 +1,11 @@
 {
-  "schema": 2,
+  "schema": 3,
   "detector": 17007148509540138739,
   "size": [
     960,
     740
   ],
-  "training": "c9b79ba41baf5365cb5bc1973db6c7490cf5f12564bd125f8fd61fe021df3b2a",
+  "training": "1fd7ee0504d4e14a697fac2a7712932f32c859728cfc052ebe145b9e4bb548fe",
   "train_through": 29,
   "development_through": 30,
   "counts": [
@@ -249,6 +249,54 @@
   "max_shift": 0.38853060498795844,
   "guard_tolerance": 0.03436011228655798,
   "physics": {
+    "motion": {
+      "swing": {
+        "max_speed": 1006.3943468906034,
+        "hook": [
+          347,
+          471
+        ],
+        "release_s": [
+          0.4990333333333334,
+          0.5884916666666667
+        ],
+        "duration_shift_s": 0.00026807612418278115,
+        "feet_shift_px": [
+          23,
+          -7,
+          -31,
+          -23,
+          -32,
+          22,
+          13,
+          14,
+          0
+        ],
+        "margin_s": 0.025863140045553405,
+        "margin_px": 49.71783977329767,
+        "training": 13,
+        "development": 11,
+        "covered": 11
+      },
+      "catches": [
+        {
+          "mean": 0.9751998297203935,
+          "lower": 0.8315286148209313,
+          "upper": 1.0,
+          "reviewed": 22
+        },
+        {
+          "mean": 0.975274591812311,
+          "lower": 0.8344278342595728,
+          "upper": 0.999989506495684,
+          "reviewed": 24
+        }
+      ]
+    },
+    "body": [
+      16.0,
+      1.0
+    ],
     "measured": {
       "outward_error": [
         1.0,

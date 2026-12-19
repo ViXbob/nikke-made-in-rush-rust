@@ -5,8 +5,23 @@ use super::{Action, Decision, Scene, TICK, route};
 use crate::physics::ROOT_X;
 use crate::vision::kind::{ANCHOR, HOOK};
 
+/// Unconditional masses and expected losses over the same scenarios.
+/// Unresolved outcomes carry neither fictitious points nor a death label.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Risk {
+    pub fatal: f64,
+    pub damage: f64,
+    pub unresolved: f64,
+    pub reward: f64,
+}
+
+pub(in crate::control) use super::first::attached;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ranking {
+    pub evaluated: bool,
+    pub immediate: Option<Action>,
+    pub options: [Risk; 3],
     pub reference: Option<&'static str>,
     pub choice: &'static str,
     pub now: f64,
@@ -67,7 +82,7 @@ pub(in crate::control) fn choose(
         || !scene
             .objects()
             .iter()
-            .any(|v| v.kind == ANCHOR && v.center().0 == x)
+            .any(|v| v.kind == ANCHOR && v.center().0 == x && (m.schema < 3 || v.quality > 0))
         || d.evidence.target.is_none()
         || (d.evidence.ambiguous
             && !(m.same_lamp && scene.objects().iter().filter(|v| v.kind == ANCHOR).count() == 1))
@@ -141,7 +156,17 @@ pub(in crate::control) fn choose(
     // of the launch interval we cannot resolve remain ties.
     let uncertainty = (m.noise + d.evidence.sigma) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
-    let choice = if (g.coast == route::Coast::FatalGap || exposed)
+    let preferred = if m.schema >= 3 {
+        super::first::shot(d, &mut rank, action, coast, elapsed, m)
+    } else {
+        None
+    };
+    let choice = if m.schema >= 3 && !d.rush && d.landing.is_some_and(|(_, clear)| clear) {
+        // A supported, clear landing dominates spending a shot with
+        // unresolved continuation. Rush has an independent coin lane.
+        rank.choice = "prefer-coast";
+        None
+    } else if (g.coast == route::Coast::FatalGap || exposed)
         && (g.now.possible > 0. || g.wait.possible > 0.)
     {
         rank.now = g.now.core - cost * (1. - g.now.possible);
@@ -183,6 +208,7 @@ pub(in crate::control) fn choose(
             rank.choice = "last-resort-transfer";
             Some(prior.unwrap_or("last-resort-transfer"))
         } else if robust_wait
+            || (preferred == Some(false) && g.wait.core > g.now.possible + uncertainty)
             || (only_wait && p.measured.is_some())
             || (g.wait.core > 0.
                 && outside
@@ -193,6 +219,11 @@ pub(in crate::control) fn choose(
             rank.choice = "prefer-wait";
             None
         } else if urgent_beam
+            // A full-tick delay is still a viable choice if any core
+            // continuation survives. Weighted means alone advanced
+            // confirmed shots in the compressed live-23/30/33 sequences.
+            || (preferred==Some(true) && !outside && g.wait.core==0.
+                && g.now.core>g.wait.possible+uncertainty)
             || (g.now.core > g.wait.possible + uncertainty
                 && g.wait.core == 0.
                 && rank.now > rank.wait + uncertainty)
@@ -204,6 +235,38 @@ pub(in crate::control) fn choose(
             // Overlapping forecast support cannot justify displacing
             // an ordinary shot. Keep this abstention visible in the log.
             rank.choice = "overlap";
+            prior
+        }
+    } else if m.schema >= 3 {
+        // Ordinary grapples and partial-pose transfers have the same
+        // comparison as a fully measured shot. Keep the legacy cue on
+        // overlapping forecasts. An unseen floor cannot justify a rescue.
+        let [now, delay, coast_risk] = rank.options;
+        let value = |r: Risk| -r.fatal - r.damage / p.damage;
+        [rank.now, rank.wait, rank.coast] = rank.options.map(value);
+        let fatal = coast == route::Coast::FatalGap;
+        let closing = fatal && delay.fatal >= 1. - f64::EPSILON && coast_risk.fatal == 1.;
+        if preferred == Some(true)
+            && closing
+            && !reference.marker
+            && d.evidence.progress.is_some_and(|k| k > 0)
+            && !d.rush
+            && d.frame.face.is_some()
+            && d.frame.feet.is_some()
+        {
+            rank.ranked = true;
+            rank.choice = "last-launch";
+            Some(prior.unwrap_or("last-launch"))
+        } else if preferred == Some(false) && fatal && now.fatal >= 1. - f64::EPSILON {
+            rank.ranked = true;
+            rank.choice = "prefer-wait";
+            None
+        } else {
+            rank.choice = if reference.marker {
+                "marker-overlap"
+            } else {
+                "launch-overlap"
+            };
             prior
         }
     } else {

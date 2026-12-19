@@ -3,7 +3,9 @@ mod corpus;
 mod evaluate;
 #[cfg(test)]
 pub(crate) use evaluate::reproduce_live;
+mod hazards;
 mod inventory;
+mod motion;
 mod reviewed;
 pub use evaluate::{Evaluate, Reproduce, evaluate, reproduce};
 mod fit;

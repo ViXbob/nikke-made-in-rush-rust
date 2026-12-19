@@ -25,6 +25,8 @@ pub(crate) const STALE_US: u64 = 100_000;
 /// Separate switches support paired replay and single-feature ablation.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Policy {
+    // Offline comparison only. Never configurable through a model.
+    pub(crate) primary_points: bool,
     pub tracking: bool,
     pub timing: bool,
     pub shadow: bool,
@@ -36,6 +38,7 @@ pub(crate) struct Policy {
 impl Policy {
     pub fn predictive(enabled: bool) -> Self {
         Self {
+            primary_points: false,
             tracking: enabled,
             timing: enabled,
             shadow: false,
@@ -128,6 +131,9 @@ pub(crate) fn fresh(capture: u64, now: u64) -> bool {
 }
 
 impl Controller {
+    pub(crate) fn review_primary_points(&mut self) {
+        self.policy.primary_points = true;
+    }
     pub fn new(policy: Policy) -> Self {
         Self {
             policy,
@@ -298,7 +304,7 @@ impl Controller {
         }
     }
 
-    fn rush_approach(&mut self, scene: &Scene, out: Decision) -> Decision {
+    fn rush_approach(&mut self, scene: &Scene, mut out: Decision) -> Decision {
         let frame = out.frame;
         if let Some((Action::Jump, start)) = self.flight.held {
             return self.flight.jump_tap(out, start);
@@ -312,6 +318,7 @@ impl Controller {
             // reach the first grapple. Reserve time for the hook.
             && (!self.policy.tracking || scene.rush >= 9)
             && route::rush_takeoff(scene, &self.recent, out.anchor)
+            && planner::jump(scene,&mut out,true)
         {
             self.rush_jumped = true;
             return self.flight.press(out, Action::Jump, "rush-lane");
@@ -367,7 +374,7 @@ impl Controller {
         match self.flight.pending_shot(scene, &self.recent) {
             Some(Pending::Hold(reason)) => return out.set(State::Grappling, Action::Hold, reason),
             Some(Pending::Caught) => {
-                self.flight.latch(frame);
+                self.flight.latch(frame, out.rush);
                 return self.recover_swing(scene, out, estimate);
             }
             None => {}

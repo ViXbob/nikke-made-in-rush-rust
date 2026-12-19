@@ -2,12 +2,14 @@
 //! estimator as the next attempt. The tape contains no input history.
 use super::{Mode, ModelSnapshot, batch::BLOCK};
 use crate::{
-    control::{Action, Policy, learning::Player},
+    control::{Action, Decision, Policy, STALE_US, learning::Player},
     vision::{Scene, cache},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+pub(super) mod guards;
 
 #[derive(Debug, Default)]
 pub(crate) struct Tape {
@@ -34,7 +36,6 @@ impl Tape {
         let mut player = Player::new(Policy::predictive(true), Some((model.clone(), Mode::Batch)));
         let mut score = Score::default();
         let mut src = self.scenes.as_slice();
-        let mut prior = None;
         let mut hash = blake3::Hasher::new();
         let mut down = None;
         for (i, &focus) in self.focus.iter().enumerate() {
@@ -59,46 +60,7 @@ impl Tape {
                     "late guard hold"
                 );
             }
-            let Some(m) = d.evidence.learned else {
-                prior = None;
-                continue;
-            };
-            let prev = prior.replace((m.speed, m.cross_offset));
-            let (Some(event), Some(brier)) = (m.event, m.brier) else {
-                continue;
-            };
-            let block = score.events / BLOCK;
-            if score.blocks.len() <= block {
-                score.blocks.push(Block::default());
-            }
-            score.events += 1;
-            let metrics = &mut score.blocks[block];
-            metrics.timing.add(brier);
-            if let (Some((speed, cross)), Some(dx)) = (prev, d.frame.motion.step)
-                && event.step > 0
-                && dx > 0
-                && speed > 0.
-            {
-                let residual = (f64::from(dx) - speed * f64::from(event.step) / 60.).abs();
-                // Score the predicted 95th percentile with quantile loss.
-                let error = residual - m.profile.scroll_error;
-                metrics.motion.add(if error >= 0. {
-                    0.95 * error
-                } else {
-                    -0.05 * error
-                });
-                metrics.residuals.push(residual);
-                if d.evidence.support.distinct
-                    && d.frame.face.is_some()
-                    && let (Some((_, feet)), Some(y)) = (d.frame.feet, d.frame.healing_y)
-                {
-                    let offset = f64::from(feet - y);
-                    // Validation always uses the same measured overlaps.
-                    // A candidate cannot exclude its own difficult labels.
-                    metrics.visibility.add((offset - cross).abs());
-                    metrics.offsets.push(offset);
-                }
-            }
+            score.observe(&d);
         }
         ensure!(down.is_none() && src.is_empty(), "incomplete guard tape");
         score.digest = hash.finalize().to_hex().to_string();
@@ -126,10 +88,181 @@ struct Block {
     offsets: Vec<f64>,
 }
 #[derive(Default)]
-pub(super) struct Score {
+pub(crate) struct Score {
     blocks: Vec<Block>,
     pub events: usize,
     pub digest: String,
+    previous: Option<(f64, f64)>,
+    labels: blake3::Hasher,
+    markers: Option<Markers>,
+}
+
+// Measurements from the same healing animation are correlated. Give the
+// whole episode one vote even when it crosses a timing block boundary.
+#[derive(Default)]
+struct Markers {
+    last: Option<(f64, i32)>,
+    episodes: Vec<Episode>,
+}
+
+#[derive(Default)]
+struct Episode {
+    offsets: Vec<f64>,
+    loss: Average,
+}
+
+impl Markers {
+    fn observe(&mut self, d: &Decision, predicted: f64, labels: &mut blake3::Hasher) {
+        let f = d.frame;
+        let Some(y) = f.healing_y else { return };
+        if let Some((t, prior)) = self.last.replace((f.t, y))
+            && (f.t - t) * 1e6 <= STALE_US as f64
+        {
+            if y == prior {
+                return;
+            }
+        } else {
+            self.episodes.push(Episode::default());
+        }
+        // Distinct crosses alone cannot label their own offset. Overlaps
+        // are observable even with no active hook or usable scroll step.
+        if f.face.is_some()
+            && let Some((_, feet)) = f.feet
+        {
+            let offset = f64::from(feet - y);
+            let episode = self.episodes.last_mut().unwrap();
+            episode.offsets.push(offset);
+            episode.loss.add((offset - predicted).abs());
+            labels
+                .update(b"marker")
+                .update(&f.t.to_bits().to_le_bytes())
+                .update(&(feet - y).to_le_bytes());
+        }
+    }
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    let i = values.len() / 2;
+    *values.select_nth_unstable_by(i, f64::total_cmp).1
+}
+
+/// Per-attempt forecasts. None denotes no eligible labels.
+#[derive(Default, Serialize)]
+pub(crate) struct Loss {
+    pub forecasts: usize,
+    pub brier: Option<f64>,
+    pub steps: usize,
+    pub scroll_quantile: Option<f64>,
+    pub episodes: usize,
+    pub marker_mae: Option<f64>,
+}
+
+impl Score {
+    pub(crate) fn observe(&mut self, d: &Decision) {
+        let Some(m) = d.evidence.learned else {
+            self.previous = None;
+            return;
+        };
+        let prev = self.previous.replace((m.speed, m.cross_offset));
+        if m.schema >= 3 {
+            let prediction = prev.map_or(m.profile.cross_offset, |p| p.1);
+            self.markers
+                .get_or_insert_default()
+                .observe(d, prediction, &mut self.labels);
+        }
+        let (Some(event), Some(brier)) = (m.event, m.brier) else {
+            return;
+        };
+        let block = self.events / BLOCK;
+        if self.blocks.len() <= block {
+            self.blocks.push(Block::default());
+        }
+        self.events += 1;
+        let metrics = &mut self.blocks[block];
+        metrics.timing.add(brier);
+        if m.schema >= 3 {
+            self.labels
+                .update(b"timing")
+                .update(&d.frame.t.to_bits().to_le_bytes())
+                .update(&[event.step]);
+        }
+        if let (Some((speed, cross)), Some(dx)) = (prev, d.frame.motion.step)
+            && event.step > 0
+            && dx > 0
+            && speed > 0.
+        {
+            let residual = (f64::from(dx) - speed * f64::from(event.step) / 60.).abs();
+            // Score the predicted 95th percentile with quantile loss.
+            let error = residual - m.profile.scroll_error;
+            metrics.motion.add(if error >= 0. {
+                0.95 * error
+            } else {
+                -0.05 * error
+            });
+            metrics.residuals.push(residual);
+            if m.schema >= 3 {
+                self.labels.update(b"scroll").update(&dx.to_le_bytes());
+            } else if d.evidence.support.distinct
+                && d.frame.face.is_some()
+                && let (Some((_, feet)), Some(y)) = (d.frame.feet, d.frame.healing_y)
+            {
+                // Schema 2 recordings retain their historical scoring.
+                let offset = f64::from(feet - y);
+                metrics.visibility.add((offset - cross).abs());
+                metrics.offsets.push(offset);
+            }
+        }
+    }
+
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.labels.finalize() == other.labels.finalize()
+    }
+
+    pub(crate) fn loss(&self) -> Loss {
+        let total = |metric: fn(&Block) -> &Average| {
+            let count = self.blocks.iter().map(|v| metric(v).n).sum::<usize>();
+            (
+                count,
+                (count > 0)
+                    .then(|| self.blocks.iter().map(|v| metric(v).sum).sum::<f64>() / count as f64),
+            )
+        };
+        let (forecasts, brier) = total(|b| &b.timing);
+        let (steps, scroll_quantile) = total(|b| &b.motion);
+        let values = self
+            .markers
+            .iter()
+            .flat_map(|v| &v.episodes)
+            .filter(|e| e.loss.n > 0)
+            .map(|e| e.loss.sum / e.loss.n as f64)
+            .collect::<Vec<_>>();
+        let episodes = values.len();
+        let marker_mae = (episodes > 0).then(|| values.iter().sum::<f64>() / episodes as f64);
+        Loss {
+            forecasts,
+            brier,
+            steps,
+            scroll_quantile,
+            episodes,
+            marker_mae,
+        }
+    }
+
+    pub(super) fn marker_medians(&self) -> impl Iterator<Item = f64> + '_ {
+        self.markers
+            .iter()
+            .flat_map(|v| &v.episodes)
+            .filter(|e| !e.offsets.is_empty())
+            .map(|e| median(e.offsets.clone()))
+    }
+}
+
+pub(super) fn marker_proposal(previous: &[f64], base: &ModelSnapshot) -> Option<f64> {
+    if previous.len() < 4 {
+        return None;
+    }
+    let delta = median(previous.to_vec());
+    ((delta - base.physics.cross_offset).abs() <= base.physics.cross_spread).then_some(delta)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -186,14 +319,7 @@ impl Score {
     }
 
     pub fn compare(&self, trial: &Self, split: usize, frames: usize) -> Comparison {
-        let paired = |metric: fn(&Block) -> &Average| {
-            let mut delta = Vec::new();
-            for (a, b) in self.blocks.iter().zip(&trial.blocks).skip(split) {
-                let (a, b) = (metric(a), metric(b));
-                if a.n == b.n && a.n > 0 {
-                    delta.push((b.sum - a.sum) / a.n as f64);
-                }
-            }
+        let paired = |delta: Vec<f64>| {
             let n = delta.len() as f64;
             let mean = delta.iter().sum::<f64>() / n.max(1.);
             let variance = delta.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.).max(1.);
@@ -203,12 +329,39 @@ impl Score {
                 half_width: 1.96 * (variance / n.max(1.)).sqrt(),
             }
         };
+        let difference = |a: &Average, b: &Average| {
+            (a.n == b.n && a.n > 0).then(|| (b.sum - a.sum) / a.n as f64)
+        };
+        let blocks = |metric: fn(&Block) -> &Average| {
+            paired(
+                self.blocks
+                    .iter()
+                    .zip(&trial.blocks)
+                    .skip(split)
+                    .filter_map(|(a, b)| difference(metric(a), metric(b)))
+                    .collect(),
+            )
+        };
+        let visibility = match (&self.markers, &trial.markers) {
+            // The visibility candidate can only use earlier attempts, so
+            // every observed episode of this attempt is held out.
+            (Some(a), Some(b)) => paired(
+                a.episodes
+                    .iter()
+                    .zip(&b.episodes)
+                    .filter_map(|(a, b)| difference(&a.loss, &b.loss))
+                    .collect(),
+            ),
+            _ => blocks(|b| &b.visibility),
+        };
         Comparison {
-            timing: paired(|b| &b.timing),
-            motion: paired(|b| &b.motion),
-            visibility: paired(|b| &b.visibility),
+            timing: blocks(|b| &b.timing),
+            motion: blocks(|b| &b.motion),
+            visibility,
             protected_frames: frames,
-            unchanged: self.digest == trial.digest && self.events == trial.events,
+            unchanged: self.digest == trial.digest
+                && self.events == trial.events
+                && self.matches(trial),
         }
     }
 }

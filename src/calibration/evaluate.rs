@@ -19,6 +19,11 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+mod ablation;
+mod guards;
+mod objective;
+mod routes;
+mod stress;
 
 #[derive(Args)]
 pub struct Evaluate {
@@ -36,6 +41,14 @@ pub struct Evaluate {
     /// Exit unsuccessfully on any lost or displaced baseline confirmation or changed stationary stop.
     #[arg(long)]
     strict: bool,
+    /// Compare independent timing, motion and visibility learners with
+    /// online-only control on each subsequent whole attempt (schema 3).
+    #[arg(long)]
+    ablations: bool,
+    /// Separate sensitivity study. Perturb copies of the initial marker
+    /// calibration and replay the visibility learner on the original observations.
+    #[arg(long, conflicts_with_all = ["ablations", "strict", "incumbent"])]
+    visibility_stress: bool,
 }
 #[derive(Args)]
 pub struct Reproduce {
@@ -90,6 +103,7 @@ struct Metrics {
     marker_holds: usize,
     model: String,
     change: String,
+    routes: routes::Review,
 }
 #[derive(Default)]
 struct Balance {
@@ -305,6 +319,13 @@ fn builtin_or_load(path: Option<PathBuf>) -> Result<Arc<ModelSnapshot>> {
 pub fn evaluate(opts: Evaluate) -> Result<()> {
     let m = Manifest::read(&opts.manifest)?;
     let base = builtin_or_load(opts.model)?;
+    if opts.visibility_stress {
+        return stress::evaluate(&m, &base, &opts.output);
+    }
+    ensure!(
+        !opts.ablations || base.schema >= 3,
+        "ablations need a schema 3 model"
+    );
     let incumbent = opts
         .incumbent
         .map(|p| builtin_or_load(Some(p)))
@@ -329,6 +350,13 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
         "session,run,mode,frame,action,reason,hook,latch,hook_x,anchor,face_y,feet_y,deadline_us,progress,coast,choice,now_core,wait_core,now_possible,wait_possible,model,reference,rank,now_value,wait_value,uncertainty,short",
     )?;
     let mut stats = Vec::new();
+    let mut ablations = opts.ablations.then(|| ablation::Study::new(base.clone()));
+    let mut guards = guards::Checks::default();
+    let mut routes = routes::output(output)?;
+    let mut primary = opts
+        .ablations
+        .then(|| objective::Comparison::new(output))
+        .transpose()?;
     let mut journal = vec![];
     let mut batch = BatchLearner::new(base.clone());
     let mut prior_batch = None;
@@ -338,6 +366,9 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
             prior_batch = incumbent.clone().map(BatchLearner::new);
         }
         let run = load(a).with_context(|| a.id.name())?;
+        if let Some(study) = &mut ablations {
+            study.begin(a.id);
+        }
         let (phase55, mut metric, _, phase55_caught) = pass(&run, None)?;
         let another = m
             .archives
@@ -381,6 +412,11 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
             };
             let (decisions, mut metric, audit, new_catches) =
                 pass(&run, Some((snapshot.clone(), mode)))?;
+            if mode == Mode::Online
+                && let Some(candidate) = &mut primary
+            {
+                candidate.measure(&run, snapshot.clone(), &decisions, &new_catches)?;
+            }
             metric.missing_confirmations = caught
                 .iter()
                 .filter(|k| new_catches.binary_search(k).is_err())
@@ -388,9 +424,21 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
             metric.mode = format!("{mode:?}");
             metric.split = split.into();
             metric.model = snapshot.id();
+            if base.schema >= 3 {
+                guards.record(a.id, &metric.mode, &decisions);
+            }
             for (i, (before, after)) in reference.iter().zip(&decisions).enumerate() {
                 let src = &run.inputs[i];
                 let key = caught.binary_search(&i).is_ok();
+                if base.schema >= 3 {
+                    metric.routes.observe(
+                        &mut routes,
+                        (a.id, &metric.mode),
+                        (i, src.observed),
+                        before,
+                        after,
+                    )?;
+                }
                 if before.action != after.action {
                     metric.changed_actions += 1;
                     metric.first_difference.get_or_insert(i);
@@ -462,20 +510,34 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
                     batch.record(report(&run, a, &audit), mode, another, audit.tape, || false)?;
                 metric.update_us = update.elapsed().as_micros() as u64;
                 metric.change = log.change.disposition.clone();
+                if let Some(study) = &mut ablations {
+                    study.record(&metric, &decisions, Some(&log.change));
+                    study.isolate(&run, a, another, &mut guards)?;
+                }
                 journal.push(Entry {
                     id: a.id,
                     source: a.archive_blake3.clone(),
                     log,
                 });
+            } else if let Some(study) = &mut ablations {
+                study.record(&metric, &decisions, None);
             }
             stats.push(metric);
         }
     }
     changes.flush()?;
     cases.flush()?;
+    routes.flush()?;
+    if let Some(candidate) = primary {
+        candidate.finish(output)?;
+    }
+    save(&output.join("protected-cases.json"), &guards)?;
     save(&output.join("journal.json"), &journal)?;
     save(&output.join("metrics.json"), &stats)?;
     grouped(&stats, output)?;
+    if let Some(study) = ablations {
+        study.finish(output, opts.strict)?;
+    }
     for mode in ["Phase55", "Frozen", "Online", "Batch"] {
         let group = stats.iter().filter(|m| m.mode == mode);
         println!(
@@ -490,6 +552,10 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
         );
     }
     if opts.strict {
+        ensure!(
+            guards.failed() == 0,
+            "failed independent gameplay cases; review protected-cases.json"
+        );
         ensure!(
             stats.iter().all(|s| s.displaced_catches == 0
                 && s.missing_confirmations == 0

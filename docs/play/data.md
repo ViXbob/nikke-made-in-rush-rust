@@ -150,6 +150,15 @@ the [first-action comparison](controller.md#phase-56-shot-decisions).
 `wait_value` with `uncertainty` and the coverage fields in `flight.csv`.
 `short_coast=true` identifies the short descent forecast.
 
+New learning logs append `immediate` and four estimates per alternative
+under `now_`, `delay_` and `coast_`. A jump or shot competes with waiting
+for a distinct observation and coasting. A voluntary release competes
+with holding until the next observation or until the deadline. The four
+fields describe fatal mass, expected HP loss, unresolved mass and
+surviving visible coin points within the forecast. Blank fields indicate
+no comparable alternatives. Earlier logs retain their original columns.
+Repeated observations of the same coins must never be added across rows.
+
 For a release investigation, find the last nonempty `release_by_us`
 for that shot before the release. Subtract `observed_us` to measure
 the decision lead and `last_key_us` on the key-up row to measure the

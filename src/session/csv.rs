@@ -138,7 +138,7 @@ pub(super) fn write_diagnostics(
 }
 
 // Kept separate so the Phase 5.5 schema and existing exports stay stable.
-pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk";
+pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points";
 
 pub(super) fn write_learning(
     out: &mut impl Write,
@@ -182,7 +182,7 @@ pub(super) fn write_learning(
     } else {
         write!(out, ",,,,,,,,,")?;
     }
-    writeln!(
+    write!(
         out,
         "{},{},{},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{:.4}",
         r.reference.unwrap_or(""),
@@ -197,5 +197,20 @@ pub(super) fn write_learning(
         r.coast,
         r.points_at_risk
     )?;
+    if r.evaluated
+        && let Some(action) = r.immediate
+    {
+        write!(out, ",{action:?}")?;
+        for v in r.options {
+            write!(
+                out,
+                ",{:.6},{:.6},{:.6},{:.4}",
+                v.fatal, v.damage, v.unresolved, v.reward
+            )?;
+        }
+        writeln!(out)?;
+    } else {
+        writeln!(out, ",,,,,,,,,,,,,")?;
+    }
     Ok(())
 }

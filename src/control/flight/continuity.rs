@@ -3,7 +3,7 @@
 use super::{
     Action, Bridge, Decision, Flight, Frame, Scene, State, Swing, belief::Visibility, planner,
 };
-use crate::control::history;
+use crate::control::{history, learning::Forecast};
 use crate::physics::{self, ROOT_X};
 use crate::vision::kind::{GAP, LASER};
 
@@ -17,7 +17,8 @@ fn within_tick(elapsed: f64) -> bool {
 pub(super) enum SwingEvidence {
     Pose,
     Hook,
-    MarkerLost,
+    MarkerLost(&'static str),
+    MarkerExpired,
     Apex,
     Marker,
     Grace,
@@ -25,7 +26,184 @@ pub(super) enum SwingEvidence {
     Bridge,
 }
 
+/// A marker acquired during a measured swing. The height bias is in
+/// pixels relative to the original fitted trajectory, frozen on exit.
+/// A visibility change must never turn a predicted point into a sample.
+#[derive(Clone, Copy)]
+pub(super) struct MarkerTrack {
+    t: f64,
+    bias: f64,
+    paired: bool,
+}
+
+// A distinct sample can arrive after one duplicate. The context-specific
+// p95 observation interval and p99 repeat interval (µs) come from
+// calibration/fit.rs. Only the latter can justify holding on a duplicate.
+fn within_observation(last: f64, now: f64, m: Forecast) -> bool {
+    now > last && (now - last) * 1e6 <= f64::from(m.interval_us + m.repeat_us)
+}
+
 impl Swing {
+    // Estimate support for waiting after key-up. The projected heights
+    // cannot renew a measurement or supply a launch position.
+    fn released_bridge(
+        &self,
+        recent: &[Frame; 3],
+        d: &Decision,
+        estimate: &history::Estimate,
+    ) -> Option<Bridge> {
+        let m = d.evidence.learned?;
+        let f = d.frame;
+        // A marker can expire for holding before the next distinct
+        // image. Only preserve a coast while that observation is due.
+        if m.schema >= 3
+            && self
+                .marker_support
+                .is_some_and(|t| within_observation(t, f.t, m))
+            && let Some(expected) = estimate.healing
+        {
+            return match f.healing_y {
+                None => Some(Bridge::Pose),
+                Some(y) if f64::from(expected.abs_diff(y)) <= m.profile.cross_step => {
+                    Some(Bridge::Healing)
+                }
+                _ => None,
+            };
+        }
+        // A pickup or blink can mask the entire pose before the cross
+        // or next lamp enters view. Age against a real full pose.
+        if !(d.evidence.recent_heal || (m.schema >= 3 && d.evidence.blink)) {
+            return None;
+        }
+        let last = recent[..2]
+            .iter()
+            .rfind(|r| r.face.is_some() && r.feet.is_some())?;
+        if last.t < self.latched_at || !within_observation(last.t, f.t, m) {
+            return None;
+        }
+        let foot = estimate.feet?;
+        if let Some(y) = f.healing_y {
+            let err = f64::from(y - foot) + m.cross_offset;
+            return (err.abs() <= m.profile.cross_spread + m.profile.cross_step)
+                .then_some(Bridge::Healing);
+        }
+        if f.face.is_none() && f.feet.is_none() {
+            return ((f.t - last.t) * 1e6 <= f64::from(m.interval_us)).then_some(Bridge::Pose);
+        }
+        // During a partial blink, the surviving landmark must agree
+        // with both the last measured body offset and the extrapolation.
+        // Until enough blink labels exist, use the cross-to-shoe spread
+        // in pixels as a conservative tolerance for a wait only.
+        let body = last.feet?.1 - last.face?.1;
+        (m.schema >= 3
+            && f.feet
+                .is_none_or(|(_, y)| f64::from(foot.abs_diff(y)) <= m.profile.cross_spread)
+            && f.face.is_none_or(|(_, y)| {
+                f64::from((foot - y).abs_diff(body)) <= m.profile.cross_spread
+            }))
+        .then_some(Bridge::Pose)
+    }
+
+    // Track the cross even while a visible hook or pose wins the hold.
+    // Seed from a true overlap. After the shoes disappear, only distinct
+    // observations agreeing with the hook and curve can carry it forward.
+    fn pair_marker(&mut self, d: &Decision) {
+        let Some(m) = d.evidence.learned.filter(|m| m.schema >= 3) else {
+            return;
+        };
+        let e = d.evidence.support;
+        let t = d.frame.t;
+        // Once the body itself is visible after exit, a later occlusion
+        // must use that fresh pose, not the pre-exit hook residual.
+        let visible_after_exit =
+            e.hook == Visibility::Exited && d.frame.face.is_some() && d.frame.feet.is_some();
+        if !self.owned
+            || self.prediction.is_none()
+            || d.rush
+            || e.hook == Visibility::Contradiction
+            || visible_after_exit
+        {
+            self.handoff = None;
+            return;
+        }
+        if !matches!(e.hook, Visibility::Measured | Visibility::Clipped)
+            || d.frame.hook.is_none()
+            || !e.distinct
+        {
+            return;
+        }
+        let previous = self
+            .handoff
+            .take()
+            .filter(|p| within_observation(p.t, t, m));
+        let Some(bias) = e.height_error else { return };
+        let p = m.profile;
+        // The fit exports p97.5 absolute overlap error and p99 marker
+        // travel in pixels. Allow one such step on first acquisition.
+        // Require a second distinct sample before trusting the residual.
+        if e.aligned
+            && d.frame.healing_y.is_some()
+            && bias.abs() <= p.cross_spread + p.cross_step
+            && e.motion_error.is_some_and(|err| err.abs() <= p.cross_step)
+            && (e.overlap || previous.is_some())
+        {
+            self.handoff = Some(MarkerTrack {
+                t,
+                bias,
+                paired: previous.is_some_and(|last| (bias - last.bias).abs() <= p.cross_spread),
+            });
+        }
+    }
+
+    // The visible-hook residual is a local reference for the rotating
+    // sprite. It must not drift toward a different cross after clipping.
+    fn handoff_evidence(&self, d: &Decision) -> Option<SwingEvidence> {
+        let m = d.evidence.learned.filter(|m| m.schema >= 3)?;
+        let track = self.handoff.filter(|p| p.paired)?;
+        let f = d.frame;
+        let e = d.evidence.support;
+        let continuing = self.marker_support.filter(|&t| t > track.t);
+        let last = continuing.unwrap_or(track.t);
+        // A stale or absent cross cannot start this handoff. In that
+        // case the independent short pose bridge still gets its normal
+        // check (live-26 run 4). Once engaged, expiry requires key-up.
+        if continuing.is_none() && (!e.distinct || !within_observation(last, f.t, m)) {
+            return None;
+        }
+        if !e.distinct {
+            return Some(if m.recent(f.t - last) {
+                SwingEvidence::Grace
+            } else {
+                SwingEvidence::MarkerExpired
+            });
+        }
+        let p = m.profile;
+        Some(if !within_observation(last, f.t, m) {
+            SwingEvidence::MarkerExpired
+        } else if f.healing_y.is_none()
+            || f.hook.is_some()
+            || self
+                .prediction
+                .is_none_or(|(curve, _)| f.t - self.fit_time >= curve.seconds)
+        {
+            SwingEvidence::MarkerLost("marker-missing")
+        } else if e
+            .motion_error
+            .is_none_or(|err| !err.is_finite() || err.abs() > p.cross_step)
+            || !(e.rising || (continuing.is_some() && e.aligned))
+        {
+            SwingEvidence::MarkerLost("marker-motion")
+        } else if e
+            .height_error
+            .is_none_or(|err| !err.is_finite() || (err - track.bias).abs() > p.cross_spread)
+            || (continuing.is_none() && !e.aligned)
+        {
+            SwingEvidence::MarkerLost("marker-height")
+        } else {
+            SwingEvidence::Marker
+        })
+    }
+
     // A short run of measured leftward motion can sustain a known catch
     // while the lamp-relative tracker warms up or Rush hides the lamp.
     // No frame in this window may predate the shot. A duplicate can
@@ -54,8 +232,10 @@ impl Swing {
         if !(a.t < b.t && b.t < f.t) || (b.hook == f.hook && !credible) {
             return false;
         }
-        // When the same lamp is visible twice, check relative motion. Clipping
-        // biases the hook center near the left boundary.
+        // When the same lamp is visible twice, check relative motion.
+        // Legacy fallback for unfitted profiles: X <= 240 px approaches
+        // the left crop at X 209. Allow 9 px of centroid error there
+        // versus 5 px centrally and a 75 px maximum attachment offset.
         if let (Some(l), Some(x), Some((u, y0)), Some((v, y1))) =
             (b.anchor, f.anchor, b.hook, f.hook)
         {
@@ -99,8 +279,12 @@ impl Swing {
     ) -> Option<SwingEvidence> {
         let e = d.evidence.support;
         let f = d.frame;
-        // A disappearing shield is neither loss of contact nor evidence
-        // of a catch. Follow the observed rotation across the screen edge.
+        if let Some(signal) = self.handoff_evidence(&d) {
+            return Some(signal);
+        }
+        // Compatibility fallback without paired measurements. A gap to
+        // within 5 px of the right crop, or a shielded beam extending
+        // 100 px ahead, permits the older 30 px shoe-overlap check.
         let exposed = scene.objects().iter().any(|m| {
             m.left <= ROOT_X
                 && ((m.kind == GAP && m.right >= 746)
@@ -113,7 +297,9 @@ impl Swing {
                             .zip(recent[1].healing_y)
                             .is_some_and(|(foot, y)| foot.1.abs_diff(y) <= 30)))
         });
-        let following = self.marker_support.is_some_and(|t| f.t - t <= 0.080);
+        let following = self
+            .marker_support
+            .is_some_and(|t| f.t - t <= super::HEALING_TRACE_SECONDS);
         let compatible =
             e.aligned || (self.prediction.is_none() && e.rising && (e.overlap || following));
         // Attachment is conditional on pose continuity. Hazard and
@@ -146,8 +332,10 @@ impl Swing {
                     .map_or_else(|| within_tick(age), |m| m.recent(age))
             {
                 SwingEvidence::Grace
+            } else if e.distinct {
+                SwingEvidence::MarkerLost("marker-separated")
             } else {
-                SwingEvidence::MarkerLost
+                SwingEvidence::MarkerExpired
             },
         )
     }
@@ -164,7 +352,11 @@ impl Flight {
                 || d.frame.healing_y.is_some())
         {
             let due = start + s.hold_time(start, rush);
-            s.release_by = Some(if rush { due.min(start + 0.455) } else { due });
+            s.release_by = Some(if rush {
+                due.min(start + super::swing::RUSH_HOLD)
+            } else {
+                due
+            });
         }
     }
 
@@ -180,12 +372,9 @@ impl Flight {
         if self.held.is_some() {
             return None;
         }
-        // A pickup can mask the entire pose before the first cross or
-        // the next lamp enters view. Carry only the released trajectory.
-        // A prediction cannot supply a launch position or renew this age.
-        if let Some(m) = d.evidence.learned
-            && m.profile.measured.is_some()
-            && d.evidence.recent_heal
+        if d.evidence
+            .learned
+            .is_some_and(|m| m.profile.measured.is_some())
             && !self.attempted
             && scene.hp > 0
             && scene.rush < 0
@@ -198,29 +387,10 @@ impl Flight {
             && self.released.is_some_and(|up| up >= s.latched_at)
             && let Some((curve, _)) = s.prediction
             && d.frame.t - s.fit_time < curve.seconds
-            && let Some(p) = recent[..2]
-                .iter()
-                .rev()
-                .find(|r| r.face.is_some() && r.feet.is_some())
-            && p.t >= s.latched_at
-            && d.frame.t > p.t
-            && let Some(foot) = estimate.feet
+            && let Some(bridge) = s.released_bridge(recent, &d, &estimate)
         {
-            let age = (d.frame.t - p.t) * 1e6;
-            if let Some(y) = d.frame.healing_y {
-                let error = (f64::from(y) + m.cross_offset - f64::from(foot)).abs();
-                if age <= f64::from(m.repeat_us + m.interval_us)
-                    && error <= m.profile.cross_spread + m.profile.cross_step
-                {
-                    s.following_heal = true;
-                    return Some(d.set(State::Releasing, Action::Wait, "coast"));
-                }
-            } else if d.frame.face.is_none()
-                && d.frame.feet.is_none()
-                && age <= f64::from(m.interval_us)
-            {
-                return Some(d.set(State::Releasing, Action::Wait, "coast"));
-            }
+            s.following_heal = bridge == Bridge::Healing;
+            return Some(d.set(State::Releasing, Action::Wait, "coast"));
         }
         if let Some(y) = self.healing_height(scene, recent) {
             return Some(self.update(scene, recent, d, y));
@@ -320,17 +490,23 @@ impl Flight {
         }
         let s = self.swing.as_mut()?;
         let f = d.frame;
-        // A confirmed break invalidates the trajectory even on the
-        // release frame. A visible body remains the ordinary pose source.
-        if signal != Some(SwingEvidence::Pose)
-            && d.evidence.support.hook == Visibility::Contradiction
+        let v3 = d.evidence.learned.is_some_and(|m| m.schema >= 3);
+        s.pair_marker(&d);
+        // A contradictory hook retires the swing, even on the release
+        // frame. During Rush the wipe clips the lamp independently of
+        // a visible body. Preserve the established full-pose path there.
+        if d.evidence.support.hook == Visibility::Contradiction
+            && (signal != Some(SwingEvidence::Pose) || (v3 && !d.rush))
         {
             self.swing = None;
             self.attempted = true;
             return Some(self.release(d, State::Falling, "hook-separated"));
         }
         let held = f.t - start;
-        let due = s.hold_time(start, d.rush) - held;
+        let limit = s.hold_time(start, d.rush);
+        let release_by = s.release_by.unwrap_or(start + limit);
+        let fixed_release = s.prediction.is_some_and(|(p, _)| p.fast());
+        let due = limit - held;
         let apex = signal == Some(SwingEvidence::Apex);
         if apex {
             s.following_heal = true;
@@ -361,9 +537,11 @@ impl Flight {
             SwingEvidence::Pose => {
                 if !d.rush
                     && let Some(v) = f.motion.speed.filter(|v| (400.0..=1150.0).contains(v))
-                    && s.prediction.is_some()
+                    // The extended curve was fitted only with the fixed
+                    // high-speed hold. An earlier release has no support.
+                    && s.prediction.is_some_and(|(p,_)|!p.fast())
                 {
-                    let min = (0.45 - held).max(0.);
+                    let min = (planner::MIN_RELEASE - held).max(0.);
                     d.plan = planner::airborne(
                         scene,
                         d,
@@ -373,20 +551,24 @@ impl Flight {
                         None,
                         Some((min, due)),
                     );
-                    if d.plan.is_some_and(|p| p.now() == Action::Release) {
+                    if !v3 && d.plan.is_some_and(|p| p.now() == Action::Release) {
                         return Some(self.release(d, State::Releasing, "planned-release"));
                     }
                 }
                 "attached"
             }
-            SwingEvidence::MarkerLost => {
+            SwingEvidence::MarkerExpired => {
+                s.following_heal = false;
+                // Only a timeout may carry the last measured timestamp
+                // into a wait after release. A contradiction revokes it.
+                if !v3 {
+                    s.marker_support = None;
+                }
+                return Some(self.release(d, State::Releasing, "marker-expired"));
+            }
+            SwingEvidence::MarkerLost(reason) => {
                 s.following_heal = false;
                 s.marker_support = None;
-                let reason = if d.evidence.support.distinct {
-                    "marker-separated"
-                } else {
-                    "marker-expired"
-                };
                 return Some(self.release(d, State::Releasing, reason));
             }
             SwingEvidence::Hook => {
@@ -407,6 +589,10 @@ impl Flight {
                 "healing-swing"
             }
         };
-        Some(d.set(State::Grappling, Action::Hold, reason))
+        let mut hold = d.set(State::Grappling, Action::Hold, reason);
+        if v3 && !fixed_release && planner::rank::attached(scene, &mut hold, start, release_by) {
+            return Some(self.release(hold, State::Releasing, "planned-release"));
+        }
+        Some(hold)
     }
 }

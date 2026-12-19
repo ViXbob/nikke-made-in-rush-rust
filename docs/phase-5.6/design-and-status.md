@@ -1,36 +1,38 @@
 # Phase 5.6 design and implementation status
 
-**Checkpoint `adc26bd` · model schema 2 · through live-35**
+**Schema 3 · offline comparison through live-35 · profile `8f1b237c0`**
 
-Phase 5.6 learns from recorded gameplay, adjusts estimates during a run
-and can carry a validated correction into the next attempt in the same
-process. All three paths are working. The remaining gameplay work is to
-keep a confirmed swing through healing, compare all legal actions on the
-same basis and show that better predictions improve survival.
+The opt-in controller now holds through the live-35 healing failure and
+releases at the original deadline. The [strict comparison](workflow.md#compare-and-reproduce)
+covered 53 attempts and 464,064 observations. It preserved every prior
+press, confirmed shot and stationary stop. The only changed actions
+were in live-35 run 2. A transfer proposed after the changed release
+still needs live verification.
 
-The goal is **700,000 points**. The [training record](../play/results.md#training-record)
-is **671,975**. The best of the three [live-35 attempts](../play/results.md#phase-56-training-results)
-was **536,805**. This is a checkpoint of an opt-in controller. Phase 5
-remains the default.
+The goal remains **700,000 points**. The [verified record](../play/results.md#training-record)
+is **671,975**. The three [live-35 attempts](../play/results.md#phase-56-training-results)
+used schema 2 and peaked at **536,805**. Phase 5 remains the default.
+See the [full design](README.md), [offline commands](workflow.md) and
+[earlier checkpoint](#evidence-at-the-checkpoint).
 
-Use the [full design](README.md) for long-term requirements and the
-[workflow](workflow.md) for commands. This document describes the code at
-the checkpoint, the evidence behind it and the work still needed.
-
-[Status](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Results](#evidence-at-the-checkpoint) · [Next steps](#remaining-work-in-priority-order)
+[Findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Validation](#schema-3-validation)
 
 ## Status by finding
 
-| Priority | Finding | Implemented at the checkpoint | Remaining work |
-| --- | --- | --- | --- |
-| P0 | [High-speed model selection](#landing-at-high-speed) | Recheck current speed, evaluate short descent independently and report unsupported speed. | Fit the entire swing at higher speeds and test uncertainty on new landings. |
-| P0 | [Projectile tracking](#projectile-progress-and-contact) | Estimate outbound progress from lamp travel across repeated images. | Handle competing lamps and partial observations with independently tested identity estimates. |
-| P0 | [Released flight](#two-different-healing-failures) | Carry an already released trajectory through a short healing occlusion. | Generalize beyond this case. The separate held-swing failure at live-35 frame 10986 is open. |
-| P1 | [First-action ranking](#choosing-the-first-action) | Compare immediate and delayed shots over supported gaps and lasers. A clear winner constrains the first beam action. | Include ordinary grapples, marker-only transfers, jumps, holds and releases in a common comparison. |
-| P1 | [Attachment confidence](#projectile-progress-and-contact) | Fit two observed motion classes from reviewed contacts. | Estimate the chance of a future catch using independently labeled successes, misses and ambiguous shots. |
-| P1 | [Learning across attempts](#between-attempts) | Validate timing, scroll error and marker alignment separately and support rollback. | Demonstrate a useful visibility update and measure next-attempt benefit beyond online adaptation. |
-| P1 | [Gameplay protection](#protecting-gameplay) | Replay the current and previous eligible attempts and check development timing contexts. | Add independent protected cases for rare failures and successful recoveries. |
-| P2 | [Hazards and rewards](#hazards-and-rewards) | Fit lead margins, pickup geometry, score arithmetic and secondary route value. | Measure detector recall, fit body contact and validate changes to the primary route objective. |
+| Priority | Finding | Schema 3 implementation and evidence |
+| --- | --- | --- |
+| P0 | [High-speed model selection](#landing-at-high-speed) | Fitted full swings from 13 earlier flights. All 11 development and 12 later supported landings were covered. Seven later flights were outside support. |
+| P0 | [Projectile tracking](#projectile-progress-and-contact) | Retain joint hook and lamp observations, match measured displacement and abstain on ambiguity. All ten competing-lamp and clutter controls passed. |
+| P0 | [Flight through healing](#two-different-healing-failures) | Paired marker residuals before clipping support an owned hold. Live-35 run 2 holds through 11001, releases at 11002 and keeps the later jump taps separate. |
+| P1 | [First-action ranking](#choosing-the-first-action) | Compare jump, grapple, transfer, release, hold and wait alternatives with separate danger, HP, uncertainty and visible pickup estimates. Protect later launches with supported continuations. |
+| P1 | [Attachment confidence](#projectile-progress-and-contact) | Estimate a pooled interval by shot type from a weighted review of dispatches. The 94 labels include only three definite misses. |
+| P1 | [Learning across attempts](#between-attempts) | Six matched histories and a separate visibility stress test. Motion carryover reduced later scroll loss by 1.99% on live-31–35. No ordinary visibility proposal earned promotion. |
+| P1 | [Gameplay protection](#protecting-gameplay) | Four independent in-process probes and 26 reviewed checks for each of six offline modes. All 156 checks passed. |
+| P2 | [Hazards and rewards](#hazards-and-rewards) | Reviewed 300 sampled frames and 48 directed frames, fitted body contact allowances and rejected the experimental primary reward policy after it displaced 272 confirmed launches. |
+
+The [numeric rule audit](numeric-rules.md) covers policy, physics and
+kernel consumers. A future live score and the generalization of these
+estimates to untouched sessions remain unmeasured.
 
 ## System design
 
@@ -110,8 +112,9 @@ key states, future images or final scores.
 
 The [model loader](../../src/model/mod.rs) checks schema, detector
 identity, 960 × 740 geometry, bounds and distributions before control
-starts. It can read the original schema 1 profile for comparison.
-Refitting through live-35 with the split above reproduced the
+starts. It also accepts the original schema 1 and 2 profiles. The
+schema 3 training digest includes calibration and development inputs.
+Later labels enter the report only. A full refit reproduced the
 [built-in profile](../../src/model/default.json) byte for byte.
 
 ### Online adaptation
@@ -147,35 +150,39 @@ disappears.
 
 ### Landing at high speed
 
-A fit created when the hook latched can lose support during descent.
-The full [swing model](../PHYSICS.md#motion-model) covers 584–977 px/s.
-The [short forecast](../../src/physics/descent.rs) estimates remaining
+The original [swing model](../PHYSICS.md#motion-model) covers
+584–977 px/s. The [extended model](../PHYSICS.md#full-high-speed-swings-in-phase-56)
+fits time and height residuals across the entire flight, with measured
+support above 977 through 1,006.39 px/s. Hook X must be 347–471 and
+the planned release must fall inside the observed range. The fit
+assumes a 640 ms hold from dispatch and excludes Rush. The beam cannot
+advance this release. A contradiction or a safety stop can end a hold.
+
+The [short forecast](../../src/physics/descent.rs) separately estimates
 time to floor from three distinct descending poses, measured chandelier
-travel and a lookup by foot height. It requires matching motion, a
-visible face and validated high-speed support. Its current upper speed
-is about 1,002.90 px/s.
+travel and a lookup by foot height. It supports speeds up to about
+1,002.90 px/s. The [gap evaluator](../../src/control/planner/window/gap.rs)
+rechecks current speed and widens the landing interval to include both
+supported forecasts. It requires measured terrain. A missing forecast
+cannot prove a fatal gap.
 
-The [gap evaluator](../../src/control/planner/window/gap.rs) considers
-the short forecast independently when the full fit is missing or the
-current speed is outside its range. If both supply landing intervals,
-the controller widens the uncertainty to cover both. It still needs a
-measured surface or gap. If neither forecast supports the speed, the
-diagnostic is `unsupported-speed` before target checks.
-
-The [25 reviewed landings](../../src/calibration/landings.csv) comprise
-nine training, nine development and seven later examples. The interval
-covered all nine development and all seven later landings. This limited
-sample supports the short descent only. A future full swing fit needs
-independent high-speed launches, release times and visible landings.
-Transfers that interrupt the landing leave that outcome unobserved.
+The [original 25](../../src/calibration/landings.csv) and
+[18 additional landings](../../src/calibration/swing_labels.csv)
+supply 43 reviewed flights. Among 19 later flights, 12 met the full
+fit's conditions. All 12 were within 25.87 ms of the measured landing
+and within the 49.72 px bound on each flight's 95th-percentile foot
+error. Report the seven abstentions alongside this coverage. A transfer
+that interrupts the flight leaves its landing censored.
 
 ### Projectile progress and contact
 
-The [hook tracker](../../src/control/belief.rs) uses displacement of a
-single unambiguous moving chandelier to test rising projectile candidates.
-It estimates elapsed game ticks from lamp displacement, then checks
-scroll and projectile residuals against the fitted spread. Wall time
-still ages the shot and enforces deadlines.
+The [hook tracker](../../src/control/belief.rs) carries the last
+joint measurement through a brief missing lamp or hook. The
+[association step](../../src/physics/projectile.rs) compares competing
+lamps against measured translation, elapsed time and fitted scroll
+uncertainty. An unresolved identity supplies no new settled contact.
+A missing component cannot count toward confirmation. See the
+[ten reviewed controls](../../src/calibration/lamp_labels.csv).
 
 For live-34 run 1, frames 7058 and 7059 showed the same hook at
 `(453, 244)`. At 7060 the lamp had moved from X 537 to X 522.
@@ -200,10 +207,13 @@ frequencies of 96.7% and 3.3%. Row, width, offset, direction and target
 checks still apply in recovery. A hit in the simulator or a high
 classifier score cannot establish a fresh latch by itself.
 
-A future attachment model needs separate outcomes for dispatched hits,
-misses, obscured contacts and interrupted shots. Include wrong lamps,
-projectiles crossing the lamp row, and persistent ropes after release.
-An unfired shot has no observed success label.
+The [dispatch review](workflow.md#version-3-motion-review)
+found 79 visible attachments, three misses, six ambiguous outcomes and
+six interruptions. One visual hit lacked controller confirmation.
+No definite miss was confirmed by the controller. The action-specific
+priors and their uncertainty bounds reflect the historical shot selection.
+The planner keeps marginal geometry and unknown outcomes unresolved.
+A prior can never create a latch. An unfired shot has no observed outcome.
 
 ### Two different healing failures
 
@@ -220,8 +230,7 @@ state of Space. These two cases exercise different paths in
 at 7587. Replay coasts through 7587–7588 and uses descending crosses to
 propose a transfer at 7599. The alternate attachment remains unverified.
 
-**A held swing still fails in live-35.** Run 2 exposed a gap in how
-evidence passes from the visible hook to healing markers.
+**The held swing failed in the recorded live-35 batch.** Run 2 exposed a gap in how evidence passed from the visible hook to healing markers.
 
 | Frame | Measured evidence | Recorded response |
 | ---: | --- | --- |
@@ -241,15 +250,19 @@ and cleared the flight. The decision preceded the scheduled deadline by
 history with the flight state, so treating it as independent proof
 would overstate confidence.
 
-**Proposed next change.** Accumulate distinct marker evidence while the
-hook remains visible. Keep its age and residuals independent of which
-measurement currently justifies the hold. On expected clipping, combine
-that history with measured exit, trajectory support and contradictory
-evidence. Only preserve an existing owned action within its original
-deadline. Keep a plausible released trajectory when support for holding
-expires. Log which evidence failed. Require safe release on contradiction,
-expired evidence, deadline or a gate stop. No recording can establish
-whether a longer hold would have prevented the later damage.
+**Schema 3 replay.** The [handoff](../play/controller.md#phase-56-handoff-from-hook-to-healing-markers)
+requires two distinct observations of a marker while the hook is
+visible. After a measured exit it compares the new marker against the
+paired residual and trajectory. Repeats age the existing support. A
+full pose supersedes stale marker evidence. Missing, expired or
+contradictory evidence cannot renew the hold. The released trajectory
+can still be used for a bounded coast through healing or a blink.
+
+The controller now holds at 10986, releases at 11002 and proposes a
+transfer at 11017. It releases that additional shot at 11028 on the
+original images. The jump taps at 11098 and 11147 remain separate.
+The actions agree through 10985. The new
+shot and any effect on laser damage need a prospective run.
 
 ### Choosing the first action
 
@@ -289,30 +302,52 @@ the actual catch rate. The eight-wide, two-second
 shot and avoids charging the same missed opportunity twice. Each new
 observation starts another decision.
 
-**Remaining design.** Generate candidates from actual legality before
-applying predicted utility. Bring ordinary and healing transfers, first
-grapples, jumps, holds and releases into the same comparison. For each
-possible first action, keep that action fixed across scenarios until a
-new observation permits branching. Track fatal risk, damage, unresolved
-outcomes and surviving reward separately. Preserve the current fallback
-when evidence cannot distinguish alternatives. Compare changes against
-both successful catches and deliberate waits.
+The [schema 3 comparison](../../src/control/planner/first.rs) scores
+immediate action, delay until the next usable observation, and coast.
+For an existing hold these mean voluntary key-up, holding to the next
+observation and holding to the deadline. Mandatory stops, contradictions
+and fixed schedules take precedence. Each first action stays fixed under
+all scenario weights. Repeats feed a conditional distribution of one,
+two or three-or-more ticks. Unknown mass remains in the comparison.
+
+The ranker compares fatal exposure, HP loss, then surviving visible coin
+points. A hidden shoe or unsupported continuation widens uncertainty.
+An overlapping comparison retains the existing beam preference. During
+development an aggressive mean-risk comparison displaced up to five
+confirmed launches per mode. A gap with a supported delayed continuation
+now keeps that alternative. The held-out release checks also ruled out
+using the extended swing fit to justify a new release schedule.
 
 ### Hazards and rewards
 
-The [hazard review](../../src/calibration/hazard_labels.csv) contains
-14 damage sequences. Training checks found eight laser and five obstacle
-examples with 17 and 20 negative controls respectively. Both fitted lead
-margins are 16 px. The controller uses the margins to assess risk near
-arrival. In live-34 run 1 it can also evaluate a laser jump at 4106
-after two compatible grounded observations during a blink.
+The [scene labels](../../src/calibration/hazard_scenes.csv) come from
+100 distinct windows across live-23–35. For each session's first and
+last attempt, four evenly spaced centers were selected independently
+of the detector from the interval excluding 500 initial and 150 final
+frames. The review used the center and frames five observations to
+either side. Live-24 has only one attempt and contributes once.
+Twelve obscured samples were excluded. The remaining 288 contained
+46 laser and 32 obstacle positives. The raw detector found 46 and 30
+respectively, with zero false positives for either class. Both missed
+obstacles entered from the right. The next detections followed 21.333
+and 30.579 ms later with 423 and 426 px of travel remaining.
 
-These samples were selected around contact. They cannot measure general
-detector recall. The CUDA segmentation kernels are unchanged. A new
-review should include independently sampled clear frames, missed
-obstacles, overlapping rabbits, lasers, shielded contacts, blinks and
-Rush transitions. Evaluate onset time and track identity as well as
-per-frame presence.
+A separate 48-frame review targeted overlaps, blinks and contacts.
+It found 27 of 27 laser and 16 of 21 obstacle positives. The five
+misses were late in the contact or exit sequence. Overlapping groups
+are assessed by covered span and shared track IDs across observations.
+See [the review code](../../src/calibration/hazards.rs) for the per-session
+counts. These small, correlated samples cannot establish universal
+detector recall. The CUDA kernels and raw annotations are unchanged.
+
+From [14 labeled damage sequences](../../src/calibration/hazard_labels.csv),
+the training fit measures the 95th percentile of the horizontal and
+vertical gaps between the root, visible shoes and nearest hazard at
+impact. The resulting 16 × 1 px allowances expand the sweep used in
+the ground comparison. Missing feet count as unmeasurable. The later
+contact sample has only two measurable positive contacts and one false
+positive among the proximity controls. The estimates cannot replace
+measured terrain or authorize a blind jump.
 
 Score reconstruction gives 100 points per metre, 50 per gold coin and
 5 per silver coin. It matched 51 of 52 available score rows. Live-27
@@ -321,12 +356,14 @@ counts a pickup once and uses calibrated values for HP reserve, drain,
 pickup height, magnet and Rush yield. Magnet and Rush estimates are
 observed associations. Their causal value is unresolved.
 
-The primary route utility and immediate-launch priority still come
-first. The calibrated value breaks ties. An earlier experiment that
-replaced the primary utility displaced **638 previously confirmed
-presses** across 50 recordings. Before trying another replacement,
-evaluate changes in survival, HP use, timing and additional pickups
-separately, with matched decisions and neighboring successful shots.
+The [offline primary objective experiment](../../src/calibration/evaluate/objective.rs)
+runs an independent online controller with calibrated value as its
+first objective. It displaced 272 previously confirmed launches across
+53 attempts. The active beam retains the established route utility and
+uses fitted points for ties. Each pickup is counted once per route.
+Adjacent hazard boxes share a damage interval. The reports isolate
+HP, fatal mass, unresolved mass and visible coin point differences.
+They cannot provide an alternate score.
 
 ## Between attempts
 
@@ -347,7 +384,9 @@ only be submitted once. A terminal attempt still produces a report.
    key-up. If an earlier update is active, compare it with the offline
    prior. Supported deterioration can restore the prior and clear the
    accumulated evidence.
-2. **Propose from the prefix.** Use the first half of the timing blocks.
+2. **Propose from earlier data.** Use the first half of the timing blocks
+   for cadence and motion. Propose marker alignment from completed earlier
+   attempts and validate it on separate episodes of the current attempt.
    Limit each run's influence, retain accepted sufficient statistics and
    recompute from the original prior. This prevents feeding a posterior
    back into its own training data.
@@ -365,7 +404,7 @@ only be submitted once. A terminal attempt still produces a report.
 | --- | --- | --- |
 | Cadence | Bounded counts by context and progress | Multiclass Brier loss of the previous forecast |
 | Motion uncertainty | 95th percentile of absolute scroll error | Quantile loss at 0.95 |
-| Healing alignment | Median feet height minus marker height on measured overlap | Absolute offset error |
+| Healing alignment | Median of per-episode feet-to-marker offsets on previously verified attempts | Absolute offset error across later episodes |
 
 For each metric, compute the mean paired block loss difference
 `candidate − active`. The current rule requires four or more paired
@@ -384,18 +423,47 @@ and a digest of action, state, confirmation, reason and deadline.
 A promising candidate must preserve the trace of the current attempt
 and, when available, the previous eligible attempt in the batch.
 
-This design can accept a better estimate while preserving behavior on
-known trajectories. It has two limits. A repeated mistake can pass,
-and a useful action change on a protected frame is also rejected.
-The live guard does not load the entire historical corpus. An
-independent set of reviewed successes, known failures and negative
-controls is still needed for policy changes.
+In schema 3 [independent probes](../../src/model/validation/guards.rs)
+also require correct behavior on hidden poses, missing targets, a
+projectile without confirmation and focus loss. The
+[offline checks](../../src/calibration/evaluate/guards.rs) protect
+successful recoveries, deliberate waits and the reviewed failure
+windows. A repeated mistake on both sides of a comparison can fail
+these checks.
 
-Keep any relaxation of trace equality in offline evaluation first.
-Separate cases that must remain identical from cases with a permitted
-range of actions. Label the permitted behavior before running the
-candidate. Confirm a real gameplay improvement on new authorized runs
-before making a performance claim.
+## Schema 3 validation
+
+The 229 routine tests passed, including the 44 fixed and nine
+supplementary runs. Strict paired comparison against schema 2 preserved
+every prior press, every confirmed shot and every stationary stop.
+Frozen, online and batch each changed 29 action rows in live-35 run 2.
+All 53 candidate journal entries reproduced chronologically. The
+original live-35 journal also reproduced with its three recorded
+snapshots. The separate 47-attempt Phase 5.5 comparison retained all
+3,387 previously confirmed shots and all stops.
+
+For the 14 subsequent attempts in live-31–35, lower loss is better.
+The [carryover study](carryover.md) compares the same observations.
+The counts are 124,717 timing forecasts, 113,404 scroll steps and
+31 marker episodes.
+
+| Mode | Timing Brier loss | Scroll quantile loss | Marker MAE in pixels | Action changes versus online |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen | 0.211717 | 0.112849 | 17.398 | 86 |
+| Online only | 0.164072 | 0.094657 | 17.862 | 0 |
+| Timing carryover | 0.164072 | 0.094657 | 17.862 | 0 |
+| Motion carryover | 0.164072 | 0.092777 | 17.862 | 0 |
+| Visibility carryover | 0.164072 | 0.094657 | 17.862 | 0 |
+| Combined | 0.164072 | 0.092777 | 17.862 | 0 |
+
+The motion update reduced quantile loss by 1.99%. No ordinary marker
+update passed the evidence requirements. Marker error was slightly
+higher online than frozen. A [separate controlled study](carryover.md#visibility-sensitivity)
+perturbed only the starting alignment. The learner improved error in
+three subsequent episodes under that imposed bias. This is limited
+evidence of error correction. Improved survival remains unverified.
+
+The following tables preserve the historical schema 2 comparison.
 
 ## Evidence at the checkpoint
 
@@ -457,28 +525,24 @@ It retained that estimate after a 302.095 ms check, and passed the same model to
 Neither timing nor marker alignment changed. The higher score in run 2
 alone cannot establish a benefit from the update.
 
-## Remaining work in priority order
+## What still requires new evidence
 
-| Order | Change | Evidence needed to call it complete |
-| --- | --- | --- |
-| 1 | Preserve credible marker evidence through a clipped hook exit. | Address live-35 run 2 at 10986 without extending the original deadline. Keep the separate jump-tap cases at 11098 and 11147, genuine detachment, absent markers, repeats and previous successful releases as controls. |
-| 2 | Extend measured motion and visibility coverage. | Review new high-speed landings, competing lamps, failed contacts and occlusions by pose. Report coverage, abstentions, false confirmations and error by session. |
-| 3 | Finish first-action ranking. | Compare the same legal alternatives under shared scenarios. Audit every earlier press, skipped opportunity and changed release. Verify that a predicted target alone cannot fire. |
-| 4 | Validate each source of adaptation. | Compare frozen, online-only, timing carryover, motion carryover, visibility carryover and the combined model on later whole attempts. Report both next-run loss and behavior changes, including rejections and rollback. |
-| 5 | Improve hazard detection and route value. | Measure misses and false positives on independent scenes, then compare survival and score separately. Preserve confirmed shots and ensure pickups and damage are counted once. |
-| 6 | Audit the remaining numeric rules. | Trace each gameplay threshold to labels, a fitted parameter or an explicitly justified fallback. Keep safety rules, layout contracts, unit conversions and engineering budgets outside model control. |
-
-The [inventory generator](../../src/calibration/inventory.rs) lists numeric
-expressions for review. It cannot decide which are justified. Examples
-still needing review include pose eligibility in [Flight](../../src/control/flight.rs),
-the [marker handoff](../../src/control/flight/continuity.rs), the
-[projectile envelope](../../src/physics/projectile.rs) and primary
-[route preferences](../../src/control/planner/world.rs).
+- Test the release at 11002, the possible transfer at 11017 and the
+  later laser on fresh authorized runs. Only a real attempt can establish
+  its score or whether Ade stays alive.
+- Review more naturally occurring marker errors, definite misses and
+  clipped obstacles. Keep the current abstentions and by-session counts
+  visible when comparing expanded support.
+- Retain the existing action objective until a challenger preserves
+  successful launches and shows a benefit on independent attempts.
+- Review new thresholds against the [numeric catalog](numeric-rules.md).
+  The inventory records each consumer's units, evidence, fallback or
+  constraint, and regression case.
 
 ### Reproduce or review a change
 
 - [Offline workflow](workflow.md) covers import, fitting, matched evaluation and journal replay. The [fixture catalog](../FIXTURES.md) explains the difference between routine tests and the full history.
 - [Flight and learning logs](../play/data.md#phase-56-learning-logs) describe the clocks, model IDs and decision fields. Start the live-35 investigation with the [release timeline](../play/results.md#live-35-healing-release).
 - [Controller cases](../../tests/unit/control/phase56.rs), [model and rollback tests](../../tests/unit/model.rs) and [recording tests](../../tests/integration/phase56.rs) cover the implemented behavior.
-- The local checkpoint reports are under `recordings/phase56/checkpoint35/`. Read `refit/report.json`, `comparison/metrics.json`, `comparison/changes.csv` and `comparison/journal.json`. The original [live-35 session](../../recordings/live-35/runs.csv) and reports stay local.
+- The schema 3 reports are under `recordings/phase56/next35/`. Read `refit/report.json`, `validation/metrics.json`, `validation/changes.csv`, `validation/objective.json` and `validation/journal.json`. The earlier checkpoint is under `recordings/phase56/checkpoint35/`. The original [live-35 session](../../recordings/live-35/runs.csv) and reports stay local.
 - A future live test needs a fresh request. The [project workflow](../../AGENTS.md#workflow) keeps persistent model selection, a normal gameplay commit and a local checkpoint separate.

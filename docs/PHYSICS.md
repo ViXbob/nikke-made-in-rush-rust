@@ -162,9 +162,49 @@ center differed from the hook by −73 to +65 px at confirmation, so the
 two coordinates cannot be interchanged.
 
 At the forecast frame the measured speeds ranged from 508 to 998 px/s
-across all classified motions. The built-in predictor uses the ranges
+across all classified motions. The original predictor uses the ranges
 observed for completed flights, rounded outward to 508–878 px/s for jumps
 and 584–977 px/s for grapples. It rejects extrapolation beyond these ranges.
+
+### Full high-speed swings in Phase 5.6
+
+Schema 3 adds a separate [high-speed fit](../src/physics/fast.rs) for
+confirmed hooks under the 640 ms hold schedule. The fit combines the
+[original 25 contacts](../src/calibration/landings.csv) with
+[18 additional landings](../src/calibration/swing_labels.csv) reviewed
+against full automatic recordings. Each label identifies confirmation,
+actual release and first visible landing. The importer checks for an
+uninterrupted flight with a single release edge. Actual key times are
+available only to the offline fitter.
+
+The model uses one duration residual per training flight. It estimates
+foot height from the historical hook-dependent curve plus a median
+correction at nine equally spaced phases. Only visible shoes within two
+ticks of the phase contribute. It interpolates the corrections between
+knots. The timing allowance is the largest training error plus one
+60 Hz sampling tick. The vertical allowance uses the largest per-flight
+95th percentile of the absolute shoe error. These are empirical margins.
+
+With training through live-29 the supported launch speed is above
+977 and at most 1,006.39 px/s. Hook X must be 347–471 and expected
+release must fall approximately 499–588 ms after confirmation. The
+controller uses the original hold schedule to test release support.
+The forecast cannot extend that hold. Unsupported flights retain the
+independent short-descent check. A landing forecast still requires
+measured terrain.
+
+| Sessions | Reviewed | Within support | Inside ±25.86 ms | Mean absolute time error | Mean per-flight p95 shoe error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Live-27–29 training | 13 | 13 | 13 | 5.79 ms | 30.14 px |
+| Live-30 development | 11 | 11 | 11 | 4.70 ms | 29.48 px |
+| Live-31–32 validation | 14 | 9 | 9 | 8.89 ms | 29.74 px |
+| Live-33–35 inspected regression | 5 | 3 | 3 | 4.16 ms | 31.36 px |
+
+All supported flights had a per-flight p95 shoe error within 49.72 px.
+The seven abstentions include early releases and unsupported hook
+positions or speeds. These counts apply to reviewed completed landings.
+An intervening transfer leaves the original landing unobserved. The
+small number of later flights limits precision on new runs.
 
 ### Short descent in Phase 5.6
 
@@ -177,9 +217,10 @@ current foot height. The version 2 profile covers measured descents
 up to 1,002.90 px/s. When the estimates disagree, the landing interval
 widens to cover both forecasts.
 
-The short estimate applies to a descending flight only. The full
-`predict` command keeps the 977 px/s swing limit. See the
-[calibration workflow](phase-5.6/workflow.md#version-2-observations)
+The short estimate applies to a descending flight only. The standalone
+`predict` command keeps the original 977 px/s swing limit because it
+has no observed release context. See the
+[calibration workflow](phase-5.6/workflow.md#version-3-motion-review)
 for release and projectile evidence.
 
 ## Decisions and limits

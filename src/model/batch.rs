@@ -2,7 +2,7 @@
 //! independent time blocks. Only the between-attempt owner can adopt it.
 use super::{
     Counts, Distribution, ModelSnapshot, ROWS,
-    validation::{Comparison, Tape},
+    validation::{Comparison, Tape, marker_proposal},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -184,6 +184,34 @@ pub(crate) struct Change {
     pub validation: Option<Comparison>,
     #[serde(default)]
     pub monitoring: Option<Comparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screening: Option<Screening>,
+}
+
+/// Keep unsupported and rejected proposals visible in the journal. A
+/// visibility challenge uses earlier attempts, never its own outcomes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Screening {
+    pub prior_episodes: usize,
+    pub proposed_offset: Option<f64>,
+    pub trial: Comparison,
+    pub guard_failure: Option<String>,
+}
+
+/// Historical ablations use independent learners and the same acceptance
+/// and rollback code as live play. The live session always uses All.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Family {
+    All,
+    Timing,
+    Motion,
+    Visibility,
+}
+impl Family {
+    fn includes(self, other: Self) -> bool {
+        self == Self::All || self == other
+    }
 }
 
 pub(crate) struct BatchLearner {
@@ -192,16 +220,23 @@ pub(crate) struct BatchLearner {
     evidence: Evidence,
     last: u32,
     previous: Option<Tape>,
+    family: Family,
+    pending_markers: Vec<f64>,
 }
 
 impl BatchLearner {
     pub fn new(m: Arc<ModelSnapshot>) -> Self {
+        Self::with_family(m, Family::All)
+    }
+    pub(crate) fn with_family(m: Arc<ModelSnapshot>, family: Family) -> Self {
         Self {
             active: m.clone(),
             base: m,
             evidence: Evidence::default(),
             last: 0,
             previous: None,
+            family,
+            pending_markers: Vec::new(),
         }
     }
     pub fn snapshot(&self) -> Arc<ModelSnapshot> {
@@ -247,6 +282,7 @@ impl BatchLearner {
             guard_delta: None,
             validation: None,
             monitoring: None,
+            screening: None,
         };
         if !verified || !data.valid() {
             log.disposition = "ineligible".into();
@@ -255,7 +291,7 @@ impl BatchLearner {
         if !another {
             return Ok(log);
         }
-        // At least four independent validation blocks after the prefix.
+        // At least four validation blocks after the timing prefix.
         let split = data.blocks.len() / 2;
         if split < 4 {
             log.disposition = "insufficient".into();
@@ -278,6 +314,8 @@ impl BatchLearner {
             None
         };
         let (drift, error) = paired(&self.base.cadence, &self.active.cadence, &data.blocks);
+        let modern = self.base.schema >= 3;
+        let mut new_markers = Vec::new();
         if self.evidence.runs != 0
             && log
                 .monitoring
@@ -286,31 +324,48 @@ impl BatchLearner {
         {
             self.active = self.base.clone();
             self.evidence = Evidence::default();
+            self.pending_markers.clear();
             log.disposition = "rollback".into();
         } else {
             let mut trial = self.evidence.clone();
             let carry = self.base.carry_fraction;
             if let Some(actual) = &actual {
-                for ((sum, n), measurement) in trial
-                    .residuals
-                    .iter_mut()
-                    .zip(actual.suggestions(split, &self.base))
-                {
+                let mut suggestions = actual.suggestions(split, &self.base);
+                if modern {
+                    suggestions[1] = marker_proposal(&self.pending_markers, &self.base);
+                    new_markers.extend(actual.marker_medians());
+                }
+                for (i, family) in [Family::Motion, Family::Visibility].into_iter().enumerate() {
+                    let (sum, n) = &mut trial.residuals[i];
+                    let measurement = suggestions[i].filter(|_| self.family.includes(family));
                     if let Some(value) = measurement {
                         *sum += value;
                         *n += 1;
                     }
                 }
             }
-            trial.include(
-                &totals(prefix),
-                self.base.prior_strength * carry / (1. - carry),
-            );
+            if self.family.includes(Family::Timing) {
+                trial.include(
+                    &totals(prefix),
+                    self.base.prior_strength * carry / (1. - carry),
+                );
+            } else {
+                trial.runs += 1;
+            }
             let mut candidate = Arc::new(trial.apply(&self.base));
             candidate.validate()?;
             if let (Some(tape), Some(actual)) = (tape, actual.as_ref()) {
                 let proposed = tape.score(&candidate, cancel)?;
                 let check = actual.compare(&proposed, split, tape.len());
+                if modern {
+                    log.screening = Some(Screening {
+                        prior_episodes: self.pending_markers.len(),
+                        proposed_offset: (trial.residuals[1] != self.evidence.residuals[1])
+                            .then_some(candidate.physics.cross_offset),
+                        trial: check.clone(),
+                        guard_failure: None,
+                    });
+                }
                 // A gain in one model must never authorize an untested
                 // change in another. Filter independently, then rerun the
                 // final composition against the same causal controller.
@@ -321,7 +376,7 @@ impl BatchLearner {
                 if !check.motion.better() {
                     trial.residuals[0] = self.evidence.residuals[0];
                 }
-                if !check.visibility.better() {
+                if !check.visibility.better() || !actual.matches(&proposed) {
                     trial.residuals[1] = self.evidence.residuals[1];
                 }
                 candidate = Arc::new(trial.apply(&self.base));
@@ -346,8 +401,8 @@ impl BatchLearner {
             log.brier_delta = Some(delta);
             log.half_width = Some(half);
             log.guard_delta = Some(guard);
-            // Validation tolerances derive from the grouped development
-            // score dispersion. The suffix never enters this candidate.
+            // Validation tolerances derive from grouped development
+            // dispersion. Marker proposals only use earlier attempts.
             if let (Some(tape), Some(actual)) = (tape, actual) {
                 let proposed = tape.score(&candidate, cancel)?;
                 let mut check = actual.compare(&proposed, split, tape.len());
@@ -357,12 +412,25 @@ impl BatchLearner {
                 {
                     let reference = guard.score(&self.active, cancel)?;
                     let next = guard.score(&candidate, cancel)?;
-                    check.unchanged = reference.digest == next.digest;
+                    check.unchanged = reference.digest == next.digest && reference.matches(&next);
                     check.protected_frames += guard.len();
+                }
+                if check.unchanged
+                    && check.better()
+                    && let Some(screening) = &mut log.screening
+                {
+                    screening.guard_failure =
+                        super::validation::guards::check(&self.active, &candidate, cancel)?;
                 }
                 log.validation = Some(check);
             }
-            if log.validation.as_ref().is_some_and(|c| !c.unchanged) {
+            if log
+                .screening
+                .as_ref()
+                .is_some_and(|s| s.guard_failure.is_some())
+            {
+                log.disposition = "case-rejected".into();
+            } else if log.validation.as_ref().is_some_and(|c| !c.unchanged) {
                 log.disposition = "behavior-rejected".into();
             } else if log
                 .validation
@@ -373,10 +441,17 @@ impl BatchLearner {
             } else if guard > self.base.guard_tolerance {
                 log.disposition = "guard-rejected".into();
             } else {
+                if trial.residuals[1] != self.evidence.residuals[1] {
+                    // A prior episode must never train a second posterior.
+                    self.pending_markers.clear();
+                }
                 self.active = candidate;
                 self.evidence = trial;
                 log.disposition = "accepted".into();
             }
+        }
+        if self.family.includes(Family::Visibility) {
+            self.pending_markers.extend(new_markers);
         }
         log.next = self.active.id();
         log.evidence = self.evidence.clone();

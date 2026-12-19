@@ -4,10 +4,14 @@ The regression set contains **44 complete automatic runs** from live-23
 through live-32. It covers **375,651 frames** at 960 × 740. Each run is
 replayed from frame zero through its final observation. The same CUDA
 detections feed fresh Phase 5, Phase 5.5 and online Phase 5.6 controllers.
-The [six live-33 and live-34 CLI checks](../tests/integration/phase56.rs) add
-56,416 frames, for **50 attempts and 432,067 frames** in the routine suite.
+The [nine live-33 through live-35 CLI checks](../tests/integration/phase56.rs) add
+88,413 frames, for **53 attempts and 464,064 frames** in the routine suite.
 The separate [Phase 5.6 comparison](phase-5.6/workflow.md#compare-and-reproduce)
-adds live-35 for **53 attempts and 464,064 frames**.
+checks the same attempts in order, including carryover and rollback.
+Keep `recordings/live-35/run-01/snapshot.json` with the logs. The
+live-33 run 2 test also replays this schema 2 snapshot to retain
+coverage of the short descent fallback at frame 9503. The new fit
+supports the full trajectory on that observation.
 The tests run offline and send no input. The first pass saves
 the detections locally for [faster controller checks](#scene-cache).
 
@@ -22,8 +26,8 @@ The default release suite works without a `recordings/` directory.
 | Default tests, including the fixture inventory | `cargo test --release --locked` |
 | All 44 runs for controller iteration | `cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture` |
 | One session, for example live-32 | `cargo test --release --locked --lib control::live_runs::live_32 -- --ignored --exact --nocapture` |
-| Supplementary live-33 and live-34 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
-| Routine suite with all 50 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
+| Supplementary live-33 through live-35 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
+| Routine suite with all 53 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
 | Reproduce the three saved live-35 attempts and their model updates | `.\target\release\rush.exe replay-batch --journal recordings\live-35` |
 
 Use the all-44 command for controller development. The routine suite
@@ -121,9 +125,8 @@ each attempt's `snapshot.json` and `attempt.json`.
 | **Fixed suite** | **44** | **375,651** | Phase 5, Phase 5.5 and online Phase 5.6 |
 | live-33 | 01–03 | 29,010 | Separate checks for healing repeats, high speeds and side contact |
 | live-34 | 01–03 | 27,406 | Projectile after a repeat, laser timing, released flight, high-speed fallback and five successful rescues |
-| **Routine suite** | **50** | **432,067** | Fixed suite plus six CLI checks |
 | live-35 | 01–03 | 31,997 | [Saved batch](play/results.md#phase-56-training-results), accepted motion change and an early healing release at 10986 |
-| **Full history** | **53** | **464,064** | Separate chronological evaluation through live-35 |
+| **Routine suite and full history** | **53** | **464,064** | Fixed suite plus nine CLI checks. Chronological evaluation uses the same attempts. |
 
 Keep these files and all exports under the Git-ignored `recordings/`
 directory. A fresh checkout needs the local archives to run ignored

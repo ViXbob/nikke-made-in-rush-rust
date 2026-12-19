@@ -146,7 +146,11 @@ pub(in crate::control) fn rescue(
     // the short forecast independently, retaining the wider uncertainty
     // when both intervals are available.
     let calibrated = e.learned.is_some_and(|m| m.profile.measured.is_some());
-    let unsupported_speed = !physics::swing_supported(v);
+    let extended = fit.is_some_and(|(p, _)| p.fast())
+        && e.learned
+            .and_then(|m| m.profile.motion?.swing)
+            .is_some_and(|p| p.supports(v));
+    let unsupported_speed = !physics::swing_supported(v) && !extended;
     let (model, remaining, center) = if fit.is_none() || (calibrated && unsupported_speed) {
         let Some((center, pad, seconds)) = short else {
             if unsupported_speed && calibrated {

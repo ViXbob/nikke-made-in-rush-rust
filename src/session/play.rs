@@ -180,7 +180,7 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
                 )?;
                 serde_json::to_writer(
                     crate::recording::create_output(&dir.join("update.json"))?,
-                    &serde_json::json!({"update_us":update_us,"schema":crate::model::VERSION,"mode":mode}),
+                    &serde_json::json!({"update_us":update_us,"schema":log.start.schema,"mode":mode}),
                 )?;
             }
             // Worker drain, scoring, adoption and logging are outside

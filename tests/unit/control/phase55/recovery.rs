@@ -93,7 +93,7 @@ fn laser_handoff_requires_current_healing_and_a_bounded_hold() {
         flight.evidence.policy = Policy::predictive(true);
         let mut latch = marker(0.100, 0);
         latch.hook = Some((389, 288));
-        flight.latch(latch);
+        flight.latch(latch, false);
         flight.swing.as_mut().unwrap().hook_at_edge = true;
         match case {
             "measured" => f[2].motion.speed = Some(756.),
@@ -292,7 +292,7 @@ fn first_cross_on_a_rising_swing_requires_a_recent_gain_and_a_long_gap() {
         };
         flight.evidence.policy = Policy::predictive(true);
         flight.evidence.recent_heal = case != "no gain";
-        flight.latch(f);
+        flight.latch(f, false);
         flight.swing.as_mut().unwrap().hook_at_edge = true;
         let s = if case == "short" {
             Scene::fixture(&[Mark { right: 600, ..gap }])
