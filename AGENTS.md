@@ -19,7 +19,7 @@ cargo test --release --locked
 
 The default suite needs CUDA and runs with NIKKE closed. With the four
 manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
-from runs 10, 12, 13, 16, 17, 18, 19 and 21, run `cargo test --release --locked -- --include-ignored`.
+from runs 10, 12, 13, 16, 17, 18, 19, 21 and 22, run `cargo test --release --locked -- --include-ignored`.
 For just the four manual recordings, append `--skip control::transfer_tests::`.
 
 ## Implementation
@@ -39,14 +39,15 @@ For just the four manual recordings, append `--skip control::transfer_tests::`.
 
 - Before every commit, check for regressions on both recorded runs and
   the latest live data. Require a verified live score above the previous
-  committed best (currently 353,480). Keep changes uncommitted if either
+  committed best (currently 487,210). Keep changes uncommitted if either
   check fails. Only start live play when requested.
 - Test [automatic play](docs/PLAY.md) on both recordings first. Keep
   `src/control/` independent of manual key data and Windows input.
   Live input requires `play --send-input` and F8, a requested `--restart`
   from a verified training result, or an explicit `--start` from the event
   menu. The latter may affect rankings. F12 stops the entire session.
-  Live control saves per-frame and per-object CSVs under `recordings/`.
+  Live control saves lossless 960 × 740 frames and per-frame and per-object
+  CSVs under `recordings/`. The index in `frames.rush` matches `frames.csv`.
 - Prefer [replay](docs/REPLAY.md) for debugging. For [live capture](docs/CAPTURE.md),
   observe Space only while NIKKE has focus. Jump and grapple both use Space.
   The recorder needs matching Windows privileges to read it.

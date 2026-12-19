@@ -73,6 +73,17 @@ fn decision_replays() -> Result<()> {
             let now = row[1].parse::<u64>()?;
             let (state, action) = (row[2], row[3]);
             match (name, i) {
+                // Three Rush entrances and the second takeoff in real-01.
+                // A moving gold row appears before the first chandelier.
+                ("real-01", 2199 | 2345) | ("real-02", 3774 | 6619) => {
+                    assert_eq!((action, row[4], row[10]), ("Jump", "rush-lane", "true"));
+                }
+                ("real-01", 2220 | 2361) | ("real-02", 3793 | 6640) => {
+                    assert_eq!(action, "Grapple");
+                }
+                ("real-01", 2269 | 2409) | ("real-02", 3844 | 6692) => {
+                    assert_eq!(action, "Transfer");
+                }
                 // Ade is still visible inside the fading chocolate glow.
                 ("real-01", 1468) => assert_eq!((action, row[4]), ("Jump", "gold-arc")),
                 // The second healing pickup begins while Ade turns toward the next lamp.

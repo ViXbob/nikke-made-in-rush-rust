@@ -1,4 +1,4 @@
-//! Live observations and optional HP clips. Disk I/O runs on the worker.
+//! Live observations, lossless frame archive and optional clips. Disk I/O runs on the worker.
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -10,9 +10,9 @@ use anyhow::{Context, Result, bail};
 
 use super::damage::{ClipOptions, Clips};
 use super::restart::Button;
-use crate::control::Decision;
+use crate::control::{Decision, fresh};
 use crate::physics::REFERENCE;
-use crate::recording::Packet;
+use crate::recording::{Packet, Recorder, create_output};
 use crate::session::csv;
 use crate::space::Change;
 use crate::tracking::Tracker;
@@ -182,7 +182,11 @@ impl Frame {
 pub(super) struct Writer(JoinHandle<Result<()>>);
 
 impl Writer {
-    pub fn start(dir: &Path, options: ClipOptions) -> Result<(SyncSender<Frame>, Self)> {
+    pub fn start(
+        dir: &Path,
+        options: ClipOptions,
+        save_frames: bool,
+    ) -> Result<(SyncSender<Frame>, Self)> {
         let mut frames = csv::create(
             &dir.join("frames.csv"),
             &format!("{HEADER},{},objects,overflow", csv::PLAN),
@@ -194,19 +198,43 @@ impl Writer {
             .transpose()?;
         // Bound the backlog to one second when each frame contains pixels.
         // A disk stall must never delay a key release.
-        let (tx, rx) = mpsc::sync_channel::<Frame>(if clips.is_some() { 60 } else { 240 });
+        let (tx, rx) = mpsc::sync_channel::<Frame>(if save_frames || clips.is_some() {
+            60
+        } else {
+            240
+        });
+        let path = dir.join("frames.rush");
         let worker = thread::Builder::new()
             .name("annotations".into())
             .spawn(move || {
                 let mut tracker = Tracker::default();
+                let mut archive = None;
                 let mut count = 0;
                 let mut marks = 0;
                 for frame in rx {
+                    // Keep the same zero-based index even across startup, lost
+                    // poses, focus changes and results. Only clips filter pixels.
+                    if save_frames {
+                        let packet = frame.packet.as_ref().context("missing live frame pixels")?;
+                        let recorder = match &mut archive {
+                            Some(recorder) => recorder,
+                            None => archive.insert(Recorder::new(
+                                BufWriter::new(create_output(&path)?),
+                                packet.format,
+                            )?),
+                        };
+                        recorder.append(packet)?;
+                    }
                     tracker.update(&frame.scene, REFERENCE, frame.capture_us);
                     csv::write_objects(&mut objects, count, frame.capture_us, &tracker)?;
                     frame.write(&mut frames, count, &tracker)?;
                     if let Some(clips) = &mut clips {
-                        clips.observe(count, frame.scene.hp, frame.packet)?;
+                        let gameplay = frame.focused
+                            && !frame.starting
+                            && frame.scene.fragments >= 0
+                            && frame.scene.total_score < 0
+                            && fresh(frame.capture_us, frame.processed_us);
+                        clips.observe(count, frame.scene.hp, frame.packet.filter(|_| gameplay))?;
                     }
                     count += 1;
                     marks += tracker.tracks.len();
@@ -217,6 +245,9 @@ impl Writer {
                 }
                 objects.flush()?;
                 frames.flush()?;
+                if let Some(archive) = archive {
+                    archive.finish()?;
+                }
                 if let Some(clips) = clips {
                     clips.finish()?;
                 }

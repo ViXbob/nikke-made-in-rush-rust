@@ -39,7 +39,7 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
     assert!(Session::create(Some(session.dir.clone())).is_err());
     let dir = session.attempt(1);
     assert_ne!(dir, session.attempt(2));
-    let (tx, writer) = Writer::start(&dir, ClipOptions::default())?;
+    let (tx, writer) = Writer::start(&dir, ClipOptions::default(), false)?;
     let mut controller = Controller::default();
     let mark = |kind, left, top| Mark {
         kind,
@@ -141,10 +141,63 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
     drop(session);
     let summary = root.join("runs.csv");
     assert!(fs::read_to_string(&summary)?.ends_with("1,capture stalled,false,1140000,\n"));
+    assert!(!dir.join("frames.rush").exists());
     remove_attempt(&dir)?;
     fs::remove_file(summary)?;
     fs::remove_dir(root)?;
     Ok(())
+}
+
+#[test]
+fn lossless_archive_matches_every_row_across_gameplay_boundaries() -> Result<()> {
+    use crate::recording::Format;
+    let dir = PathBuf::from(format!("recordings/test-full-{}", std::process::id()));
+    let (tx, writer) = Writer::start(&dir, ClipOptions::default(), true)?;
+    let mut controller = Controller::default();
+    let format = Format {
+        source: REFERENCE,
+        size: REFERENCE,
+    };
+    for i in 0..5 {
+        let mut scene = Scene::fixture(&[]);
+        if i == 3 {
+            scene.fragments = -1;
+        }
+        if i == 4 {
+            scene.total_score = 12345;
+        }
+        let t = 1_000_000 + i * 16_667;
+        let mut f = observation(&mut controller, scene, t, t + 600, i != 2);
+        f.starting = i == 0;
+        f.packet = Some(Packet {
+            format,
+            sample: Sample {
+                timestamp_us: t,
+                observed_us: t + 600,
+                ..Sample::default()
+            },
+            rgba: vec![i as u8; REFERENCE.bytes()],
+        });
+        f.submit(&tx)?;
+    }
+    drop(tx);
+    writer.finish()?;
+    let file = dir.join("frames.rush");
+    let mut replay = Replay::open(&file)?;
+    assert_eq!(replay.format, format);
+    let mut pixels = vec![255; REFERENCE.bytes()];
+    let csv = fs::read_to_string(dir.join("frames.csv"))?;
+    assert_eq!(csv.lines().count(), 6);
+    for (i, row) in csv.lines().skip(1).enumerate() {
+        let s = replay.next(Some(&mut pixels))?.unwrap();
+        assert!(row.starts_with(&format!("{i},{},{},", s.timestamp_us, s.observed_us)));
+        assert!(s.space.is_none() && s.changes.is_empty());
+        assert!(pixels.iter().all(|&p| p == i as u8));
+    }
+    assert!(replay.next(None)?.is_none());
+    drop(replay);
+    fs::remove_file(file)?;
+    remove_attempt(&dir)
 }
 
 #[test]
@@ -172,6 +225,7 @@ fn live_annotations_on_recordings() -> Result<()> {
                 healing_clips: true,
                 ending_clip: true,
             },
+            false,
         )?;
         let mut controller = Controller::default();
         let mut counts = Vec::new();

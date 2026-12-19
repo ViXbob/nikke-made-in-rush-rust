@@ -32,11 +32,14 @@ pub struct PlayOptions {
     /// Show live detections and proposed actions in a separate window.
     #[arg(long)]
     preview: bool,
-    /// Save frame and object CSVs in a new directory. Automatic under recordings/ with --send-input.
+    /// Save lossless 960x740 frames and CSVs. Automatic under recordings/ with --send-input.
     #[arg(long, value_name = "DIR")]
     data: Option<PathBuf>,
     #[command(flatten)]
     clips: damage::ClipOptions,
+    /// Skip the full frames.rush recording while keeping CSVs and requested clips.
+    #[arg(long, conflicts_with = "no_data")]
+    no_frames: bool,
     /// Disable automatic annotation export.
     #[arg(long, requires = "send_input", conflicts_with = "data")]
     no_data: bool,
@@ -54,8 +57,8 @@ pub struct PlayOptions {
         conflicts_with = "restart"
     )]
     start: bool,
-    /// Maximum attempts (1-3). Each repeat requires a verified training result.
-    #[arg(long, requires = "automatic", value_parser = clap::value_parser!(u32).range(1..=3))]
+    /// Maximum attempts (1-5). Each repeat requires a verified training result.
+    #[arg(long, requires = "automatic", value_parser = clap::value_parser!(u32).range(1..=5))]
     runs: Option<u32>,
     /// End the training batch at this verified score or higher.
     #[arg(long, requires = "runs", value_parser = clap::value_parser!(i32).range(1..))]
@@ -162,10 +165,13 @@ fn play_once(
     let enabled = options.send_input;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
-    let save_clips = options.clips.enabled();
+    let save_frames = data.is_some() && !options.no_frames;
+    let save_pixels = save_frames || options.clips.enabled();
     let (annotations, writer) = data
         .as_ref()
-        .map(|session| annotations::Writer::start(&session.attempt(attempt), options.clips))
+        .map(|session| {
+            annotations::Writer::start(&session.attempt(attempt), options.clips, save_frames)
+        })
         .transpose()?
         .unzip();
     let mut startup = options.startup(previous_score);
@@ -249,7 +255,7 @@ fn play_once(
                 detector = Some(gpu);
                 return Ok(false);
             }
-            let mut pixels = (preview.is_some() || save_clips).then(|| vec![0; size.bytes()]);
+            let mut pixels = (preview.is_some() || save_pixels).then(|| vec![0; size.bytes()]);
             let scene = detector
                 .as_mut()
                 .unwrap()
@@ -317,13 +323,7 @@ fn play_once(
             // Keep startup, occlusion and terminal observations even on early returns.
             // Only enqueue after dispatch and after releasing the watchdog lock.
             if let Some(tx) = &annotations {
-                let packet = (save_clips
-                    && focused
-                    && startup.is_none()
-                    && scene.fragments >= 0
-                    && scene.total_score < 0
-                    && fresh(timestamp, processed_us))
-                .then(|| Packet {
+                let packet = save_pixels.then(|| Packet {
                     format: Format {
                         source: Size {
                             width: actual.0,

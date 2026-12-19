@@ -723,6 +723,50 @@ fn a_repeated_pose_cannot_keep_a_key_down_and_zero_hp_is_not_a_result() {
 }
 
 #[test]
+fn rush_launch_needs_three_running_poses_a_moving_pattern_and_a_clear_floor() {
+    let mut marks = vec![mark(FLOOR, 209, 751, 591), mark(PLAYER, 291, 301, 541)];
+    for y in [341, 380, 419, 457] {
+        for x in [625, 663, 702] {
+            marks.push(mark(GOLD, x - 5, x + 5, y));
+        }
+    }
+    let mut scene = Scene::fixture(&marks);
+    let mut sample = Frame::new(&scene, 1., true, &mut Scroll::default());
+    sample.motion.speed = Some(850.);
+    sample.motion.step = Some(14);
+    let mut poses = [sample; 3];
+    assert!(!route::rush_takeoff(&scene, &poses, None));
+    scene.rush = 100;
+    assert!(route::rush_takeoff(&scene, &poses, None));
+    assert!(!route::rush_takeoff(&scene, &poses, Some(510)));
+    poses[0].face = None;
+    assert!(!route::rush_takeoff(&scene, &poses, None));
+    poses[0] = sample;
+    poses[2].feet = Some((280, 505));
+    assert!(!route::rush_takeoff(&scene, &poses, None));
+    poses[2] = sample;
+    for f in &mut poses {
+        f.motion.step = Some(0);
+    }
+    assert!(!route::rush_takeoff(&scene, &poses, None));
+    marks.push(mark(LASER, 500, 710, 525));
+    let mut hazard = Scene::fixture(&marks);
+    hazard.rush = 99;
+    assert!(!route::rush_takeoff(&hazard, &[sample; 3], Some(720)));
+}
+
+#[test]
+fn early_grapple_needs_a_lamp_that_will_still_be_ahead_at_dispatch() {
+    let shot = |x, speed, elapsed| route::grapple_ready(x, 439, speed, elapsed, false);
+    assert!(shot(406, 832., 0.1656));
+    assert!(!shot(406, 832., 0.1498));
+    assert!(!shot(406, 600., 0.1656));
+    assert!(!shot(399, 887., 0.167));
+    assert!(!shot(411, 860., 0.166));
+    assert!(!shot(396, 880., 0.198));
+}
+
+#[test]
 fn a_fast_anchor_can_leave_the_window_in_one_callback() {
     let mut c = jumping();
     // Keep the closing chandelier visible during the tap and release.

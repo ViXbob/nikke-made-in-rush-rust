@@ -35,6 +35,13 @@ by `frame`. Use the full sequence because `--frame` discards motion history.
   hook position. Blank `landing_x` and `clear` indicate no supported forecast.
 - `rush` requires a positive Rush gauge. `shield` tracks the visible bubble.
   `magnet_visible` reports a pickup. Active magnet duration is unknown.
+- `rush-lane` uses three supported running poses and a moving pattern
+  of high gold coins. The glowing floor can hide Ade's feet. The controller
+  checks her face, continuous floor and speed without filling in missing
+  detections. A group of three coins on the top row times the jump before
+  the first lamp appears. The tap can continue through the takeoff flash
+  until the first callback at or after 100 ms. A grapple still requires a visible lamp and airborne
+  pose. Another Rush jump requires evidence that Ade left the ground.
 - `gold-arc` includes arcs made from gold, silver, fragments, shields,
   magnets and chocolate. Any pickup can occupy the crest or a shoulder.
   A mixed arc also needs both outer slopes. Neighbors at the height of the
@@ -83,7 +90,7 @@ the next observation, which starts a new search.
   The lamp and face must be moving and the projected shot must align
   at input time and miss one tick later. A lamp still beyond X = 610
   at input time requires three observations of the approaching lamp,
-  a gap extending from under Ade to the visible right edge, and a
+  a gap extending from under Ade to at least the lamp, and a
   predicted hook within the calibrated range. Rush disables this extra
   reach. The healing-cross recovery keeps its stricter requirements.
 
@@ -105,8 +112,8 @@ proposal with the closest unused manual press of the same kind within
 
 | Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `real-01.rush` | 5,912 | 38 | 29 | 13 | 76 / 80 | 59 / 76 |
-| `real-02.rush` | 8,439 | 47 | 40 | 25 | 108 / 112 | 88 / 108 |
+| `real-01.rush` | 5,912 | 40 | 29 | 13 | 76 / 82 | 59 / 76 |
+| `real-02.rush` | 8,439 | 49 | 40 | 25 | 108 / 114 | 88 / 108 |
 
 Phase 5 changed one transfer in the two replays. On run 1 the shot
 moved from frame 3394 to 3395, reducing its difference from the manual
@@ -117,14 +124,18 @@ The healing detector preserved those actions and added a gold-arc jump
 at frame 1468 on run 1 and a transfer at frame 7512 on run 2. Both
 occurred 22 ms before the manual press. The transfer on run 2 held
 through hook confirmation and released 43 ms after the manual release.
-The planner returned a route on 2,257 and 3,173 observations, including
+The Rush policy adds jumps at frames 2199 and 2345 in run 1 and 3774
+and 6619 in run 2. The scorer does not classify the corresponding manual
+presses as matched jumps during the flash. All four proposed jumps are followed by a
+grapple and at least one transfer on the recorded trajectory.
+The planner returned a route on 2,253 and 3,168 observations, including
 98 and 106 sequences of at least three actions. Controller p99 stayed
 below 0.05 ms on both runs, excluding CUDA, logging and input dispatch.
 
 The action columns count proposals. The replay scorer classified 198
 of 234 manual presses, including the jump during healing that
 [physics calibration](PHYSICS.md#results) excludes. Of the 198, 184
-matched a proposal. All 192 proposed presses had releases. Six holds
+matched a proposal. All 196 proposed presses had releases. Six holds
 ended when the player disappeared.
 Release timing is less consistent than press timing.
 
@@ -343,6 +354,34 @@ is still below the face. The new airborne poses cannot establish ground
 contact. In replay they yield transfers at 4382, 8509 and 4261. Those
 three shots have not been tested live.
 
+The next three runs scored 136,630, 267,280 and 266,905. Their final
+clips cover three different failure modes.
+
+- In run 1 a platform moved 37 px during a long interval, making the
+  next silver coin line up with its neighbor. The motion estimator now
+  accepts 35–55 px steps from floor edges and lamps after a repeated
+  image or long interval. Four genuine zero steps still stop play.
+- In run 2, the landing platform appeared beyond the lamp. The transfer
+  policy now checks whether the gap reaches the lamp. At frame 6611
+  the projected shot fits the timing window and the next tick misses.
+- In run 3, a chandelier at X = 406 would leave range before the next
+  tick. At high speed the controller can advance a closing shot by one
+  tick if the lamp will still be ahead at dispatch. This allows the shot
+  165.6 ms after takeoff at frame 6745.
+
+### Rush Mode training results
+
+The five training runs scored 277,155, 163,045, 369,625, **487,210** and
+424,600. Ade caught all 34 chandeliers targeted during Rush. CUDA replay
+reproduced the live detections and decisions on all 40,029 archived
+frames. At all five stationary stops the playfield pixels were unchanged
+over the final four transitions.
+
+The best run reached 3,434 m. All 92 shots fired in that run connected,
+but repeated frames interrupted the descent measurements before the last
+transfer. In run 2, healing hid Ade just after the first shot over the
+last gap and the controller released Space before confirming the hook.
+
 ## Preview live
 
 Open a run in NIKKE. This command previews decisions for 30 seconds.
@@ -371,7 +410,7 @@ Space controls both jump and grapple. Use `--key J` with `--send-input`
 for a remapped shared binding. A single letter A–Z or Space is supported.
 The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
-Space. Omit `--preview`, `--damage-clips`, `--healing-clips` and
+Space. Use `--no-frames` and omit `--preview`, `--damage-clips`, `--healing-clips` and
 `--ending-clip` to skip pixel readback.
 
 ## Start from the event menu
@@ -395,7 +434,7 @@ After the lower START it waits up to 12 seconds
 for a fresh grounded run. F12 or loss of focus stops the session.
 `--start` cannot be combined with `--restart`.
 
-For up to three attempts, append `--runs 3 --stop-score 400000`.
+For up to five attempts, append `--runs 5 --stop-score 500000`.
 Only the first attempt can click START. The batch can continue only
 from a verified training result below the target. Each repeat checks
 the same score and training Restart button again. A ranked result or
@@ -422,9 +461,9 @@ the button and checks that NIKKE owns that point before sending one click.
 It waits up to 12 seconds for a grounded player with high HP and no
 fragments. No F8 or manual Space press is needed.
 
-Add `--runs 3` for up to three training runs in one process. An elevated
+Add `--runs 5` for up to five training runs in one process. An elevated
 launch requests Windows approval once for the batch. To stop early at
-the Phase 5 target use `--runs 3 --stop-score 400000`. The default
+the upper Phase 5 target use `--runs 5 --stop-score 500000`. The default
 stop score remains 200,000. The time limit applies to
 each attempt. At the end of a run the controller releases input and waits
 up to six seconds for a stable result. It ends the session at the chosen
@@ -441,7 +480,7 @@ started the next training run under the same launch.
 
 ## Per-frame annotations
 
-`play --send-input` saves CSV files automatically under
+`play --send-input` saves lossless frames and CSV files automatically under
 `recordings/play-<time>-<process>/`. The terminal prints the path.
 Choose a new directory with `--data DIR` or disable this export with
 `--no-data`. Read-only play collects data only with `--data`,
@@ -452,7 +491,7 @@ The following command observes the NIKKE window without sending input.
 .\target\release\rush.exe play --seconds 30 --data recordings\observe-01
 ```
 
-Each attempt has its own `run-01`, `run-02` or `run-03` folder. Join
+Each attempt has its own folder from `run-01` through `run-05`. Join
 `frames.csv` to `objects.csv` by `frame` within a single attempt. Use a
 left join to retain frames with zero detections. The CSV files contain
 automatic detector estimates. They do not contain images or manual
@@ -460,6 +499,7 @@ keystrokes.
 
 | File | Contents |
 | --- | --- |
+| `run-01/frames.rush` | One lossless 960 × 740 RGBA image for each row of `frames.csv`, including startup and the final observation. |
 | `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
 | `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
 | `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
@@ -495,7 +535,27 @@ Track IDs restart each attempt. A missing detection ends a track.
 
 A worker writes the files on a separate thread. If the disk fails or the
 queue fills, the player stops and reports an incomplete export. The
-queue holds 240 observations for CSVs alone or 60 with damage clips.
+queue holds 240 observations for CSVs alone or 60 with image data.
+
+### Full-frame detector regression
+
+The zero-based `frame` index directly selects an image. Each image is
+compressed separately with LZ4. Use `--no-frames` to keep just the CSVs
+and any requested clips. At 60 FPS a minute of 960 × 740 RGBA takes
+about 10.2 GB before compression. Keep the archive local because the
+NIKKE window may include account information.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+.\target\release\rush.exe replay "$run\frames.rush" --frame 60 --png "$run\frame60.png"
+.\target\release\rush.exe replay "$run\frames.rush" --verify --verify-scene --csv "$run\replay.csv" --detections "$run\replay-objects.csv"
+```
+
+Compare the replay HUD and object boxes to the live CSVs by frame and
+capture timestamp. The archive stores no manual Space samples. Use
+`focused`, `armed`, `key_down` and `last_key_us` from the original
+frame rows for live control analysis. The result verification after
+the controller stops is separate from this archive.
 
 To inspect the last observed grapple or transfer in PowerShell, select
 the frame first and then read the objects seen at that instant.

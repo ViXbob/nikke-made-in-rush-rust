@@ -1,5 +1,5 @@
 //! Local route choices in the calibrated 960 x 740 viewport.
-use crate::physics::{Frame, ROOT_X};
+use crate::physics::{Frame, INPUT_DELAY, ROOT_X};
 use crate::vision::{Mark, Scene, kind::*};
 
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +43,62 @@ pub(super) fn next_anchor(scene: &Scene) -> Option<i32> {
         .min()
 }
 
+// The glowing Rush floor hides Ade's boots and can leave a false shoe
+// at the hem of her dress. The running face is to the right of the
+// takeoff pose. Keep this evidence separate from measured foot positions.
+pub(super) fn rush_runner(f: &Frame) -> bool {
+    f.active
+        && f.hook.is_none()
+        && f.support.is_some_and(|(l, r)| l <= 220 && r >= 740)
+        && f.face
+            .is_some_and(|(x, y)| (292..=302).contains(&x) && (532..=550).contains(&y))
+        && f.feet.is_none_or(|(_, y)| (550..=602).contains(&y))
+        && f.motion
+            .speed
+            .is_some_and(|v| (550.0..=1100.0).contains(&v))
+}
+
+pub(super) fn rush_lane(scene: &Scene) -> bool {
+    let marks = scene.objects();
+    scene.rush > 0
+        && !marks
+            .iter()
+            .any(|m| matches!(m.kind, GAP | LASER | OBSTACLE))
+        && marks
+            .iter()
+            .filter(|m| m.kind == GOLD && m.center().1 < 500)
+            .count()
+            >= 12
+}
+
+pub(super) fn rush_takeoff(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {
+    let marks = scene.objects();
+    if !recent.iter().all(rush_runner)
+        || !recent
+            .iter()
+            .any(|f| f.motion.step.is_some_and(|dx| dx > 0))
+        || !rush_lane(scene)
+    {
+        return false;
+    }
+    if let Some(x) = anchor {
+        return x >= 620;
+    }
+    // The first lamp enters *after* takeoff. A three-coin stroke in
+    // the top row leads it by about 200 px, including on re-entry.
+    marks.iter().filter(|m| m.kind == GOLD).any(|m| {
+        let (x, y) = m.center();
+        (540..=650).contains(&x)
+            && (335..=347).contains(&y)
+            && [38, 77].iter().all(|dx| {
+                marks.iter().any(|p| {
+                    let (u, v) = p.center();
+                    p.kind == GOLD && u.abs_diff(x + dx) <= 3 && v.abs_diff(y) <= 2
+                })
+            })
+    })
+}
+
 // A transfer on the healing marker alone requires a visible gap, a
 // descending marker and a second observation of the approaching lamp.
 pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {
@@ -83,7 +139,12 @@ pub(super) fn transfer_aligned(anchor: i32, face: i32, speed: f64) -> bool {
 
 // The high end of the range is reachable only on the descending half.
 // Hooks passed above the lamp at (609, 417) and (684, 452) live.
-pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64) -> bool {
+pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64, rush: bool) -> bool {
+    // In Rush, wait for the observed first-shot range above the clear
+    // floor. A longer shot on descent is for recovering over hazards.
+    if rush && x > 530 {
+        return false;
+    }
     let (reach, lowest) = if elapsed >= 0.380 && face >= 458 {
         (700, 475)
     } else if elapsed >= 0.380 && face >= 440 {
@@ -96,7 +157,15 @@ pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64) -> bool
         (520, 465)
     };
     let closing = f64::from(x) - speed * 0.028 <= 397.0;
-    (0.169..=0.425).contains(&elapsed)
+    // At high speed the last visible lamp can be gone by the next
+    // callback. Advance by at most one game tick, within the input delay.
+    let last_tick = speed >= 800.
+        && closing
+        && face <= 445
+        && (x - (speed / 60.).round() as i32) < 397
+        && x - (speed * INPUT_DELAY).round() as i32 > ROOT_X + 100;
+    let earliest = if last_tick { 0.169 - 1. / 60. } else { 0.169 };
+    (earliest..=0.425).contains(&elapsed)
         && (elapsed >= 0.197 || closing)
         && (395..=lowest).contains(&face)
         && (397..=reach).contains(&x)

@@ -42,13 +42,13 @@ fn menu_batch_requires_the_previous_training_result_for_every_repeat() {
             "--send-input",
             "--start",
             "--runs",
-            "3",
+            "5",
             "--stop-score",
-            "400000",
+            "500000",
         ])
         .unwrap();
     let options = PlayOptions::from_arg_matches(&args).unwrap();
-    assert_eq!((options.runs, options.stop_score), (Some(3), Some(400_000)));
+    assert_eq!((options.runs, options.stop_score), (Some(5), Some(500_000)));
     assert!(options.startup(None).unwrap().from_menu);
     let card = result();
     let mut title = Scene::fixture(&[]);

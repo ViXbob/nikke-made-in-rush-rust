@@ -36,6 +36,7 @@ fn split_laser_edge(marks: &[Mark], beam: Mark, edge: i32) -> bool {
 
 fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     let mut fixed = Vec::new();
+    let mut long_steps = Vec::new();
     let mut pickups = Vec::new();
     let mut secondary = Vec::new();
     let mut occluded = Vec::new();
@@ -58,10 +59,15 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
                 continue;
             }
             let mut candidate = |before: i32, now: i32| {
-                // Clip off the stationary viewport boundaries. Even two game
-                // ticks of travel are shorter than one coin-grid spacing.
+                // Two or three ticks can travel a full coin spacing. Only
+                // unambiguous terrain and lamps can resolve the grid alias.
                 let dx = before - now;
-                if now > 217 && before < 743 && (-1..=34).contains(&dx) {
+                if now <= 217 || before >= 743 {
+                    return;
+                }
+                if matches!(b.kind, FLOOR | ANCHOR) && (35..=55).contains(&dx) {
+                    long_steps.push(dx);
+                } else if (-1..=34).contains(&dx) {
                     if split_laser_edge(old, a, before) || split_laser_edge(new, b, now) {
                         occluded.push(dx.max(0));
                     } else {
@@ -77,7 +83,13 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
             }
         }
     }
-    let mut shifts = if fixed.is_empty() { pickups } else { fixed };
+    let mut shifts = fixed;
+    if shifts.is_empty() {
+        shifts = long_steps;
+    }
+    if shifts.is_empty() {
+        shifts = pickups;
+    }
     if shifts.is_empty() {
         shifts = secondary;
     }

@@ -200,9 +200,12 @@ fn a_fast_descent_can_exit_the_shot_window_before_the_lamp_reaches_610() {
         ..Frame::default()
     });
     assert!(closing_transfer(&gap, &samples, 676, 868.));
+    let partial = Scene::fixture(&[span(GAP, 210, 710), span(FLOOR, 711, 751)]);
+    assert!(closing_transfer(&partial, &samples, 676, 868.));
     for terrain in [
         span(FLOOR, 210, 750),
         span(GAP, 210, 390),
+        span(GAP, 210, 675),
         span(LASER, 210, 750),
     ] {
         assert!(!closing_transfer(

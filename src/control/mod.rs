@@ -111,6 +111,7 @@ pub(crate) struct Controller {
     recent: [Frame; 3],
     flight: Flight,
     still: usize,
+    rush_jumped: bool,
 }
 
 pub(crate) fn fresh(capture: u64, now: u64) -> bool {
@@ -155,6 +156,13 @@ impl Controller {
         if frame.hook.is_none() {
             self.recent[2].anchor = out.anchor;
         }
+        // A missed pose resets Flight. Re-arm a Rush jump only after
+        // seeing Ade leave the floor, or on the next Rush.
+        if !out.rush
+            || frame.face.is_some_and(|(_, y)| y < 500) && frame.feet.is_some_and(|(_, y)| y < 550)
+        {
+            self.rush_jumped = false;
+        }
         let stop = if scene.total_score >= 0 {
             out.state = State::GameOver;
             Some("result")
@@ -168,7 +176,38 @@ impl Controller {
             Some("lost-terrain")
         } else if self.still >= 4 {
             Some("stationary")
+        } else if out.rush && !self.flight.airborne && route::rush_runner(&frame) {
+            if let Some((Action::Jump, start)) = self.flight.held {
+                return self.flight.jump_tap(out, start);
+            }
+            if self.flight.launch.is_some_and(|t| frame.t - t > 0.20) {
+                Some("no-takeoff")
+            } else if !self.rush_jumped
+                && self.flight.launch.is_none()
+                && route::rush_takeoff(scene, &self.recent, out.anchor)
+            {
+                self.rush_jumped = true;
+                return self.flight.press(out, Action::Jump, "rush-lane");
+            } else {
+                let state = if self.flight.launch.is_some() {
+                    State::Jumping
+                } else if frame.grounded() {
+                    State::Running
+                } else {
+                    State::Suspended
+                };
+                return out.set(state, Action::Wait, "rush-approach");
+            }
         } else if frame.face.is_none() || frame.feet.is_none() {
+            // The takeoff flash can cover both markers for a few ticks.
+            // Only complete an existing tap, with the same 100 ms bound.
+            if self.rush_jumped
+                && let Some((Action::Jump, start)) = self.flight.held
+                && frame.support.is_some_and(|(l, r)| l <= 220 && r >= 740)
+                && route::rush_lane(scene)
+            {
+                return self.flight.jump_tap(out, start);
+            }
             if let Some(reason) = self.flight.occluded_hold(&self.recent, out.rush) {
                 return out.set(State::Grappling, Action::Hold, reason);
             }
@@ -340,6 +379,14 @@ impl Flight {
         out.set(state, Action::Release, why)
     }
 
+    fn jump_tap(&mut self, out: Decision, start: f64) -> Decision {
+        if out.frame.t - start >= 0.100 {
+            self.release(out, State::Jumping, "tap-complete")
+        } else {
+            out.set(State::Jumping, Action::Hold, "jump-tap")
+        }
+    }
+
     fn update(
         &mut self,
         scene: &Scene,
@@ -392,10 +439,7 @@ impl Flight {
         if let Some((action, start)) = self.held {
             let held = now - start;
             if action == Action::Jump {
-                if held >= 0.100 {
-                    return self.release(out, State::Jumping, "tap-complete");
-                }
-                return out.set(State::Jumping, Action::Hold, "jump-tap");
+                return self.jump_tap(out, start);
             }
             if let Some(swing) = &self.swing {
                 let due = swing.hold_time(start, out.rush) - held;
@@ -519,7 +563,8 @@ impl Flight {
             );
         }
         if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
-            let shot = route::grapple_ready(x, tracked_y, v, elapsed).then_some(Action::Grapple);
+            let shot =
+                route::grapple_ready(x, tracked_y, v, elapsed, out.rush).then_some(Action::Grapple);
             out.plan = planner::airborne(scene, out, v, elapsed, None, shot, None);
             if shot.is_some() && out.plan.is_none_or(|p| p.now() == Action::Grapple) {
                 return self.press(out, Action::Grapple, "chandelier");

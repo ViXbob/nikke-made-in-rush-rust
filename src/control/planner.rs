@@ -339,7 +339,7 @@ impl<'a> Search<'a> {
             } else if p.swing {
                 t > p.start + p.model.seconds * 0.65 && route::transfer_ready(x, face, w.speed)
             } else {
-                route::grapple_ready(x, face, w.speed, t - p.start)
+                route::grapple_ready(x, face, w.speed, t - p.start, self.current.rush)
             };
             if !possible {
                 continue;
@@ -426,7 +426,8 @@ pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed
     if at_x > 610 {
         // At high speed Ade can fall below the firing band before the
         // next lamp enters normal range. Accept extra reach only over
-        // an open gap, with a predicted latch inside the measured fit.
+        // a gap extending under the lamp, with a predicted latch inside
+        // the measured fit. A sliver of floor beyond it gives no support.
         let hook = x - (speed * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
         return scene.rush <= 0
             && a.anchor
@@ -434,7 +435,7 @@ pub(super) fn closing_transfer(scene: &Scene, recent: &[Frame; 3], x: i32, speed
             && scene
                 .objects()
                 .iter()
-                .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= 746)
+                .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x)
             && physics::trajectory(speed, Some(hook)).is_some()
             && route::transfer_aligned(at_x, at_y, speed)
             && !route::transfer_aligned(next_x, next_y, speed);

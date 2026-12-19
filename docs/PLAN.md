@@ -7,8 +7,8 @@ screen and save the run for review.
 **Phase 5** uses one CUDA vision pipeline for live capture and replay on
 the RTX 4090. The [predictive controller](PLAY.md#predictive-planning) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
-opt-in. The [best automatic training score](PLAY.md#training-runs-with-automatic-restart)
-is **353,480 points**, 46,520 short of the Phase 5 target of 400,000–500,000.
+opt-in. The [best automatic training score](PLAY.md#rush-mode-training-results)
+is **487,210 points**, within the Phase 5 target of 400,000–500,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -250,8 +250,8 @@ points twice when estimating its future value.
 **Target milestone** — 400,000–500,000 points.
 
 The [first Phase 5 training attempt](PLAY.md#phase-5-training-result)
-scored 241,810. The subsequent obstacle correction has passed replay
-checks and awaits live validation.
+scored 241,810. Two of the five [Rush Mode training runs](PLAY.md#rush-mode-training-results)
+exceeded 400,000. The best fell 12,790 points short of 500,000.
 
 ### Phase 6 — High-score optimization
 

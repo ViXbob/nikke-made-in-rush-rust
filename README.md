@@ -53,6 +53,7 @@ frames or reads Space.
 | Check decisions on recordings, preview live or arm automatic play | [Play](docs/PLAY.md) |
 | Inspect live detections, input timing and outcomes | [Per-frame annotations](docs/PLAY.md#per-frame-annotations) |
 | Save short gameplay clips around HP drops or gains | [Damage and healing clips](docs/PLAY.md#damage-clips) |
+| Inspect individual 960 × 740 frames from live play | [Full-frame detector regression](docs/PLAY.md#full-frame-detector-regression) |
 | Predict a landing or repeat the two-run calibration | [Physics](docs/PHYSICS.md) |
 | Find the source, run tests or check local recordings | [Development](docs/DEVELOPMENT.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |

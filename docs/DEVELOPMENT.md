@@ -109,7 +109,7 @@ the file.
 
 ## Local recordings
 
-The full suite uses the four recordings below and training runs 10, 12, 13 and 16.
+The full suite uses the four recordings below and the live fixtures listed here.
 All recordings stay local and are excluded from Git.
 
 ```powershell
@@ -164,6 +164,13 @@ during a rotating descent. The regression uses the two CSVs per run and
 `run-03/healing-004256.rush`. It checks the entire approach, the
 recovered pose and the proposed transfer. The old footage contains
 no corresponding hook, so each hold must end without a retry.
+
+The three attempts under `recordings/live-22/` need their CSVs and
+`run-01/ending-003727.rush`, `run-02/ending-006510.rush` and
+`run-03/ending-006662.rush`. The tests check the 37 px platform step,
+two Rush entrances, the closing transfer at 6611 and the first shot
+at 6745. The original player missed both shots. Replay verifies the
+decisions but cannot show how the game would have responded.
 
 ```powershell
 cargo test --release --locked control::transfer_tests:: -- --ignored

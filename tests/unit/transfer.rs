@@ -6,6 +6,22 @@ use crate::vision::{Detector, Input, Mark, kind};
 use anyhow::Result;
 use std::{fs, path::Path};
 
+// These old runs stayed on the floor during Rush. Preserve every other
+// recorded action in the unchanged range and check each new tap exactly.
+fn rush_taps(dir: &Path) -> &'static [(usize, usize)] {
+    match dir.to_str().unwrap() {
+        "recordings/live-16/run-01" => &[(2068, 2075), (5330, 5337)],
+        "recordings/live-18/run-01" => &[(6287, 6293)],
+        "recordings/live-18/run-02" => &[(4485, 4492), (6512, 6518)],
+        "recordings/live-19/run-02" => &[(3991, 3998)],
+        "recordings/live-21/run-02" => &[(4266, 4273), (6726, 6732)],
+        "recordings/live-21/run-03" => &[(3112, 3118)],
+        "recordings/live-22/run-02" => &[(3278, 3285)],
+        "recordings/live-22/run-03" => &[(5773, 5780)],
+        _ => &[],
+    }
+}
+
 fn replay_observations(
     dir: &Path,
     file: Option<&str>,
@@ -74,7 +90,18 @@ fn replay_observations(
             gpu.detect(Input::Replay(pixels), None)?
         };
         let d = controller.step(&scene, capture, observed, field("focused") == "true");
-        if unchanged.contains(&i) {
+        if let Some(&(start, end)) = rush_taps(dir).iter().find(|&&(a, b)| (a..=b).contains(&i)) {
+            assert!(d.rush && field("action") == "Wait");
+            let expected = if i == start {
+                assert!(d.frame.face.is_some() && d.frame.support.is_some());
+                (Action::Jump, "rush-lane")
+            } else if i == end {
+                (Action::Release, "tap-complete")
+            } else {
+                (Action::Hold, "jump-tap")
+            };
+            assert_eq!((d.action, d.reason), expected, "Rush frame {i}");
+        } else if unchanged.contains(&i) {
             assert_eq!(format!("{:?}", d.action), field("action"), "frame {i}");
         }
         if i >= start {
@@ -86,6 +113,48 @@ fn replay_observations(
         assert!(clip.next(None)?.is_none());
     }
     assert!(controller.flight.held.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires live-22 observations, three ending clips and CUDA"]
+fn repeated_coin_grid_and_both_closing_chandelier_windows() -> Result<()> {
+    for (run, file, start, len, unchanged) in [
+        (1, "ending-003727.rush", 3727, 118, 0..3844),
+        (2, "ending-006510.rush", 6510, 121, 6529..6611),
+        (3, "ending-006662.rush", 6662, 120, 5480..6745),
+    ] {
+        let dir = format!("recordings/live-22/run-{run:02}");
+        let mut checked = false;
+        replay_observations(
+            Path::new(&dir),
+            Some(file),
+            start,
+            len,
+            unchanged,
+            |i, _, d| match (run, i) {
+                (1, 3843) => assert_eq!(d.frame.motion.step, Some(37)),
+                (1, 3844) => {
+                    assert_ne!(d.reason, "stationary");
+                    checked = true;
+                }
+                (2, 6611) => {
+                    assert_eq!(d.anchor, Some(633));
+                    assert_eq!((d.action, d.reason), (Action::Transfer, "closing-transfer"));
+                    checked = true;
+                }
+                (3, 6744) => assert_eq!(d.action, Action::Wait),
+                (3, 6745) => {
+                    assert_eq!(d.anchor, Some(406));
+                    assert_eq!(d.action, Action::Grapple);
+                    checked = true;
+                }
+                _ if checked => assert!(!d.action.press(), "retry in run {run} at {i}"),
+                _ => {}
+            },
+        )?;
+        assert!(checked);
+    }
     Ok(())
 }
 

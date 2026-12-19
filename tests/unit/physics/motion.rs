@@ -10,6 +10,21 @@ fn mark(kind: i32, x: i32) -> Mark {
 }
 
 #[test]
+fn a_long_platform_step_breaks_a_repeated_coin_grid() {
+    let row = |x| [mark(FLOOR, x), mark(SILVER, x + 10), mark(SILVER, x + 48)];
+    let (old, new) = (row(484), row(447));
+    assert_eq!(shift(&old[1..], &new[1..]), Some(0));
+    assert_eq!(shift(&old, &new), Some(37));
+    assert_eq!(shift(&new, &new), Some(0));
+    let mut scroll = Scroll::default();
+    scroll.update(&old, 0.);
+    assert_eq!(scroll.update(&new, 0.016).step, None);
+    assert_eq!(scroll.update(&row(410), 0.050).step, Some(37));
+    assert_eq!(scroll.update(&row(410), 0.066).step, Some(0));
+    assert_eq!(scroll.update(&row(373), 0.083).step, Some(37));
+}
+
+#[test]
 fn refuses_magnet_motion_when_an_anchor_is_visible() {
     let old = [mark(ANCHOR, 511), mark(GOLD, 460), mark(GOLD, 498)];
     let new = [mark(ANCHOR, 500), mark(GOLD, 433), mark(GOLD, 471)];
