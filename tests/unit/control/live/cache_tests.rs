@@ -54,6 +54,29 @@ fn round_trip_keeps_clocks_hud_edges_and_ordered_observations() {
 }
 
 #[test]
+fn decision_replay_requires_both_original_clocks_and_a_complete_scene() -> Result<()> {
+    let scene = Scene::fixture(&[]);
+    let sample = Sample {
+        timestamp_us: 20,
+        observed_us: 25,
+        ..Sample::default()
+    };
+    let mut bytes = Vec::new();
+    encode(&mut bytes, 20, 25, &scene);
+    assert_eq!(for_sample(&mut bytes.as_slice(), &sample)?, scene);
+    for (t, o) in [(20, 26), (21, 25)] {
+        let mismatch = Sample {
+            timestamp_us: t,
+            observed_us: o,
+            ..Sample::default()
+        };
+        assert!(for_sample(&mut bytes.as_slice(), &mismatch).is_err());
+    }
+    assert!(for_sample(&mut &bytes[..bytes.len() - 1], &sample).is_err());
+    Ok(())
+}
+
+#[test]
 fn stale_corrupt_or_incomplete_cache_cannot_replace_an_archive() -> Result<()> {
     let dir = PathBuf::from(format!("target/test-scenes-{}", std::process::id()));
     fs::create_dir(&dir)?;
@@ -67,12 +90,16 @@ fn stale_corrupt_or_incomplete_cache_cannot_replace_an_archive() -> Result<()> {
     encode(&mut data, 10, 12, &Scene::fixture(&[]));
     cache.store(&data)?;
     assert_eq!(cache.load().as_deref(), Some(&data[..]));
+    // CLI replays share the same cache without requiring a regression manifest.
+    let offline = Cache::for_replay(&source, &path)?;
+    assert_eq!(offline.load().as_deref(), Some(&data[..]));
     assert!(cache.store(&data[..8]).is_err());
     assert_eq!(cache.load().unwrap(), data);
     let mut bad = fs::read(&path)?;
     bad[12] ^= 1;
     fs::write(&path, &bad)?;
     assert!(cache.load().is_none());
+    assert!(offline.load().is_none());
     fs::write(&path, &bad[..7])?;
     assert!(cache.load().is_none());
     cache.store(&data)?;

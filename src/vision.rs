@@ -1,3 +1,5 @@
+pub(crate) mod cache;
+
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 

@@ -5,6 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 use anyhow::{Context, Result, ensure};
 use zstd::bulk::{Compressor, Decompressor};
 
+#[cfg(target_arch = "x86_64")]
+mod sse2;
+
 const INTERVAL: usize = 60;
 const KEY: u8 = b'K';
 const DELTA: u8 = b'D';
@@ -54,10 +57,16 @@ impl Encoder {
 
         // Subtract green's change from red and blue to decorrelate the channels.
         // All four planes use reversible arithmetic modulo 256, including alpha.
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: all x86-64 targets support SSE2.
+        let start = unsafe { sse2::encode(rgba, &self.previous, &mut self.residuals) };
+        #[cfg(not(target_arch = "x86_64"))]
+        let start = 0;
         let [g, r, b, a] = planes(&mut self.residuals);
         let (current, _) = rgba.as_chunks::<4>();
         let (previous, _) = self.previous.as_chunks::<4>();
-        for (i, (cur, prev)) in current.iter().zip(previous).enumerate() {
+        for i in start..current.len() {
+            let (cur, prev) = (&current[i], &previous[i]);
             let dg = cur[1].wrapping_sub(prev[1]);
             g[i] = dg;
             r[i] = cur[0].wrapping_sub(prev[0]).wrapping_sub(dg);
@@ -102,9 +111,14 @@ impl Decoder {
             .zstd
             .decompress_to_buffer(block, &mut self.residuals[..])?;
         ensure!(bytes == self.residuals.len(), "incomplete RGBA residuals");
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: all x86-64 targets support SSE2.
+        let start = unsafe { sse2::decode(&mut self.residuals, &mut self.previous) };
+        #[cfg(not(target_arch = "x86_64"))]
+        let start = 0;
         let [g, r, b, a] = planes(&mut self.residuals);
         let (pixels, _) = self.previous.as_chunks_mut::<4>();
-        for (i, px) in pixels.iter_mut().enumerate() {
+        for (i, px) in pixels.iter_mut().enumerate().skip(start) {
             px[0] = px[0].wrapping_add(r[i]).wrapping_add(g[i]);
             px[1] = px[1].wrapping_add(g[i]);
             px[2] = px[2].wrapping_add(b[i]).wrapping_add(g[i]);

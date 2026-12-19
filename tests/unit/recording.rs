@@ -95,6 +95,51 @@ fn v3_stores_green_relative_planes_in_one_zstd_block() -> Result<()> {
 }
 
 #[test]
+fn v3_plane_transform_matches_scalar_bytes_across_block_boundaries() -> Result<()> {
+    for count in [1, 15, 16, 17, 31, 32, 33, 127, 128, 129, 713] {
+        let mut writer = delta::Encoder::new(count * 4)?;
+        let mut reader = delta::Decoder::new(count * 4)?;
+        let mut previous = vec![0u8; count * 4];
+        for i in 0..=62 {
+            if i % 60 == 0 {
+                previous.fill(0);
+            }
+            let rgba: Vec<_> = (0..count * 4)
+                .map(|k| (k * 137 + k / 3 * 91 + i * (k * 19 + 47)) as u8)
+                .collect();
+            let mut expected = vec![0; count * 4];
+            for p in 0..count {
+                let change = |channel: usize| {
+                    let j = 4 * p + channel;
+                    rgba[j].wrapping_sub(previous[j])
+                };
+                expected[p] = change(1);
+                expected[count + p] = change(0).wrapping_sub(change(1));
+                expected[2 * count + p] = change(2).wrapping_sub(change(1));
+                expected[3 * count + p] = change(3);
+            }
+            let packet = writer.encode(&rgba)?;
+            assert_eq!(packet[0], if i % 60 == 0 { b'K' } else { b'D' });
+            assert_eq!(
+                zstd::bulk::decompress(&packet[1..], expected.len())?,
+                expected
+            );
+            let mut decoded = vec![0; rgba.len()];
+            let mut block = vec![0; packet.len()];
+            reader.read_frame(
+                &mut Cursor::new(packet),
+                packet.len(),
+                &mut block,
+                Some(&mut decoded),
+            )?;
+            assert_eq!(decoded, rgba, "{count} pixels at frame {i}");
+            previous = rgba;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn v3_wraps_all_channels_retains_repeats_and_resumes_after_skips() -> Result<()> {
     let (_, mut packet) = example();
     packet.sample.changes.clear();

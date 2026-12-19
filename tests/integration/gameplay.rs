@@ -5,11 +5,15 @@ use rush::recording::Replay;
 use rush::vision::{Detector, Input, Scene, kind::*};
 use std::path::Path;
 
-fn inspect(run: usize, frames: &[usize], mut check: impl FnMut(usize, &Scene)) -> Result<()> {
+fn inspect(
+    gpu: &mut Detector,
+    run: usize,
+    frames: &[usize],
+    mut check: impl FnMut(usize, &Scene),
+) -> Result<()> {
     let path = format!("recordings/live-32/run-{run:02}/frames.rush");
     let mut archive = Replay::open(Path::new(&path))?;
     assert_eq!(archive.format.size, SIZE);
-    let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![0; SIZE.bytes()];
     let mut next = 0;
     for &i in frames {
@@ -33,7 +37,8 @@ fn inspect(run: usize, frames: &[usize], mut check: impl FnMut(usize, &Scene)) -
 #[test]
 #[ignore = "requires live-32 archives and CUDA"]
 fn labeled_gameplay_frames() -> Result<()> {
-    inspect(2, &[3124, 3190], |i, s| {
+    let mut gpu = Detector::new(SIZE, None)?;
+    inspect(&mut gpu, 2, &[3124, 3190], |i, s| {
         assert_eq!(s.hp, -1);
         if i == 3124 {
             assert_eq!(s.rush, 21);
@@ -45,7 +50,7 @@ fn labeled_gameplay_frames() -> Result<()> {
             span(s, FLOOR, 209, 751);
         }
     })?;
-    inspect(4, &[6342, 6376, 6394], |i, s| match i {
+    inspect(&mut gpu, 4, &[6342, 6376, 6394], |i, s| match i {
         6342 => {
             span(s, GAP, 210, 750);
             point(s, HOOK, 223, 289, 1);
@@ -66,6 +71,7 @@ fn labeled_gameplay_frames() -> Result<()> {
         _ => unreachable!(),
     })?;
     inspect(
+        &mut gpu,
         5,
         &[2, 575, 601, 2220, 2230, 2271, 8380, 8395, 8815, 10367],
         |i, s| {

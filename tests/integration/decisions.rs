@@ -21,10 +21,18 @@ fn decision_replays() -> Result<()> {
         redacted.push_str(",unused\n");
     }
     fs::write(&focus, &redacted)?;
+    let fresh = std::env::var("RUSH_REPLAY_MODE").as_deref() == Ok("fresh");
     let replay = || {
-        Command::new(env!("CARGO_BIN_EXE_rush"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rush"));
+        command.arg("replay");
+        if !fresh {
+            command.args([
+                "--scene-cache",
+                "recordings/.cache/live-scenes/live-32-run-02.zst",
+            ]);
+        }
+        command
             .args([
-                "replay",
                 &format!("{RUN}/frames.rush"),
                 "--phase55",
                 "--focus-log",
@@ -43,6 +51,12 @@ fn decision_replays() -> Result<()> {
         String::from_utf8_lossy(&result.stderr)
     );
     let summary = String::from_utf8(result.stdout)?;
+    let cached = summary.contains("Replaying cached CUDA scenes");
+    assert!(summary.contains("Replayed 6587 frames"), "{summary}");
+    assert_eq!(summary.contains("Replay CUDA p99"), !cached, "{summary}");
+    if fresh {
+        assert!(!cached, "fresh replay unexpectedly used the cache");
+    }
     assert!(
         summary.contains("Controller p99:") && summary.contains("held at end: false"),
         "{summary}"

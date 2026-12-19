@@ -91,47 +91,62 @@ fn round_trip(frames: Range<usize>) -> Result<()> {
         assert!(after > 1u64 << 32 && after < ORIGINAL_LZ4_BYTES);
     }
     check_encoding(&output, count)?;
-    let mut source = open_at(frames.start)?;
-    let mut replay = Replay::open(&output)?;
-    let mut selected = Replay::open(&output)?;
-    assert_eq!(replay.format, format);
-    assert_eq!(selected.format, format);
-    let mut expected = vec![0; bytes];
-    let mut actual = vec![0; bytes];
-    for (i, original) in frames.enumerate() {
-        let sample = source.next(Some(&mut expected))?.context("short source")?;
-        assert_eq!(
-            replay.next(Some(&mut actual))?.as_ref(),
-            Some(&sample),
-            "sample {original}"
-        );
-        assert!(
-            actual == expected,
-            "RGBA mismatch at source frame {original}"
-        );
-        // Exercise repeats, keyframe boundaries, late offsets and the last sample.
-        let select = matches!(i,0 | 5 | 59..=61 | 119..=121 | 179..=181 | 239..=241
-            | 3298 | 6736 | 9457 | 9458 | 10579)
-            || i + 1 == count;
-        if select {
-            actual.fill(0);
+    // Decode the two output streams in parallel with the source. Only a
+    // bounded number of comparison packets need to be resident at once.
+    std::thread::scope(|scope| -> Result<()> {
+        let read_back = |sparse: bool| -> Result<_> {
+            let mut replay = Replay::open(&output)?;
+            assert_eq!(replay.format, format);
+            // A sparse read near the end of a group decodes its predecessors.
+            // Let that reader run ahead using mostly metadata-only entries.
+            let (send, receive) = std::sync::mpsc::sync_channel(if sparse { GROUP * 2 } else { 4 });
+            let reader = scope.spawn(move || -> Result<()> {
+                for i in 0..count {
+                    let select = !sparse || select_frame(i, count);
+                    let mut pixels = select.then(|| vec![0; bytes]);
+                    let sample = replay
+                        .next(pixels.as_deref_mut())?
+                        .context("short output")?;
+                    if send.send((sample, pixels)).is_err() {
+                        return Ok(());
+                    }
+                }
+                assert!(replay.next(None)?.is_none());
+                Ok(())
+            });
+            Ok((receive, reader))
+        };
+        let (sequential, first) = read_back(false)?;
+        let (sparse, second) = read_back(true)?;
+        let mut source = open_at(frames.start)?;
+        let mut expected = vec![0; bytes];
+        for (i, original) in frames.enumerate() {
+            let sample = source.next(Some(&mut expected))?.context("short source")?;
+            let (actual, pixels) = sequential.recv()?;
+            assert_eq!(actual, sample, "sample {original}");
+            assert!(
+                pixels.as_ref() == Some(&expected),
+                "RGBA mismatch at source frame {original}"
+            );
+            let (actual, pixels) = sparse.recv()?;
+            assert_eq!(
+                actual, sample,
+                "skipped metadata at source frame {original}"
+            );
+            if select_frame(i, count) {
+                assert!(
+                    pixels.as_ref() == Some(&expected),
+                    "selected frame {original}"
+                );
+            }
         }
-        let sparse = selected.next(select.then_some(&mut actual))?;
-        assert_eq!(
-            sparse,
-            Some(sample),
-            "skipped metadata at source frame {original}"
-        );
-        if select {
-            assert!(actual == expected, "selected frame {original}");
+        if full {
+            assert!(source.next(None)?.is_none());
         }
-    }
-    if full {
-        assert!(source.next(None)?.is_none());
-    }
-    assert!(replay.next(None)?.is_none());
-    assert!(selected.next(None)?.is_none());
-    drop((replay, selected));
+        first.join().unwrap()?;
+        second.join().unwrap()?;
+        Ok(())
+    })?;
     drop(scratch);
     assert!(!output.parent().unwrap().try_exists()?);
     println!(
@@ -140,6 +155,14 @@ fn round_trip(frames: Range<usize>) -> Result<()> {
         start.elapsed()
     );
     Ok(())
+}
+
+// Exercise repeats, keyframe boundaries, late offsets and the last sample.
+fn select_frame(i: usize, count: usize) -> bool {
+    matches!(
+        i,
+        0 | 5 | 59..=61 | 119..=121 | 179..=181 | 239..=241 | 3298 | 6736 | 9457 | 9458 | 10579
+    ) || i + 1 == count
 }
 
 // Check the actual wire tags as well as the pixels. A writer emitting only

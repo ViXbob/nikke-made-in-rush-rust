@@ -14,7 +14,7 @@ use super::{KeyStats, p99};
 use crate::recording::{self, Replay};
 use crate::tracking::Tracker;
 use crate::view::{Info, Viewer};
-use crate::vision::{Detector, Input, kind};
+use crate::vision::{Detector, Input, cache, kind};
 
 #[derive(Args)]
 pub struct ReplayOptions {
@@ -25,6 +25,15 @@ pub struct ReplayOptions {
     /// Original frames.csv for a live archive. Verify both clocks and read only focus.
     #[arg(long, requires = "decisions", value_name = "CSV")]
     focus_log: Option<PathBuf>,
+    /// Read matching cached CUDA scenes for offline decision replay. Misses use fresh CUDA.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["decisions", "focus_log"],
+        conflicts_with_all = ["frame", "png", "step", "realtime", "verify",
+            "verify_scene", "detections", "annotated", "preview", "csv"]
+    )]
+    scene_cache: Option<PathBuf>,
     /// Save beliefs and risks. With --phase55 also compare a Phase 5 shadow controller.
     #[arg(long, requires = "decisions", value_name = "CSV")]
     diagnostics: Option<PathBuf>,
@@ -66,7 +75,22 @@ pub struct ReplayOptions {
 pub fn run(options: ReplayOptions) -> Result<()> {
     let mut file = Replay::open(&options.file)?;
     let size = file.format.size;
-    let mut detector = Detector::new(size, None)?;
+    let cache = options
+        .scene_cache
+        .as_deref()
+        .map(|path| cache::Cache::for_replay(&options.file, path))
+        .transpose()?;
+    let scenes = cache.as_ref().and_then(cache::Cache::load);
+    let mut cached = scenes.as_deref();
+    let mut detector = if cached.is_some() {
+        println!("Replaying cached CUDA scenes with original frame metadata.");
+        None
+    } else {
+        if cache.is_some() {
+            eprintln!("Scene cache unavailable or stale, running CUDA.");
+        }
+        Some(Detector::new(size, None)?)
+    };
     if let Some(path) = &options.annotated {
         let ext = if options.frame.is_some() {
             "png"
@@ -89,7 +113,11 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         .then(|| Viewer::new(options.preview, movie))
         .transpose()?;
     let mut recording_start = None;
-    let mut rgba = vec![0; size.bytes()];
+    let mut rgba = if cached.is_some() {
+        Vec::new()
+    } else {
+        vec![0; size.bytes()]
+    };
     let mut tracker = Tracker::default();
     let mut timings = Vec::new();
     let mut coverage = [0usize; kind::KIND_COUNT];
@@ -106,7 +134,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
     loop {
         let select = options.frame.is_none_or(|n| n == index);
         let Some(sample) = file
-            .next(select.then_some(&mut rgba))
+            .next((select && cached.is_none()).then_some(&mut rgba))
             .with_context(|| format!("read frame {index}"))?
         else {
             break;
@@ -125,21 +153,28 @@ pub fn run(options: ReplayOptions) -> Result<()> {
             );
             thread::sleep(Duration::from_micros(offset).saturating_sub(start.elapsed()));
         }
-        let before = Instant::now();
-        let scene = detector.detect(Input::Replay(&rgba), None)?;
-        if checked > 0 {
-            timings.push(before.elapsed().as_micros() as u64);
-        }
-        if options.verify_scene {
-            ensure!(
-                scene.overflow == 0,
-                "detection buffer full in frame {index}"
-            );
-            ensure!(
-                scene == detector.detect(Input::Replay(&rgba), None)?,
-                "CUDA scene changed on repeat at frame {index}"
-            );
-        }
+        let scene = if let Some(bytes) = &mut cached {
+            cache::for_sample(bytes, &sample)
+                .with_context(|| format!("scene cache frame {index}"))?
+        } else {
+            let detector = detector.as_mut().context("missing replay detector")?;
+            let before = Instant::now();
+            let scene = detector.detect(Input::Replay(&rgba), None)?;
+            if checked > 0 {
+                timings.push(before.elapsed().as_micros() as u64);
+            }
+            if options.verify_scene {
+                ensure!(
+                    scene.overflow == 0,
+                    "detection buffer full in frame {index}"
+                );
+                ensure!(
+                    scene == detector.detect(Input::Replay(&rgba), None)?,
+                    "CUDA scene changed on repeat at frame {index}"
+                );
+            }
+            scene
+        };
         tracker.update(&scene, size, sample.timestamp_us);
         let decision = decisions
             .as_mut()
@@ -177,6 +212,10 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         }
         index += 1;
     }
+    if let (Some(cache), Some(rest)) = (cache, cached) {
+        ensure!(rest.is_empty(), "extra cached scenes after archive EOF");
+        cache.check_source(&options.file)?;
+    }
     output.finish()?;
     if let Some(log) = decisions {
         log.finish()?;
@@ -205,10 +244,12 @@ pub fn run(options: ReplayOptions) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        println!(
-            "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
-            p99(timings)
-        );
+        if !timings.is_empty() {
+            println!(
+                "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
+                p99(timings)
+            );
+        }
     }
     if options.verify_scene {
         println!("Identical CUDA scene results on both passes of {checked} frames.");

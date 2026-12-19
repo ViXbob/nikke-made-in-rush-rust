@@ -1,16 +1,17 @@
-//! Disposable cache for the expensive archive -> normalized CUDA scene step.
-//! Focus, recorded actions, expectations and controller state always stay outside.
-use crate::vision::{Edge, Mark, Scene};
-use anyhow::{Result, ensure};
+//! Offline replay of the normalized scenes produced by the regression suite.
+//! Only tests write cache files. No focus, actions or controller state are cached.
+use super::{Edge, Mark, Scene};
+use crate::recording::Sample;
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Write,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
-#[path = "cache_tests.rs"]
+#[cfg(test)]
+#[path = "../../tests/unit/control/live/cache_tests.rs"]
 mod tests;
 
 fn fingerprint(value: impl Hash) -> u64 {
@@ -24,13 +25,14 @@ fn fingerprint(value: impl Hash) -> u64 {
 static PIPELINE: LazyLock<u64> = LazyLock::new(|| {
     let inputs: &[&[u8]] = &[
         include_bytes!(concat!(env!("OUT_DIR"), "/terrain.ptx")),
-        include_bytes!("../../../../native/interop.cpp"),
-        include_bytes!("../../../../kernels/terrain.h"),
-        include_bytes!("../../../../src/vision.rs"),
-        include_bytes!("../../../../src/recording.rs"),
-        include_bytes!("../../../../src/recording/delta.rs"),
-        include_bytes!("../../../../build.rs"),
-        include_bytes!("../../../../Cargo.lock"),
+        include_bytes!("../../native/interop.cpp"),
+        include_bytes!("../../kernels/terrain.h"),
+        include_bytes!("../vision.rs"),
+        include_bytes!("../recording.rs"),
+        include_bytes!("../recording/delta.rs"),
+        include_bytes!("../recording/delta/sse2.rs"),
+        include_bytes!("../../build.rs"),
+        include_bytes!("../../Cargo.lock"),
         include_bytes!("cache.rs"),
     ];
     fingerprint(inputs)
@@ -47,14 +49,25 @@ fn identity(archive: &Path) -> Result<u64> {
     )))
 }
 
-pub(super) struct Cache {
+pub(crate) struct Cache {
     path: PathBuf,
     key: u64,
-    bytes: usize,
+    // The test manifest has an exact size. A standalone replay only has
+    // the archive, so bound decompression independently of the cache file.
+    bytes: Option<usize>,
 }
 
 impl Cache {
-    pub(super) fn new(
+    pub(crate) fn for_replay(archive: &Path, path: &Path) -> Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            key: identity(archive)?,
+            bytes: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(
         archive: &Path,
         session: usize,
         run: usize,
@@ -68,12 +81,13 @@ impl Cache {
             key: identity(archive)?,
             // Two u64 clocks, one count, fourteen i32 scene fields and
             // six i32 fields per measured object. No fixed-size unused slots.
-            bytes: frames * (16 + 15 * 4) + objects * 6 * 4,
+            bytes: Some(frames * (16 + 15 * 4) + objects * 6 * 4),
         })
     }
 
-    pub(super) fn load(&self) -> Option<Vec<u8>> {
-        let max = zstd::zstd_safe::compress_bound(self.bytes) + 8;
+    pub(crate) fn load(&self) -> Option<Vec<u8>> {
+        let limit = self.bytes.unwrap_or(64 * 1024 * 1024);
+        let max = zstd::zstd_safe::compress_bound(limit) + 8;
         if fs::metadata(&self.path).ok()?.len() > max as u64 {
             return None;
         }
@@ -84,12 +98,16 @@ impl Cache {
         if u64::from_le_bytes(*tag) != fingerprint((self.key, payload)) {
             return None;
         }
-        let data = zstd::bulk::decompress(payload, self.bytes).ok()?;
-        (data.len() == self.bytes).then_some(data)
+        let data = zstd::bulk::decompress(payload, limit).ok()?;
+        self.bytes
+            .is_none_or(|size| data.len() == size)
+            .then_some(data)
     }
 
-    pub(super) fn store(&self, data: &[u8]) -> Result<()> {
-        ensure!(data.len() == self.bytes, "invalid scene cache length");
+    #[cfg(test)]
+    pub(crate) fn store(&self, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        ensure!(Some(data.len()) == self.bytes, "invalid scene cache length");
         let payload = zstd::bulk::compress(data, 1)?;
         let tag = fingerprint((self.key, payload.as_slice())).to_le_bytes();
         fs::create_dir_all(self.path.parent().unwrap())?;
@@ -109,7 +127,7 @@ impl Cache {
         Ok(result?)
     }
 
-    pub(super) fn check_source(&self, archive: &Path) -> Result<()> {
+    pub(crate) fn check_source(&self, archive: &Path) -> Result<()> {
         ensure!(
             self.key == identity(archive)?,
             "archive changed during replay"
@@ -118,7 +136,8 @@ impl Cache {
     }
 }
 
-pub(super) fn encode(dst: &mut Vec<u8>, capture: u64, observed: u64, s: &Scene) {
+#[cfg(test)]
+pub(crate) fn encode(dst: &mut Vec<u8>, capture: u64, observed: u64, s: &Scene) {
     dst.extend(capture.to_le_bytes());
     dst.extend(observed.to_le_bytes());
     dst.extend((s.objects().len() as u32).to_le_bytes());
@@ -147,7 +166,16 @@ pub(super) fn encode(dst: &mut Vec<u8>, capture: u64, observed: u64, s: &Scene) 
     }
 }
 
-pub(super) fn decode(src: &mut &[u8]) -> Option<(u64, u64, Scene)> {
+pub(crate) fn for_sample(src: &mut &[u8], sample: &Sample) -> Result<Scene> {
+    let (capture, observed, scene) = decode(src).context("missing or malformed cached scene")?;
+    ensure!(
+        (capture, observed) == (sample.timestamp_us, sample.observed_us),
+        "scene cache and archive clocks differ"
+    );
+    Ok(scene)
+}
+
+pub(crate) fn decode(src: &mut &[u8]) -> Option<(u64, u64, Scene)> {
     fn take<const N: usize>(src: &mut &[u8]) -> Option<[u8; N]> {
         let (field, rest) = src.split_first_chunk()?;
         *src = rest;
@@ -169,22 +197,25 @@ pub(super) fn decode(src: &mut &[u8]) -> Option<(u64, u64, Scene)> {
             quality: next()?,
         };
     }
-    let mut s = Scene::fixture(marks);
-    s.edge = Edge {
-        left: next()?,
-        right: next()?,
-        y: next()?,
-        support: next()?,
+    let s = Scene {
+        edge: Edge {
+            left: next()?,
+            right: next()?,
+            y: next()?,
+            support: next()?,
+        },
+        hp: next()?,
+        rush: next()?,
+        fragments: next()?,
+        metres: next()?,
+        gold: next()?,
+        silver: next()?,
+        total_score: next()?,
+        training_restart: next()?,
+        menu: next()?,
+        overflow: next()?,
+        count: count as i32,
+        marks: objects,
     };
-    s.hp = next()?;
-    s.rush = next()?;
-    s.fragments = next()?;
-    s.metres = next()?;
-    s.gold = next()?;
-    s.silver = next()?;
-    s.total_score = next()?;
-    s.training_restart = next()?;
-    s.menu = next()?;
-    s.overflow = next()?;
     Some((capture, observed, s))
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::control::{Action, Controller};
 use crate::recording::{Replay, Sample};
-use crate::vision::{Detector, Input, Mark};
+use crate::vision::{Detector, Input, Mark, cache};
 use std::collections::HashMap;
 
 fn observation(
@@ -257,17 +257,88 @@ fn full_or_closed_queue_is_an_error() {
     assert!(frame().submit(&tx).is_err());
 }
 
+// Each RUSH0003 keyframe begins an independent 60-frame group. Decode
+// groups concurrently but deliver every real packet in recording order.
+// One bounded queue per reader keeps a slow writer from buffering a run.
+fn replay_packets(
+    path: &Path,
+    count: usize,
+    mut consume: impl FnMut(usize, Packet) -> Result<()>,
+) -> Result<()> {
+    const GROUP: usize = 60;
+    const READERS: usize = 6;
+    std::thread::scope(|scope| {
+        let mut queues = Vec::new();
+        for lane in 0..READERS {
+            let (send, receive) = std::sync::mpsc::sync_channel(GROUP);
+            queues.push(receive);
+            scope.spawn(move || {
+                let read = || -> Result<()> {
+                    let mut source = Replay::open(path)?;
+                    assert_eq!(source.format.size, REFERENCE);
+                    for i in 0..count {
+                        if i / GROUP % READERS != lane {
+                            source.next(None)?.context("missing skipped frame")?;
+                            continue;
+                        }
+                        let mut rgba = vec![0; REFERENCE.bytes()];
+                        let sample = source.next(Some(&mut rgba))?.context("missing image")?;
+                        let packet = Packet {
+                            format: source.format,
+                            sample,
+                            rgba,
+                        };
+                        if send.send(Ok(packet)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                };
+                if let Err(err) = read() {
+                    let _ = send.send(Err(err));
+                }
+            });
+        }
+        for i in 0..count {
+            let packet = queues[i / GROUP % READERS].recv()??;
+            consume(i, packet)?;
+        }
+        Ok(())
+    })
+}
+
 #[test]
 #[ignore = "requires live-32 run 5 and CUDA"]
 fn live_annotations_on_recordings() -> Result<()> {
-    // Replay the two first clip events through the actual annotation writer.
+    let started = std::time::Instant::now();
+    // Replay the first two clip events through the actual annotation writer.
     // Feed only the original focus and startup flags, never the saved decisions.
     const COUNT: usize = 2450;
     let source = Path::new("recordings/live-32/run-05");
     let csv = fs::read_to_string(source.join("frames.csv"))?;
-    let mut archive = Replay::open(&source.join("frames.rush"))?;
-    let mut detector = Detector::new(REFERENCE, None)?;
-    let mut pixels = vec![0; REFERENCE.bytes()];
+    let archive = source.join("frames.rush");
+    let cache = cache::Cache::for_replay(
+        &archive,
+        Path::new("recordings/.cache/live-scenes/live-32-run-05.zst"),
+    )?;
+    let data = if std::env::var("RUSH_REPLAY_MODE").as_deref() == Ok("fresh") {
+        None
+    } else {
+        cache.load()
+    };
+    let mut cached = data.as_deref();
+    // When the scenes are cached, let CUDA initialize while the writer
+    // processes the input. Both output impact frames still go through CUDA.
+    let init = std::thread::spawn(|| Detector::new(REFERENCE, None));
+    let mut detector = std::cell::LazyCell::new(|| {
+        init.join()
+            .expect("detector initialization panicked")
+            .expect("initialize the replay detector")
+    });
+    println!(
+        "Processing {COUNT} frames (cached scenes: {})",
+        cached.is_some()
+    );
     let dir = PathBuf::from(format!(
         "recordings/test-live-annotations-{}",
         std::process::id()
@@ -284,21 +355,27 @@ fn live_annotations_on_recordings() -> Result<()> {
     let mut controller = Controller::default();
     let mut counts = Vec::new();
     let mut impacts = HashMap::new();
-    for (i, line) in csv.lines().skip(1).take(COUNT).enumerate() {
+    let mut lines = csv.lines().skip(1);
+    replay_packets(&archive, COUNT, |i, packet| {
+        let line = lines.next().context("missing annotation row")?;
         let fields: Vec<_> = line.split(',').take(6).collect();
-        let sample = archive.next(Some(&mut pixels))?.unwrap();
+        let sample = &packet.sample;
         assert_eq!(
             (i, sample.timestamp_us, sample.observed_us),
             (fields[0].parse()?, fields[1].parse()?, fields[2].parse()?)
         );
-        let scene = detector.detect(Input::Replay(&pixels), None)?;
+        let scene = if let Some(bytes) = &mut cached {
+            cache::for_sample(bytes, sample)?
+        } else {
+            detector.detect(Input::Replay(&packet.rgba), None)?
+        };
         counts.push((
             sample.timestamp_us,
             sample.observed_us,
             scene.objects().len(),
         ));
         if matches!(i, 601 | 2230) {
-            impacts.insert(i, pixels.clone());
+            impacts.insert(i, packet.rgba.clone());
         }
         let mut frame = observation(
             &mut controller,
@@ -309,16 +386,16 @@ fn live_annotations_on_recordings() -> Result<()> {
         );
         frame.starting = fields[5].parse()?;
         if frame.focused && !frame.starting && frame.scene.fragments >= 0 {
-            frame.packet = Some(Packet {
-                format: archive.format,
-                sample,
-                rgba: pixels.clone(),
-            });
+            frame.packet = Some(packet);
         }
         tx.send(frame).expect("writer closed before end of replay");
-    }
+        Ok(())
+    })?;
     drop(tx);
+    println!("Queued {COUNT} frames at {:.2?}", started.elapsed());
     writer.finish()?;
+    println!("Wrote clips at {:.2?}", started.elapsed());
+    cache.check_source(&archive)?;
     assert_eq!(counts.len(), COUNT);
     let frames = fs::read_to_string(dir.join("frames.csv"))?;
     let objects = fs::read_to_string(dir.join("objects.csv"))?;
@@ -343,35 +420,52 @@ fn live_annotations_on_recordings() -> Result<()> {
     let index = dir.join("clips.csv");
     let clips = fs::read_to_string(&index)?;
     let mut events = clips.lines().skip(1);
-    for (name, start, end, hit, before, after) in [
-        ("damage-000601.rush", 566, 691, 601, 97, 87),
-        ("healing-002230.rush", 2194, 2320, 2230, 71, 82),
-    ] {
-        assert_eq!(
-            events.next().unwrap(),
-            format!(
-                "{name},{start},{end},{hit},{},{before},{after}",
-                hit - start
-            )
-        );
-        let file = dir.join(name);
-        let mut clip = Replay::open(&file)?;
-        for (i, &(capture, observed, _)) in counts.iter().enumerate().take(end + 1).skip(start) {
-            let sample = clip.next(Some(&mut pixels))?.unwrap();
+    // Each clip has its own decoder. Check every output sample and return
+    // the impact pixels to the same detector for the independent HP check.
+    std::thread::scope(|scope| -> Result<()> {
+        let mut checks = Vec::new();
+        for (name, start, end, hit, before, after) in [
+            ("damage-000601.rush", 566, 691, 601, 97, 87),
+            ("healing-002230.rush", 2194, 2320, 2230, 71, 82),
+        ] {
             assert_eq!(
-                (sample.timestamp_us, sample.observed_us),
-                (capture, observed)
+                events.next().unwrap(),
+                format!(
+                    "{name},{start},{end},{hit},{},{before},{after}",
+                    hit - start
+                )
             );
-            assert!(sample.space.is_none() && sample.changes.is_empty());
-            if i == hit {
-                assert_eq!(&pixels, &impacts[&i]);
-                assert_eq!(detector.detect(Input::Replay(&pixels), None)?.hp, after);
-            }
+            let file = dir.join(name);
+            let times = &counts[start..=end];
+            let check = scope.spawn(move || -> Result<Vec<u8>> {
+                let mut clip = Replay::open(&file)?;
+                let mut pixels = vec![0; REFERENCE.bytes()];
+                let mut impact = None;
+                for (offset, &(capture, observed, _)) in times.iter().enumerate() {
+                    let sample = clip.next(Some(&mut pixels))?.context("short clip")?;
+                    assert_eq!(
+                        (sample.timestamp_us, sample.observed_us),
+                        (capture, observed)
+                    );
+                    assert!(sample.space.is_none() && sample.changes.is_empty());
+                    if start + offset == hit {
+                        impact = Some(pixels.clone());
+                    }
+                }
+                assert!(clip.next(None)?.is_none());
+                drop(clip);
+                fs::remove_file(file)?;
+                impact.context("missing impact frame")
+            });
+            checks.push((hit, after, check));
         }
-        assert!(clip.next(None)?.is_none());
-        drop(clip);
-        fs::remove_file(file)?;
-    }
+        for (hit, after, check) in checks {
+            let pixels = check.join().unwrap()?;
+            assert!(pixels == impacts[&hit], "impact pixels differ at {hit}");
+            assert_eq!(detector.detect(Input::Replay(&pixels), None)?.hp, after);
+        }
+        Ok(())
+    })?;
     assert!(events.next().is_none());
     fs::remove_file(index)?;
     let ending = fs::read_dir(&dir)?

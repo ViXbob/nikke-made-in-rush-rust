@@ -2,12 +2,10 @@
 //! detections and the recorded focus flag. Actions are checked after stepping.
 use super::*;
 use crate::recording::Replay;
-use crate::vision::{Detector, Input};
+use crate::vision::{Detector, Input, cache};
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 
-#[path = "live/cache.rs"]
-mod cache;
 #[path = "live/expectations.rs"]
 mod expectations;
 #[path = "phase55.rs"]
