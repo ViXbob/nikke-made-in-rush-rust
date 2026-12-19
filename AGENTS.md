@@ -23,7 +23,7 @@ runs** from live-23 through live-32, with 375,651 frames. The routine
 suite includes those replays and a 300-frame archive round trip.
 
 ```powershell
-cargo test --release --locked -- --include-ignored --test-threads=5
+cargo test --release --locked -- --include-ignored --test-threads=10
 ```
 
 For recording, codec or archive changes, also run the
@@ -41,8 +41,11 @@ For controller changes, replay all 44 runs with
 cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture
 ```
 
-The [test-only scene cache](docs/FIXTURES.md#scene-cache) reuses CUDA
-detections across controller edits. Both policies run on every frame.
+The [offline scene cache](docs/FIXTURES.md#scene-cache) reuses CUDA
+detections across controller edits, CLI decision tests and annotation
+tests. Both policies run on every frame in the 44-run regression.
+On a cold checkout, build the cache with the 44-run command first.
+Use five or fewer workers for a fresh CUDA pass.
 Use `RUSH_REPLAY_MODE=fresh` to recheck pixels and CUDA end to end,
 including after GPU or driver changes. Every attempt still needs its
 original `frames.rush` and `frames.csv`.

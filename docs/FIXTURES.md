@@ -18,12 +18,11 @@ The default release suite works without a `recordings/` directory.
 | Default tests, including the fixture inventory | `cargo test --release --locked` |
 | All 44 runs for controller iteration | `cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture` |
 | One session, for example live-32 | `cargo test --release --locked --lib control::live_runs::live_32 -- --ignored --exact --nocapture` |
-| Routine suite with all 44 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=5` |
+| Routine suite with warm scenes, all 44 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
 
 Use the all-44 command for controller development. The routine suite
-also exercises the archive writer, clip exporter and CLI. These checks
-process pixels even when all controller scenes are cached. For codec
-changes, also run the [deep archive test](#archive-round-trips).
+also exercises the archive writer, clip exporter, CLI and labeled CUDA
+frames. For codec changes, also run the [deep archive test](#archive-round-trips).
 
 There are ten independent session tests. Each processes its attempts
 in order. With all scenes cached on the RTX 4090 workstation, three
@@ -40,12 +39,13 @@ The default `RUSH_REPLAY_MODE=auto` checks each run independently.
 With `--nocapture`, each attempt reports `fresh CUDA` or `cached scenes`.
 On a miss the runner decodes every image, runs CUDA, checks the frame
 sequence and saves normalized scenes and both timestamps. The
-[test-only cache](../tests/unit/control/live/cache.rs) uses one compressed
+[offline scene cache](../src/vision/cache.rs) uses one compressed
 file per attempt in `recordings/.cache/live-scenes/`. The 44 entries
 use about 29 MB. Git ignores them.
-The original game recordings stay untouched.
+Only the 44-run test harness writes these files. The original game
+recordings stay untouched.
 
-On a hit, the runner opens the archive and checks its layout. It uses
+On a hit, the controller regression opens the archive and checks its layout. It uses
 the saved scenes instead of decoding the pixel stream. It always reads
 the original `frames.csv`, checks both clocks and replays both controllers
 from scratch. It never caches focus, actions, controller state or test
@@ -56,6 +56,14 @@ creation times, the compiled CUDA PTX, detector and decoder sources,
 native bridge, build inputs and cache format. A missing, truncated,
 corrupt or stale entry triggers a new CUDA pass for that run. A missing
 archive or CSV still fails the test. Cache files are disposable.
+
+The CLI decision and annotation tests reuse the corresponding run's
+scenes when available. To populate a new workspace, run the all-44
+command first. These two tests also work on their own without a cache,
+using fresh CUDA at the cost of a longer runtime. For an uncached check
+of all three paths, set `RUSH_REPLAY_MODE=fresh` and run the routine
+suite. The standalone [offline CLI](PLAY.md#phase-55-replay-and-diagnostics)
+reads a cache only when given `--scene-cache FILE`.
 
 Use a **fresh pass** to verify all original pixels, after a GPU or driver
 change, or if an archive might have been replaced while preserving its
@@ -129,17 +137,23 @@ frame checks together. Keep the gameplay score rule in [AGENTS.md](../AGENTS.md)
 
 ## Supplementary checks
 
-- [CLI decision replay](../tests/integration/decisions.rs) uses live-32
-  run 02. It strips action and key columns from the focus input, checks
-  plans and diagnostics, and rejects a mismatched clock.
+- [CLI decision replay](../tests/integration/decisions.rs) uses all
+  6,587 frames of live-32 run 02. It strips action and key columns from
+  the focus input, checks plans, actions, input balance and diagnostics,
+  and rejects a mismatched clock. Even on a cache hit the CLI reads the
+  original sample metadata and checks both clocks against every scene.
 - [Labeled images and results](../tests/integration/gameplay.rs) use
   live-32 frames and three local cards under `recordings/live-28/analysis/`.
   Keep `run-02/result-before-start.png`, `run-03/result-before-start.png`
   and `result.png`. The test covers NEW RECORD, incomplete cards and a
   covered Restart label.
-- [Live annotation export](../tests/unit/session/annotations.rs) writes
-  the first 2,450 frames of live-32 run 05 through the annotation pipeline.
-  It checks the damage event at 601, healing at 2230 and a final clip.
+- [Live annotation export](../tests/unit/session/annotations.rs) decodes
+  all 2,450 original frames of the test segment in live-32 run 05.
+  Six bounded readers process independent 60-frame groups and deliver packets in
+  order. The real writer generates the CSVs and all three clips. The test
+  checks the damage event at 601, healing at 2230 and the ending clip.
+  The two clips are decoded independently. Impact frames still go through
+  CUDA after their pixel comparisons.
 - [Archive round trips](#archive-round-trips) exercise the real archive
   worker and reader using live-23 run 04.
 
@@ -150,13 +164,33 @@ uses explicit transitions, including a tap between observations.
 for new captures with real Space timing. Neither historical manual inputs
 nor partial live sessions are required for regression testing.
 
+### Routine timing
+
+On the RTX 4090 workstation, the ten-thread release suite with warm
+scenes ran in 7.75–7.84 seconds across three trials. This is the sum of
+the library and integration harness times, excluding compilation and
+Cargo startup. The baseline was commit `d32ece5` with the same thread
+count. Before and after times overlap with other tests in the same target.
+
+| Test | Baseline | Median after | Slowest after |
+| --- | ---: | ---: | ---: |
+| `decision_replays` | 25.95 s | 0.37 s | 0.37 s |
+| `live_annotations_on_recordings` | 13.10 s | 4.25 s | 4.28 s |
+| `labeled_gameplay_frames` | 6.38 s | 2.97 s | 3.15 s |
+| `live_23_run_04_lossless_replay` | 4.66 s | 3.69 s | 3.70 s |
+
+The five-second target is per routine test. Cache building, forced
+fresh CUDA runs and the opt-in deep archive test take longer. Avoid
+concurrent replay jobs on the same GPU when comparing timings.
+
 ## Archive round trips
 
 Both tiers read `recordings/live-23/run-04/frames.rush` directly.
 The [shared test](../tests/unit/session/archive.rs) writes a temporary
 RUSH0003 archive, verifies its keyframe, delta and repeat records, and
 compares every decoded RGBA byte, timestamp and sample field against the
-source. It also checks sparse reads around keyframes, the last sample,
+source. The sequential and sparse readers run concurrently and use
+bounded queues. The test checks seeks around keyframes, the last sample,
 the end marker and cleanup. Neither tier uses the controller scene cache.
 
 ### Routine

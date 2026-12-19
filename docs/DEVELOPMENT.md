@@ -73,8 +73,8 @@ compatible GPU for synthetic image tests. It runs with NIKKE closed.
   `cargo test --release --locked --test integration`.
 
 To check the [live annotations](play/data.md#per-frame-annotations)
-offline, replay the beginning of live-32 run 05 through CUDA and the
-CSV writer. The test checks frame identity, object counts, damage at
+offline, replay the beginning of live-32 run 05 through the annotation
+writer. The test checks frame identity, object counts, damage at
 601, healing at 2230, clip pixels and the final clip. It sends no
 input and removes its temporary files on success.
 
@@ -113,7 +113,8 @@ cargo test --release --locked --lib control::live_runs:: -- --ignored --test-thr
 ```
 
 The [scene cache](FIXTURES.md#scene-cache) saves the CUDA output for
-subsequent controller comparisons. Use `RUSH_REPLAY_MODE=fresh` for
+controller comparisons, CLI decision tests and annotation export tests.
+Use `RUSH_REPLAY_MODE=fresh` for
 an end-to-end detector or archive verification.
 
 For the independent export, archive, result-card and CLI checks, run
@@ -186,3 +187,11 @@ RGBA bytes modulo 256 and stores four planes in order, ΔG, ΔR − ΔG,
 checksum. Repeated images keep separate timestamps and inputs. When
 skipping frames, replay keeps only file offsets and lengths for the
 current group, so selecting a single image decodes at most 60 frames.
+
+On x86-64 the [SSE2 implementation](../src/recording/delta/sse2.rs)
+converts 16 RGBA pixels per block. The scalar loop handles any partial
+block and other architectures. Both paths use the same byte arithmetic
+and recording format. The [codec tests](../tests/unit/recording.rs)
+compare decompressed planes to an independent scalar calculation.
+Run the [deep archive check](FIXTURES.md#archive-round-trips) after
+changing either path.

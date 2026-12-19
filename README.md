@@ -45,7 +45,7 @@ available.
 
 ```powershell
 cargo test --release --locked
-cargo test --release --locked -- --include-ignored --test-threads=5
+cargo test --release --locked -- --include-ignored --test-threads=10
 ```
 
 The routine suite round-trips 300 frames through the archive writer.

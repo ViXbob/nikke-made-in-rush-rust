@@ -56,6 +56,22 @@ compares the independent candidate and Phase 5 actions on the same
 measurements. After their first differing press or release the recording
 cannot establish how the alternative would have played out.
 
+For faster offline iteration on a retained run, pass the matching
+[scene cache](FIXTURES.md#scene-cache) explicitly. The CLI still reads
+each sample's metadata and both clocks from the archive and reruns the
+controller. The focus log is required. For example, after the live-32
+regression has populated the cache, run
+
+```powershell
+$run = 'recordings\live-32\run-02'
+.\target\release\rush.exe replay "$run\frames.rush" --focus-log "$run\frames.csv" --phase55 --scene-cache recordings\.cache\live-scenes\live-32-run-02.zst --decisions recordings\fast-32-02.csv --diagnostics recordings\fast-32-02-timing.csv
+```
+
+Missing or stale cache files fall back to normal CUDA detection.
+Omit `--scene-cache` to force pixel decoding. Preview, image and video
+exports, verification, stepping, real-time playback and raw detection
+exports always use the normal path.
+
 For column definitions, see [decision fields](play/data.md#decision-fields)
 and [Phase 5.5 diagnostics](play/data.md#phase-55-diagnostics).
 
