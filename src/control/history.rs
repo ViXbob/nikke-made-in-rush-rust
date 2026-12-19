@@ -4,7 +4,7 @@ use crate::physics::{Frame, ROOT_X};
 use crate::vision::{Mark, Scene, kind::*};
 
 #[cfg(test)]
-#[path = "../../tests/unit/history.rs"]
+#[path = "../../tests/unit/control/history.rs"]
 mod tests;
 
 #[derive(Default)]

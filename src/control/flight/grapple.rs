@@ -1,0 +1,270 @@
+//! Keep a dispatched shot alive only while hook and lamp evidence agree.
+use super::Flight;
+use crate::control::{Action, belief, route};
+use crate::physics::{self, Frame};
+use crate::vision::{
+    Scene,
+    kind::{GAP, LASER},
+};
+
+impl Flight {
+    pub(super) fn hook_timeout(held: f64, recent: &[Frame; 3]) -> bool {
+        // Two observations on the lamp row allow three more game ticks.
+        let settling = recent[1..].iter().all(Frame::hook_in_range);
+        held >= 0.260 || (held >= 0.210 && !settling)
+    }
+
+    // The flash can hide the pose before the first hook pixel arrives.
+    // Bridge input latency only with a moving lamp and a measured marker.
+    // Beyond that require the hook on the lamp row. The normal three
+    // observations are still needed to latch.
+    pub(in crate::control) fn pending_grapple(
+        &self,
+        scene: &Scene,
+        recent: &[Frame; 3],
+        held: f64,
+    ) -> bool {
+        let [_, b, f] = *recent;
+        let (Some(prev), Some(x)) = (b.anchor, f.anchor) else {
+            return false;
+        };
+        // One repeated healing image may follow two distinct contacts
+        // on this shot. It consumes the original deadline and cannot
+        // supply the third contact needed for attachment.
+        let a = recent[0];
+        if self.evidence.policy.tracking
+            && held <= 0.135
+            && f.t - a.t <= held
+            && f.anchor == b.anchor
+            && f.hook == b.hook
+            && f.healing_y == b.healing_y
+            && f.hook_in_range()
+            && belief::follows_lamp(a, b, 2)
+            && Self::healing_trace(scene, recent).is_some()
+        {
+            return true;
+        }
+        // A blink can cover the next observation immediately after
+        // dispatch. The lamp keeps moving past the firing boundary.
+        let beam = self.laser_jump
+            && x >= 330
+            && f.laser_top.is_some()
+            && scene.hp > 0
+            && scene.rush < 0
+            && scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == LASER && m.left <= physics::ROOT_X && m.right >= x);
+        let gap = self.gap_blink
+            && self.evidence.blink
+            && x >= 330
+            && scene.hp > 0
+            && scene.rush < 0
+            && scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == GAP && m.left <= physics::ROOT_X && m.right >= x);
+        if held > 0.135
+            || !(1..=55).contains(&(prev - x))
+            || (!beam
+                && !gap
+                && Self::healing_trace(scene, recent).is_none()
+                && route::blink_ascent(scene, recent).is_none())
+        {
+            return false;
+        }
+        match f.hook {
+            None => held <= 0.060 && b.hook.is_none(),
+            Some((u, y)) => {
+                (held <= 0.060 && (330..=x + 75).contains(&u) && (238..=347).contains(&y))
+                    || (f.hook_in_range() && u.abs_diff(x) <= 75)
+            }
+        }
+    }
+
+    // On a long transfer the projectile rises to the right for several
+    // ticks before it settles and starts moving left with the chandelier.
+    pub(in crate::control) fn flying_transfer(
+        scene: &Scene,
+        recent: &[Frame; 3],
+        held: f64,
+    ) -> bool {
+        let [a, b, f] = *recent;
+        let (Some(lamp), Some(last)) = (f.anchor, b.anchor) else {
+            return false;
+        };
+        if held > 0.135 || Self::healing_trace(scene, recent).is_none() {
+            return false;
+        }
+        // One duplicate can follow a measured advance. It buys no time
+        // beyond the same input and projectile deadlines.
+        let duplicate = last == lamp
+            && b.hook == f.hook
+            && b.healing_y == f.healing_y
+            && a.anchor.is_some_and(|x| (1..=55).contains(&(x - last)));
+        let Some((x, y)) = f.hook else {
+            let resumed = a.anchor == b.anchor
+                && a.healing_y == b.healing_y
+                && b.hook.is_none()
+                && (1..=55).contains(&(last - lamp))
+                && matches!((b.healing_y, f.healing_y), (Some(u), Some(v)) if v > u);
+            return held <= 0.060 && (duplicate || resumed);
+        };
+        if !duplicate && !(1..=55).contains(&(last - lamp)) {
+            return false;
+        }
+        (f.hook_in_range() && x.abs_diff(lamp) <= 75)
+            || (held <= 0.100
+                && (330..lamp).contains(&x)
+                && (238..=347).contains(&y)
+                && (duplicate
+                    || b.hook.map_or(held <= 0.060, |(u, v)| {
+                        (1..=80).contains(&(x - u)) && (1..=55).contains(&(v - y))
+                    })))
+    }
+
+    // On a steep throw the measured projectile can exit the top of the
+    // search region before snapping to its lamp. Bound that gap by the
+    // flight deadline. For settling, require two distinct hook positions
+    // on the same moving lamp. Only the third can confirm a catch.
+    pub(in crate::control) fn transfer_progress(
+        scene: &Scene,
+        recent: &[Frame; 3],
+        held: f64,
+    ) -> bool {
+        let [a, b, f] = *recent;
+        let (Some(x), Some(prev), Some(start)) = (f.anchor, b.anchor, a.anchor) else {
+            return false;
+        };
+        if held >= 0.210
+            || Self::healing_trace(scene, recent).is_none()
+            || !(0..=55).contains(&(start - prev))
+            || !(0..=55).contains(&(prev - x))
+            || start <= x
+            || !(route::laser_crossing(scene, x)
+                || scene
+                    .objects()
+                    .iter()
+                    .any(|m| m.kind == GAP && m.left <= physics::ROOT_X && m.right >= x))
+        {
+            return false;
+        }
+        if f.hook.is_none() {
+            let last = if b.hook.is_some() { b } else { a };
+            return held <= 0.100
+                && f.t - last.t <= 0.050
+                && last
+                    .hook
+                    .is_some_and(|(u, y)| y < 238 && (330..x).contains(&u) && x - u <= 150)
+                && a.healing_y < f.healing_y;
+        }
+        // The first settling sample must arrive within 135 ms of launch.
+        // A duplicate may consume wall time, but adds no latch evidence.
+        let paired = |p: Frame| {
+            p.hook
+                .zip(p.anchor)
+                .is_some_and(|((u, y), v)| y.abs_diff(288) <= 2 && u.abs_diff(v) <= 75)
+        };
+        recent.iter().copied().all(paired)
+            && held - (f.t - a.t) <= 0.135
+            && recent.windows(2).all(|pair| {
+                let (u, v) = (pair[0].hook.unwrap().0, pair[1].hook.unwrap().0);
+                let shift = pair[0].anchor.unwrap() - pair[1].anchor.unwrap();
+                (0..=55).contains(&(u - v)) && shift.abs_diff(u - v) <= 5
+            })
+    }
+
+    // A healing flash or a low catch can hide Ade as the hook settles.
+    // This can extend a dispatched hold only. It never initiates a shot.
+    pub(in crate::control) fn occluded_hold(
+        &mut self,
+        scene: &Scene,
+        recent: &[Frame; 3],
+    ) -> Option<&'static str> {
+        let (action @ (Action::Grapple | Action::Transfer), start) = self.held? else {
+            return None;
+        };
+        let [_, b, f] = *recent;
+        let held = f.t - start;
+        if self.swing.is_none() {
+            if !self.airborne || Self::hook_timeout(held, recent) {
+                return None;
+            }
+            let attached = self.attached(recent);
+            if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
+                return Some("pending-grapple");
+            }
+            // Healing can start with a fully visible pose at dispatch.
+            // Switch to recovery only on a measured outgoing projectile.
+            if action == Action::Transfer && !attached {
+                let flying = Self::flying_transfer(scene, recent, held);
+                if self.evidence.policy.tracking && held <= 0.060 && f.hook.is_some() && flying {
+                    self.healing_transfer = true;
+                }
+                if self.healing_transfer
+                    && (flying
+                        || (self.evidence.policy.tracking
+                            && Self::transfer_progress(scene, recent, held)))
+                {
+                    return Some("pending-transfer");
+                }
+            }
+            let (x, y) = f.hook?;
+            // Observed chandelier centers were -73 to +65 px from the hook.
+            let lamp = f.anchor?;
+            if y.abs_diff(288) > 2 || lamp.abs_diff(x) > 75 {
+                return None;
+            }
+            let visible = |p: &Frame| p.face.is_some() && p.feet.is_some();
+            if action == Action::Grapple || !visible(&b) {
+                // On a first shot the last visible pose must already
+                // show the hook settling. Reject a single fly-by, even
+                // if the projectile happens to cross the lamp row.
+                let dx = b.hook?.0 - x;
+                let shift = b.anchor? - lamp;
+                if !(-2..=55).contains(&dx) || shift.abs_diff(dx) > 5 {
+                    return None;
+                }
+                if action == Action::Grapple
+                    && (!b.hook_in_range() || b.t < start || (visible(&b) && (dx < 5 || shift < 5)))
+                {
+                    return None;
+                }
+            }
+            if attached {
+                self.latch(f);
+            } else {
+                // A fly-by can cross the lamp row. Allow at most two
+                // hidden observations before requiring a confirmed latch.
+                let last = recent[..2].iter().rfind(|p| visible(p))?;
+                return (f.t - last.t <= 0.080 && recent[1..].iter().any(Frame::hook_in_range))
+                    .then_some("settling-hook");
+            }
+        }
+        let swing = self.swing.as_mut()?;
+        // A newly visible cross can overlap the last real foot. Treat the
+        // observation as a pose at the transition, retaining the raw cross
+        // for the independent three-sample descent.
+        let mut apex = *recent;
+        if self.evidence.policy.tracking
+            && let (Some((_, foot)), Some(y), Some(now)) = (b.feet, b.healing_y, f.healing_y)
+            && b.face.is_some()
+            && foot.abs_diff(y) <= 30
+            && (0..=35).contains(&(y - now))
+        {
+            apex[1].healing_y = None;
+        }
+        if swing.apex_flash(scene, &apex, start) {
+            swing.following_heal = true;
+            return Some("healing-swing");
+        }
+        if f.t - swing.confirmed <= 0.350
+            && held < swing.hold_time(start, scene.rush > 0)
+            && physics::tracking_hook(recent)
+        {
+            swing.hook_at_edge = f.hook.is_some_and(|(x, _)| x <= 240);
+            return Some("tracking-hook");
+        }
+        None
+    }
+}

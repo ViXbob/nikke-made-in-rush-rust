@@ -497,5 +497,5 @@ pub(super) fn airborne(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/planner.rs"]
+#[path = "../../tests/unit/control/planner.rs"]
 mod tests;

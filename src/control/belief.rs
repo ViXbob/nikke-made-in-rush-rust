@@ -9,7 +9,7 @@ use crate::vision::{Scene, kind::*};
 use objects::{Objects, missed};
 
 #[cfg(test)]
-#[path = "../../tests/unit/belief.rs"]
+#[path = "../../tests/unit/control/belief.rs"]
 mod tests;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
