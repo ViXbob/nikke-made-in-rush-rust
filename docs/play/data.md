@@ -1,0 +1,200 @@
+# Play data
+
+[Automatic play](../PLAY.md) can write a full recording, the detector's
+measurements, proposed actions and actual key transitions. Keep these
+files local under the Git-ignored `recordings/` directory. The images
+can contain account information.
+
+## Per-frame annotations
+
+`play --send-input` saves lossless frames and CSV files automatically under
+`recordings/play-<time>-<process>/`. The terminal prints the path.
+Choose a new directory with `--data DIR` or disable this export with
+`--no-data`. Read-only play collects data only with `--data`,
+`--damage-clips`, `--healing-clips` or `--ending-clip`.
+The following command observes the NIKKE window without sending input.
+
+```powershell
+.\target\release\rush.exe play --seconds 30 --data recordings\observe-01
+```
+
+Each attempt has its own folder from `run-01` through `run-05`. Join
+`frames.csv` to `objects.csv` by `frame` within a single attempt. Use a
+left join to retain frames with zero detections. The CSV files contain
+automatic detector estimates. They do not contain images or manual
+keystrokes.
+
+| File | Contents |
+| --- | --- |
+| `run-01/frames.rush` | One lossless 960 × 740 RGBA image for each row of `frames.csv`, including startup and the final observation. |
+| `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
+| `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
+| `run-01/diagnostics.csv` | Optional Phase 5.5 tracking, timing and decision details. |
+| `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
+
+The object schema matches [replay detections](../REPLAY.md#object-data).
+Positions use the 960 × 740 image, including margins. `player` marks
+Ade's face and `feet` marks her feet. Coins are individual `gold` and
+`silver` boxes. Other detections include `floor`, `gap`, `laser`,
+`anchor`, `hook`, `fragment`, `shield`, `bubble`, `magnet`, `chocolate`,
+`obstacle` and `healing`. The last marks the group of moving crosses
+around Ade. The face and feet fields remain empty when obscured.
+Track IDs restart each attempt. A missing detection ends a track.
+
+- `frame` starts at zero after GPU warm-up. The live player samples
+  at up to 60 Hz. Use successive `capture_us` values to find gaps.
+  `observed_us` marks callback entry and `processed_us` follows the
+  input check. These are monotonic microseconds. Windows presentation
+  timestamps can lead the callback clock slightly.
+- `face_x`, `face_y`, `feet_x`, `feet_y`, `hook_x` and `hook_y` give the
+  centers used by the controller. Empty coordinates or gauges mean
+  unavailable. `visible_gold` and `visible_silver` count boxes in that
+  frame. `gold` and `silver` are collected totals from the HUD. `overflow`
+  counts candidates beyond the 128-object buffer.
+- `action`, `reason` and `proposed_down` describe the policy. `armed`
+  and `key_down` describe the input gate. `last_key_us` changes only
+  after Windows accepts a press or release. A watchdog release can occur
+  after the last frame, so check `runs.csv` for the final state.
+- `starting` includes any old score card while preparing a run. `menu`
+  is 1 on the title, 2 on status settings, 3 on pause and 0 otherwise. `click`
+  identifies a successfully dispatched button. Use `verified_score` in
+  `runs.csv` for the outcome. The separate result check happens after
+  play ends.
+
+The capture callback queues up to 240 observations for CSVs alone or 60
+with image data. The annotation worker forwards each image to a dedicated
+CPU encoder with a six-frame queue. Optional clips share those pixels.
+If the disk fails or the capture queue fills, the player stops and reports
+an incomplete export.
+
+## Decision fields
+
+The CSV contains one row per frame. Join it to [other replay exports](../REPLAY.md#read-the-csv-files)
+by `frame`. Use the full sequence because `--frame` discards motion history.
+
+- `Jump`, `Grapple` and `Transfer` each request a new press. `Hold` keeps
+  it down. `Release` ends it. `down` is the proposed state after the action.
+- `speed_px_s` is positive world speed. `anchor_x` is the next chandelier
+  center. The [grapple model](../PHYSICS.md#motion-model) uses a confirmed
+  hook position. Blank `landing_x` and `clear` indicate no supported forecast.
+- `rush` requires a positive Rush gauge. `shield` tracks the visible bubble.
+  `magnet_visible` reports a pickup. Active magnet duration is unknown.
+
+Both decision and live frame CSVs include `plan_next`, `plan_delay_ms`,
+`plan_nodes`, `plan_depth`, `plan_utility` and `plan_risk`. These report
+the first proposed action and delay, candidates evaluated, actions in
+the chosen sequence, relative utility and risk penalty. Empty fields
+mean the controller had no plan to apply, for example during a fixed
+jump tap, outside calibration or while following a hidden hook. Normal
+input limits, focus checks and release deadlines still apply.
+
+See [controller decisions](controller.md) for the corresponding action
+reasons and recovery conditions.
+
+## Phase 5.5 diagnostics
+
+During live play `--phase55` adds `diagnostics.csv` to each saved
+attempt. Join it to `frames.csv` by frame for actual key timestamps.
+The raw object and frame exports keep their original schema.
+
+- `capture_age_us` is signed and can be negative for timestamps from
+  different Windows clocks. `detect_sync_us` includes GPU detection,
+  synchronization and readback. `policy_us` and `gate_us` report
+  controller and input gate time. Replay records only controller time.
+- `progress` estimates ticks since the last observation. A blank means
+  unknown or conflicting motion. The four cadence weights predict a
+  repeat, one tick, two ticks or three or more ticks at the next
+  observation. The controller learns separate frequencies after a
+  repeat, a single step and a larger advance. Unknown steps break the
+  sequence. Repeats cannot confirm a latch. `age_ms` refers to the
+  last measured pose or marker.
+- Ground, jump, swing and released-flight weights are estimates. Hook
+  confirmation requires measured movement. `hp_lower` carries a short
+  conservative estimate through unreadable frames.
+- For a transfer, `now` and `wait` compare dispatch with the next usable
+  observation. For a projectile they compare holding and releasing.
+  The risk and window-loss columns summarize geometric scenarios. They
+  do not predict an actual attachment rate. `supported=false` can also
+  mark a timing decision whose speed interval only partly overlaps
+  the calibrated fit. `scenarios=0` means no comparison ran.
+
+## Full-frame detector regression
+
+The zero-based `frame` index selects an image. New archives use
+[lossless delta compression](../DEVELOPMENT.md#frame-timing-and-storage)
+with one keyframe every 60 frames. Use `--no-frames` to keep just the CSVs
+and any requested clips. At 60 FPS a minute of 960 × 740 RGBA takes
+about 10.2 GB before compression. Keep the archive local because the
+NIKKE window may include account information.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+.\target\release\rush.exe replay "$run\frames.rush" --frame 60 --png "$run\frame60.png"
+.\target\release\rush.exe replay "$run\frames.rush" --verify --verify-scene --csv "$run\replay.csv" --detections "$run\replay-objects.csv"
+```
+
+Compare the replay HUD and object boxes to the live CSVs by frame and
+capture timestamp. The archive stores no manual Space samples. Use
+`focused`, `armed`, `key_down` and `last_key_us` from the original
+frame rows for live control analysis. The result verification after
+the controller stops is separate from this archive.
+
+To inspect the last observed grapple or transfer in PowerShell, select
+the frame first and then read the objects seen at that instant.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+$shot = Import-Csv "$run\frames.csv" |
+    Where-Object { $_.action -in 'Grapple', 'Transfer' } |
+    Select-Object -Last 1
+if ($shot) {
+    $shot | Select-Object frame, action, reason, face_y, anchor_x, key_down
+    Import-Csv "$run\objects.csv" | Where-Object frame -eq $shot.frame
+}
+```
+
+## Damage clips
+
+Use `--damage-clips` for sudden HP drops and `--healing-clips` for
+HP gains such as chocolate pickups. Either option saves short, lossless
+recordings of the normalized NIKKE window, enables annotations
+and conflicts with `--no-data`. The clips remain local and may contain
+account information. For a single automatic training attempt, use
+
+```powershell
+.\target\release\rush.exe play --send-input --restart --damage-clips --healing-clips --ending-clip --seconds 240
+```
+
+After two valid HP readings within one percentage point, a change of at least
+five points in a selected direction saves up to 600 ms before the change
+and 1.5 seconds after it. Another selected change during a clip extends
+the same file. The worker records the first 12 events per attempt across
+both directions. At 60 FPS one complete isolated event
+can use about 360 MB before compression. Focus loss, a break in gameplay,
+or a capture gap over 100 ms closes the current clip and clears history.
+
+`clips.csv` lists one row per event. Compare `hp_before` and `hp_after`
+to distinguish healing from damage in a shared file. `start_frame`, `end_frame` and
+`hit_frame` index `frames.csv` and include both endpoints. Use
+`hit_in_clip` as the zero-based index for `replay --frame`. If there
+were no qualifying changes, the index contains only the header.
+
+```powershell
+$run = 'recordings\observe-01\run-01'
+$hit = Import-Csv "$run\clips.csv" | Select-Object -First 1
+if ($hit) {
+    .\target\release\rush.exe replay "$run\$($hit.file)" --frame $hit.hit_in_clip --annotated "$run\hit.png"
+}
+```
+
+The clips preserve the original frame timestamps. Use the run's CSVs
+for controller decisions and dispatched keys. The clip has no manual
+Space observations.
+
+Add `--ending-clip` to keep up to two seconds of final gameplay even
+if HP never drops. It saves `ending-<first-frame>.rush` separately
+from the HP event index. The number identifies the first frame in
+`frames.csv`. Capture uses the same focused gameplay frames and
+retains at most 122 frames. A discontinuity starts a new sequence.
+The worker writes the file after input stops. This option also enables
+annotations and conflicts with `--no-data`.

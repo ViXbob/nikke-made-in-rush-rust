@@ -5,10 +5,10 @@ minigame in NIKKE's COINS IN RUSH event. Confirm the score on the results
 screen and save the run for review.
 
 **Phase 5** uses one CUDA vision pipeline for live capture and replay on
-the RTX 4090. The [predictive controller](PLAY.md#predictive-planning) uses a
+the RTX 4090. The [predictive controller](play/controller.md#predictive-planning) uses a
 [model calibrated on two manual runs](PHYSICS.md#results). Live input is
-opt-in. The [best automatic training score](PLAY.md#phase-55-training-results)
-is **589,045 points**, above the Phase 5 target of 400,000–500,000.
+opt-in. The [verified training record](play/results.md#training-record)
+exceeds the Phase 5 target of 400,000–500,000.
 
 See the [README](../README.md) for commands and the
 [development guide](DEVELOPMENT.md) for the source layout and regression
@@ -214,16 +214,16 @@ capture, an unrecognized screen, or an emergency stop, release any held
 input and suspend control.
 
 **Milestone reached** — 307,555 points in one automatic training run
-against a target of 200,000–300,000. The [live results](PLAY.md#training-runs-with-automatic-restart)
+against a target of 200,000–300,000. The [live results](play/results.md#training-runs-with-automatic-restart)
 describe the last transfer and the limits of this single observation.
 
-**Validation** — [Decision replay](PLAY.md#replay-results) compares both
+**Validation** — [Decision replay](play/results.md#replay-results) compares both
 manual runs with the controller. Future frames serve only to evaluate
 proposals. Confirm any automatic score on a separate live results screen.
 
 ### Phase 5 — Predictive planning
 
-The [planner](PLAY.md#predictive-planning) searches up to two seconds
+The [planner](play/controller.md#predictive-planning) searches up to two seconds
 ahead with a beam of eight routes. It evaluates waiting, jumping now or
 after a short delay, grappling, releasing at different times, and
 transferring to another chandelier. Only visible terrain contributes
@@ -249,15 +249,18 @@ points twice when estimating its future value.
 
 **Target milestone** — 400,000–500,000 points.
 
-The [first Phase 5 training attempt](PLAY.md#phase-5-training-result)
-scored 241,810. Two of the five [Rush Mode training runs](PLAY.md#rush-mode-training-results)
+The [first Phase 5 training attempt](play/results.md#phase-5-training-result)
+scored 241,810. Two of the five [Rush Mode training runs](play/results.md#rush-mode-training-results)
 exceeded 400,000. The best fell 12,790 points short of 500,000.
 
 ### Phase 5.5 — Probabilistic tracking and planning
 
-The [Phase 5.5 design](phase-5.5-design.md) describes how to track Ade
+The [Phase 5.5 design](phase-5.5/README.md) describes how to track Ade
 and nearby objects through brief detection gaps and estimate the risk
-of missing a transfer while waiting for another frame.
+of missing a transfer while waiting for another frame. The proposals for
+[intercepting a chandelier](phase-5.5/transfers.md) and
+[recovering a swing during healing](phase-5.5/healing.md) build on the
+[latest recorded results](play/results.md#phase-55-training-results).
 
 ### Phase 6 — High-score optimization
 

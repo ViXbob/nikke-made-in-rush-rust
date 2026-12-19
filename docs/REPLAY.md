@@ -33,7 +33,7 @@ images still have their own frame index, timestamps and input data.
 
 - `--verify` compares the platform edge and supporting pixel count with
   the result saved during capture. Skip this check for the original
-  [manual-run.rush](DEVELOPMENT.md#platform-labels) clip, which predates
+  [manual-run.rush](FIXTURES.md#platform-labels) clip, which predates
   the revised detector.
 - `--verify-scene` runs the current CUDA detector twice on each selected
   frame and fails on any disagreement or object buffer overflow. This

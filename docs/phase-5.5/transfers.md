@@ -6,8 +6,8 @@ the landing is demonstrably fatal and no better opportunity remains,
 spend the one remaining attempt on a physically plausible intercept.
 A missed shot and a decision never to fire are different outcomes.
 
-The [shared controller contract](phase-5.5-design.md#shared-contract)
-defines ownership. [Healing recovery](phase-5.5-healing.md) supplies
+The [shared controller contract](README.md#shared-contract)
+defines ownership. [Healing recovery](healing.md) supplies
 credible flight history after an occlusion. This proposal starts with
 that history intact. The first implementation covers transfers over
 gaps outside Rush. First grapples, ground jumps, Rush and laser-only
@@ -17,16 +17,16 @@ routes keep their existing decisions while the model runs in shadow.
 
 Positions below are in the 960 × 740 reference image. X increases to
 the right, Y down. The lamp moves left at positive scroll speed.
-The [live-32 window log](../recordings/live-32/analysis/transfer-windows.csv)
+The [live-32 window log](../../recordings/live-32/analysis/transfer-windows.csv)
 records the old controller's weighted geometric losses.
 
 | Run and frame | Lamp X | Face Y | Speed, px/s | Loss now | Loss if waiting | Observed action |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| [1 · 8959](../recordings/live-32/analysis/run-01/frame-8959.png) | 677 | 383 | 824 | 0% | 8.68% | Wait |
-| [1 · 8960](../recordings/live-32/analysis/run-01/frame-8960.png) | 648 | 410 | 823 | 100% | 100% | Wait |
-| [2 · 6564](../recordings/live-32/analysis/run-02/frame-6564.png) | 674 | 385 | 780 | 0% | 43.86% | Wait |
-| [2 · 6566](../recordings/live-32/analysis/run-02/frame-6566.png) | 645 | 413 | 777 | 100% | 100% | Wait |
-| [3 · 8776](../recordings/live-32/analysis/run-03/frame-8776.png) | 676 | 399 | 856 | 0% | 100% | Transfer, confirmed at 8785 |
+| [1 · 8959](../../recordings/live-32/analysis/run-01/frame-8959.png) | 677 | 383 | 824 | 0% | 8.68% | Wait |
+| [1 · 8960](../../recordings/live-32/analysis/run-01/frame-8960.png) | 648 | 410 | 823 | 100% | 100% | Wait |
+| [2 · 6564](../../recordings/live-32/analysis/run-02/frame-6564.png) | 674 | 385 | 780 | 0% | 43.86% | Wait |
+| [2 · 6566](../../recordings/live-32/analysis/run-02/frame-6566.png) | 645 | 413 | 777 | 100% | 100% | Wait |
+| [3 · 8776](../../recordings/live-32/analysis/run-03/frame-8776.png) | 676 | 399 | 856 | 0% | 100% | Transfer, confirmed at 8785 |
 
 In run 1 the lamp advanced 29 px in 17.742 ms and 8961 repeated the
 image at 8960. In run 2 frame 6565 repeated 6564, then the lamp advanced
@@ -35,24 +35,24 @@ two game ticks. The logs cannot tell how many simulation or presentation
 updates occurred between callbacks.
 
 Both first decisions passed the eight-percentage-point risk comparison
-in [window.rs](../src/control/planner/window.rs). Three other conditions
-kept the immediate shot out of [the search](../src/control/planner.rs).
+in [window.rs](../../src/control/planner/window.rs). Three other conditions
+kept the immediate shot out of [the search](../../src/control/planner.rs).
 
-- [The ordinary route](../src/control/route.rs) requires X between 400
+- [The ordinary route](../../src/control/route.rs) requires X between 400
   and 610. Both lamps were farther away.
 - One tick plus the nominal input delay projected face Y to 419 and
   421. Both remained inside the old 425 ceiling. The previous three
   poses contained neither the required repeat nor a qualifying skip.
   The early-shot rule therefore kept `at_limit` false.
-- [Flight::update](../src/control/mod.rs) passed no immediate transfer
+- [Flight::update](../../src/control/flight.rs) passed no immediate transfer
   to the beam. On the next distinct images the nominal effect positions
   were approximately (631, 432) and (629, 431). Both still passed the
   angular check alone. The height cutoff rejected both.
 
-The 425 limit dates to `254add8`. In the [manual landing data](../recordings/phase3-landings.csv),
+The 425 limit dates to `254add8`. In the [manual landing data](../../recordings/phase3-landings.csv),
 35 confirmed grapples had `chain=true`. The preceding observation in
-[run 1](../recordings/real-01-objects.csv) and
-[run 2](../recordings/real-02-objects.csv) had a face on 34 of them,
+[run 1](../../recordings/real-01-objects.csv) and
+[run 2](../../recordings/real-02-objects.csv) had a face on 34 of them,
 at Y 292–410. That selected sample cannot establish a collision limit.
 Raising 425 alone can also delay the rule that anticipates losing it.
 
@@ -84,7 +84,7 @@ the *new* hypothetical swing is unavailable.
 
 ## 3. Calibrate the projectile
 
-Use the [replay and calibration procedure](phase-5.5-design.md#5-calibration-and-shadow-testing).
+Use the [replay and calibration procedure](README.md#5-calibration-and-shadow-testing).
 Record a sample per shot with a series of timestamped observations.
 Keep raw marks, confidence and clipping flags. Associate the hook with
 the outgoing projectile and lamp until measured settling, a verified
@@ -93,7 +93,7 @@ Rush, rotation, healing and launch direction.
 
 ### A positive control
 
-In [run 3](../recordings/live-32/analysis/run-03/verification.csv), the
+In [run 3](../../recordings/live-32/analysis/run-03/verification.csv), the
 following sequence occurred after the transfer at 8776.
 
 | Frame | Lamp X | Hook center | Interpretation |
@@ -112,7 +112,7 @@ projectile velocity or require the flying center to pass through the
 settled center.
 
 Across 103 controller-confirmed non-Rush transfers in
-[live-32](../recordings/live-32/analysis/hook-events.csv), 97 contributed
+[live-32](../../recordings/live-32/analysis/hook-events.csv), 97 contributed
 251 adjacent rising pairs with horizontal displacement between 32 and
 44 px. The median displacement was (+38, −27) px. The middle 80% of
 vertical rises spanned 24–29 px. This screen selects likely single
@@ -159,7 +159,7 @@ A fixed slope would misrepresent the example above.
    covariance alone must never make every shot plausible.
 6. **Attachment and landing.** Fit the contact-to-settling offset and
    confirmation delay separately. Predict a provisional swing only
-   inside [the calibrated range](../src/physics/reference.rs), currently
+   inside [the calibrated range](../../src/physics/reference.rs), currently
    584–977 px/s and hook X 359–523. Flag other landings as unsupported.
    A provisional swing cannot seed the real estimator.
 
@@ -168,7 +168,7 @@ a planning approximation for a future settled hook. Do not add either
 to a simulated projectile that already models travel and settling.
 Report errors separately for first visibility, path, contact interval,
 confirmed attachment and safe landing. A timeout while the rope is
-visibly attached, as in [run 2 at 3124](../recordings/live-32/analysis/run-02/frame-3124.png),
+visibly attached, as in [run 2 at 3124](../../recordings/live-32/analysis/run-02/frame-3124.png),
 is a recognition failure. Exclude it from negative projectile labels.
 
 ## 4. Simulate the interception
@@ -210,7 +210,7 @@ until observations establish that it can attach.
 
 ### Classify coasting before trying a rescue
 
-Extend [route::project](../src/control/route.rs) to return evidence for
+Extend [route::project](../../src/control/route.rs) to return evidence for
 the landing classification. Its current `clear=false` also covers a
 clipped viewport, low confidence and hazards. Those cases need different
 decisions.
@@ -255,7 +255,7 @@ certain death.
 Generate one deterministic set of weighted scenarios for all actions.
 Start with four observed progress classes (repeat, one, two, three or
 more ticks) and up to three joint motion and response samples per class.
-Use [conditional cadence](../src/control/belief/cadence.rs) for the first
+Use [conditional cadence](../../src/control/belief/cadence.rs) for the first
 transition. For repeats, estimate the *conditional time and displacement
 to the next distinct observation*. For the last class retain the
 measured tail, including steps beyond three ticks. Bound the
@@ -298,7 +298,7 @@ remaining timing margin and existing beam utility to break ties. On
 ordinary routes retain the baseline unless a change is supported across
 the uncertainty range. If a calibrated attachment model becomes
 available, combine catch and miss consequences within each scenario
-and use the [survival and utility objective](phase-5.5-design.md#4-model-the-cost-of-waiting).
+and use the [survival and utility objective](README.md#4-model-the-cost-of-waiting).
 Do not award a certain catch for any geometric intersection.
 
 For the rescue decision, require support from a measured launch region
@@ -354,7 +354,7 @@ model can establish whether that candidate merits the sole attempt.
 - Put a pure projectile simulator and calibrated parameters under
   `src/physics/`. It consumes pose, lamp, launch and motion hypotheses.
   It cannot mutate tracks or dispatch input.
-- In `Flight::update`, construct the legal shot before applying
+- In `Flight::airborne_action`, construct the legal shot before applying
   `transfer_ready`, `closing_transfer` or `comparison.advance`. Keep their
   outputs as reference features and as the fallback for ordinary routes.
   Carry the old pose limits only in baseline diagnostics.
@@ -385,8 +385,8 @@ the actual dispatch timestamp when one exists.
 
 For a separate timing investigation, count raw callback sequence, capture
 timestamp, callback arrival and sampling disposition **before** the
-`Cadence::take` return in [play.rs](../src/session/play.rs). The sampler
-is defined in [live.rs](../src/session/live.rs). For a short diagnostic
+`Cadence::take` return in [play.rs](../../src/session/play.rs). The sampler
+is defined in [live.rs](../../src/session/live.rs). For a short diagnostic
 run only, add a bounded asynchronous playfield fingerprint for both
 accepted and skipped callbacks. Mark an unavailable fingerprint unknown.
 Compare pixel checks against stable landmarks and measure logging cost.
@@ -403,7 +403,7 @@ accepted observations.
 | Later states at 8960 and 6566 | In a separate replay with the earlier shot withheld, evaluate the remaining intercept even above Y 425. If the earlier shot fired, no second attempt is allowed. |
 | Successful references | Preserve run 3 at 6213 and 8776, run 5 at 10367, and their measured confirmations. Include live-31 run 4 at 9102 and the prior high-speed fixtures. |
 
-Follow the [paired evaluation plan](phase-5.5-design.md#evaluation-order).
+Follow the [paired evaluation plan](README.md#evaluation-order).
 Separate the count of new proposals from confirmed contacts and survival.
 The desired result on both falls is an earlier credible attempt. If
 calibration cannot support one, retain the unresolved case and its

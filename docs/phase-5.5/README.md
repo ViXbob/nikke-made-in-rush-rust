@@ -1,11 +1,11 @@
 # Phase 5.5 · Probabilistic tracking and planning
 
-**Opt-in implementation.** See [usage and diagnostics](PLAY.md#phase-55-replay-and-diagnostics).
+**Opt-in implementation.** See [usage and diagnostics](../PLAY.md#phase-55-replay-and-diagnostics).
 The comparison baseline is `4e5f0a6fa33f9ce921c91836379774258e4f1ba4`
 on `phase-5-predictive-planning`. This is a local checkpoint of the
-[live-27 build](../recordings/live-27/analysis/session.json), with a one-time exception
+[live-27 build](../../recordings/live-27/analysis/session.json), with a one-time exception
 for the early release and the lower score. Live-28 later reached
-[**589,045**](PLAY.md#phase-55-training-results). The goal is
+[**589,045**](../play/results.md#phase-55-training-results). The goal is
 **700,000 points in one run**.
 
 Links to live evidence require the matching local, Git-ignored
@@ -15,13 +15,13 @@ directories under `recordings/`.
 
 These two proposals build on checkpoint `4617c13`. They can be tested
 independently. Neither changes the current controller. The
-[live-32 results](../recordings/live-32/analysis/report.md) describe
+[live-32 results](../../recordings/live-32/analysis/report.md) describe
 the behavior that prompted both proposals.
 
 | Decision | Owner | Design and primary regressions |
 | --- | --- | --- |
-| Should Ade fire, wait or coast? | Transfer planner | [Projectile interception and last-resort shots](phase-5.5-transfers.md) · run 1 at 8959 and run 2 at 6564 |
-| What is Ade doing while the pose is hidden, and should Space stay down? | Flight state machine | [Confirmed swings during healing](phase-5.5-healing.md) · run 4 at 6342 and run 1 at 3801 |
+| Should Ade fire, wait or coast? | Transfer planner | [Projectile interception and last-resort shots](transfers.md) · run 1 at 8959 and run 2 at 6564 |
+| What is Ade doing while the pose is hidden, and should Space stay down? | Flight state machine | [Confirmed swings during healing](healing.md) · run 4 at 6342 and run 1 at 3801 |
 
 ### Shared contract
 
@@ -75,8 +75,8 @@ the swing history, so the shot-selection problem can be isolated.
 
 ### Evaluation order
 
-Freeze the [live-32 build and inputs](../recordings/live-32/analysis/session.json).
-The [review index](../recordings/live-32/analysis/regression-cases.csv)
+Freeze the [live-32 build and inputs](../../recordings/live-32/analysis/session.json).
+The [review index](../../recordings/live-32/analysis/regression-cases.csv)
 contains 27 cases. Run the baseline, each change alone, then both.
 Within the transfer change compare the intercept model with and without
 the last-resort rule. First evaluate proposals alongside baseline actions,
@@ -106,7 +106,7 @@ an immediate decision. No CPU vision fallback or neural network is planned.
 
 Live-27 averaged 59.99 observations/s. The p99 observation interval was
 28.483 ms and p99 processing time was 3.564 ms with recording enabled.
-[Timing data](../recordings/live-27/analysis/timing.csv) distinguishes the two.
+[Timing data](../../recordings/live-27/analysis/timing.csv) distinguishes the two.
 
 On consecutive armed, non-Rush images from live-27, select the same
 chandelier track with integer center X 400–730 in both images and
@@ -117,7 +117,7 @@ shorter interval group. Another 210 of the 2,216 pairs kept the same X.
 Track association and sample selection affect these counts. Use them
 to motivate the design and estimate scenario weights on independent runs.
 
-In [run 5](../recordings/live-27/analysis/run-05/verification.csv), the chandelier
+In [run 5](../../recordings/live-27/analysis/run-05/verification.csv), the chandelier
 moved 29 px between frames 7157 and 7158 in 18.425 ms. The next observation
 repeated. Wall-clock cadence alone would miss this sequence.
 
@@ -145,8 +145,8 @@ conflict.
 ## 2. Observe before deciding
 
 The live annotation tracker runs after dispatch. Keep the causal estimator
-in [Controller](../src/control/mod.rs), before the lost-player reset.
-Share pure association helpers with [tracking.rs](../src/tracking.rs).
+in [Controller](../../src/control/mod.rs), before the lost-player reset.
+Share pure association helpers with [tracking.rs](../../src/tracking.rs).
 The raw CUDA scene, object CSV and archive stay measured and compatible.
 
 | Stage | Inputs | Output |
@@ -164,7 +164,7 @@ input.
 
 ### Motion and identity
 
-- Extend the [scroll estimator](../src/physics/motion.rs) with
+- Extend the [scroll estimator](../../src/physics/motion.rs) with
   uncertainty from reliable residuals. Establish one-to-one associations
   using kind, translated bounds, height, measured motion and uncertainty.
   Downweight magnet-driven pickups and beam edges split by Ade.
@@ -199,20 +199,20 @@ or focus loss overrides every estimate.
 
 ### Hook travel and healing
 
-The [healing recovery design note](phase-5.5-healing.md) traces the
+The [healing recovery design note](healing.md) traces the
 live-32 early releases and proposes how to preserve a confirmed swing
 when the pose disappears. It covers existing shots and holds only.
 
 First extend the static CUDA hook search above Y 238 within the recorded
-ascent region. In [run 2](../recordings/live-27/analysis/run-02/hook-colors.csv)
+ascent region. In [run 2](../../recordings/live-27/analysis/run-02/hook-colors.csv)
 the hook spanned Y 219–244 at 6139 and 195–220 at 6140. Keep the regular
 search active. Filter components by size and appearance, then rank them
 against the projectile path and target in Rust. Include true negatives
 with purple clutter and cases where no projectile appears.
 
 Static detection keeps live and replay pixels comparable. If new device
-fields are needed, synchronize [terrain.h](../kernels/terrain.h),
-the native bridge and [vision.rs](../src/vision.rs). Any later
+fields are needed, synchronize [terrain.h](../../kernels/terrain.h),
+the native bridge and [vision.rs](../../src/vision.rs). Any later
 feedback to CUDA needs a shared causal hint generator and an exact
 history restoration rule for seeking.
 
@@ -233,19 +233,19 @@ insufficient. A hidden target cannot authorize a new shot.
 
 Measure connected red, orange and blue fill from the left gauge edge
 over several rows. Separate a visible empty bar from unreadable HP,
-Rush and transition wipes. Compare against [red gauge samples](../recordings/live-27/analysis/red-gauge.csv).
+Rush and transition wipes. Compare against [red gauge samples](../../recordings/live-27/analysis/red-gauge.csv).
 Estimate likely drain, gains and abrupt damage with uncertainty. Pass a
-conservative HP interval to [world.rs](../src/control/planner/world.rs)
+conservative HP interval to [world.rs](../../src/control/planner/world.rs)
 so an unknown or zero reading cannot silently grant 100 HP. Keep the
 result card and score verifier independent. Defer general counter OCR.
 
 ## 4. Model the cost of waiting
 
-The [transfer proposal](phase-5.5-transfers.md) specifies the moving
+The [transfer proposal](transfers.md) specifies the moving
 target model, candidate generation and fallback when coasting is fatal.
 
 Separate physical legality from timing preferences in
-[route.rs](../src/control/route.rs) and the controller. A new shot
+[route.rs](../../src/control/route.rs) and [flight.rs](../../src/control/flight.rs). A new shot
 requires credible airborne history, a measured target, valid terrain
 and cooldown. Allow realistic early shots to reach the planner even
 when the current heuristic favors waiting.
@@ -312,9 +312,9 @@ a calibrated estimate.
 
 ## 6. Regression contract
 
-Use the [report](../recordings/live-27/analysis/report.md), [review](../recordings/live-27/analysis/review.md),
-[case list](../recordings/live-27/analysis/regression-cases.csv), [verification](../recordings/live-27/analysis/verification.csv)
-and [decision differences](../recordings/live-27/analysis/comparison-differences.csv).
+Use the [report](../../recordings/live-27/analysis/report.md), [review](../../recordings/live-27/analysis/review.md),
+[case list](../../recordings/live-27/analysis/regression-cases.csv), [verification](../../recordings/live-27/analysis/verification.csv)
+and [decision differences](../../recordings/live-27/analysis/comparison-differences.csv).
 The 11 preservation cases and 18 review rows include overlapping incidents.
 Establish independent expectations before converting review rows to tests.
 

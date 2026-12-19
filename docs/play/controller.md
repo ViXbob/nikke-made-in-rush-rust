@@ -1,0 +1,215 @@
+# Controller decisions
+
+[Automatic play](../PLAY.md) and offline decision replay share the same
+[controller](../../src/control/mod.rs). It estimates motion from the
+current and previous observations. The session gate decides whether to
+send input. See [decision fields](data.md#decision-fields) for the
+logged action, estimated landing and proposed key state.
+
+## Takeoff decisions
+
+- `rush-lane` uses three supported running poses and a moving pattern
+  of high gold coins. The glowing floor can hide Ade's feet. The controller
+  checks her face, continuous floor and speed without filling in missing
+  detections. A group of three coins on the top row times the jump before
+  the first lamp appears. The tap can continue through the takeoff flash
+  until the first callback at or after 100 ms. A grapple still requires a visible lamp and airborne
+  pose. Another Rush jump requires evidence that Ade left the ground.
+  Once the gauge reaches zero, a swing from Rush can coast to a
+  continuous, hazard-free platform even if its landing fit is unavailable.
+- `gold-arc` includes arcs made from gold, silver, fragments, shields,
+  magnets and chocolate. Any pickup can occupy the crest or a shoulder.
+  A mixed arc also needs both outer slopes. Neighbors at the height of the
+  peak suggest a coin grid and rule out the arc.
+- `obstacle` is a jump over a red table or rabbit detected directly
+  above the floor. Both arc and obstacle jumps require clear landing
+  space. Lasers and obstacles block the landing even on continuous floor.
+- `edge-obstacle` is a separate candidate when only the far end of the
+  landing interval extends beyond the viewport. It requires uninterrupted
+  floor through the visible right edge, two visible ticks beyond expected
+  contact, no gaps or lasers ahead and vertical clearance over every
+  obstacle across the timing margin. It retains `clear=false` and the
+  planner charges the uncertainty penalty.
+
+## Predictive planning
+
+At each decision the [planner](../../src/control/planner.rs) keeps up to
+eight candidate sequences per step. It looks up to two seconds ahead,
+branching on taps, shots, releases and landings. Only the first action
+can affect Space. A planned delay means wait or keep holding until
+the next observation, which starts a new search.
+
+- A tap starts with the fitted 20 ms delay. The search checks the
+  ground up to liftoff and uses the [fitted trajectory](../PHYSICS.md#motion-model)
+  to compare immediate and later jumps. A standalone prop can justify
+  a detour only when the full landing interval is clear.
+- The [scene model](../../src/control/planner/world.rs) checks pickups in
+  travel order and counts each detection once per route. A gap on foot
+  or a hit that exhausts HP eliminates the route. A shield absorbs one
+  hit. An unknown landing carries a penalty. Delaying a jump until its
+  predicted landing disappears beyond a clipped gap cannot prove safety.
+- Weights use one silver coin as one unit. Gold earns two. A hit costs
+  10 HP and an extra 18 units. Chocolate restores up to 10 HP, valued at
+  three units per HP recovered. A remaining shield is worth 24, a magnet
+  12 and a fragment eight, rising to 30 for the fourth. Missing a viable
+  calibrated timing window costs 30. These are route preferences. The
+  final score comes from the result card.
+- A possible hook uses a provisional position based on lamp motion.
+  The first-shot estimate uses 95 ms to settle and a 50 px offset left
+  of the lamp. The transfer estimate uses 134 ms and 60 px, based on
+  the 307,555 run. Actual control still requires three settled observations
+  to confirm attachment. Earlier releases can make the next shot available
+  after the 60 ms cooldown. The fit cannot establish how much an early
+  release changes height, so the search keeps the same swing curve.
+- `closing-transfer` anticipates a narrow shot over a laser or gap.
+  The lamp and face must be moving and the projected shot must align
+  at input time and miss one tick later. Repeated images keep their
+  first timestamps in a separate three-pose history. The stationary
+  safeguard still counts every observation. A lamp beyond X = 610
+  after one game tick requires three observations of the approaching lamp,
+  a gap extending from under Ade to at least the lamp, and a
+  predicted hook within the calibrated range. Rush disables this extra
+  reach. To use the extra reach with healing crosses, the controller
+  requires the full gap and a calibrated hook even after a skipped tick.
+
+## Tracking through occlusion
+
+During healing, CUDA can identify a running or jumping Ade from a
+compact patch of tinted skin above a continuous costume outline. This
+also works during the first flash before the crosses fully appear.
+The crosses alone do not establish a face, a foot or a landing.
+The detector also searches up to 15 pixels either side of the usual
+cross positions, keeping all three offsets together during rotation.
+
+### Short gaps in detection
+
+The controller estimates the next shoe and healing-cross heights from
+two recent measurements and their timestamps. A repeated image adds
+no velocity sample. An estimate expires after 70 ms. A jump or hook
+transition resets shoe velocity. A single implausible displacement
+cannot establish a landing. If an existing jump loses the feet during
+healing, a visible rising face and nearby cross can finish the normal
+100 ms tap.
+
+If a known obstacle or laser ahead disappears, the planner can carry it
+forward for two missing observations within 50 ms. Two prior matches,
+measured scroll and current floor support are required. Conflicting
+terrain or another detected hazard cancels the estimate. Predicted
+boxes stay out of the raw object CSV, scroll estimator and hook checks.
+For three touching rabbits, CUDA looks for three separate raised red
+outlines on a common base and emits one obstacle per rabbit.
+
+### Chandelier recovery
+
+- `blink-takeoff` ends an existing jump tap when a damage blink hides
+  Ade's shoes after takeoff. CUDA uses both green eyes and the costume
+  outline during ascent, then estimates the tilted face from both ear
+  trims without inventing a foot position. `blink-grapple` requires a
+  measured rise over a gap or laser, an approaching lamp and the usual
+  60 ms key-up interval. A blink after a laser jump releases Space but
+  the controller retains the launch time while the beam and closing
+  lamp remain visible. This recovery ends 200 ms into the jump.
+- `pending-grapple` bridges the start of a first shot during a measured
+  blink or chocolate effect. It requires a moving lamp. After 60 ms
+  the hook must be on the lamp row within 75 px of the lamp center.
+  This allowance ends at 135 ms and cannot confirm a catch by itself.
+- `settling-hook` keeps a grapple or transfer down while the hook reaches
+  the chandelier. The hook must be within two pixels of Y = 288 and
+  within 75 horizontal pixels of the lamp center. The controller allows
+  at most two incomplete poses within 80 ms of a complete one. On
+  successive hidden frames the hook and lamp must move together. For a
+  first grapple, the preceding visible frame must already show a hook on
+  the lamp row. Both objects must move left at least five pixels, with
+  their displacements agreeing within five pixels.
+- `tracking-hook` means three fresh frames confirm a hook moving left
+  on the lamp row. Hook tracking alone lasts at most 350 ms from latch
+  confirmation and ends by the planned release time.
+- `healing-swing` follows rising crosses when a confirmed hook exits
+  the left edge. If the flash starts later, the controller remembers
+  the tracked exit. During ascent, the crosses must rise with two visible
+  poses above a gap extending to the right edge. Near the apex, two high
+  poses over a gap and a cross near the last foot position can bridge
+  the first two observations.
+  This can delay the fitted release by up to two game ticks, subject to
+  the 820 ms hold limit. A clipped hook at the left edge can also
+  maintain a confirmed swing if the lamp keeps moving and the recent
+  shoe and healing positions agree. This path keeps the original deadline.
+- With `--phase55`, a beam extending to the right edge can also support
+  an existing hold in its final 80 ms before the next lamp appears.
+  Three rising cross positions must agree with two rising poses and a
+  confirmed hook exit. Two recent speed readings can cover one missing
+  measurement. The original release deadline still applies. A new shot
+  requires a visible lamp and a current speed estimate.
+- After release, `coast` can preserve a calibrated swing through a
+  short pose loss over a gap or a beam extending to the next lamp.
+  The controller checks the tracked hook exit, HP, scroll and proximity
+  to the recent pose. A recent shield blocks this extra laser recovery.
+- `healing-transfer` requires a visible gap or a beam reaching the next
+  lamp, three descending measurements and an approaching chandelier.
+  For a distant lamp, the controller
+  projects the last three distinct cross positions at their original
+  timestamps. Only a shot aligned at dispatch and too late one tick later
+  can use this extended range. Face and cross heights stay separate.
+- `pending-transfer` follows a shot fired from the healing crosses.
+  It allows 60 ms for the projectile to appear, 100 ms for it to rise
+  toward the lamp and 135 ms to settle. These deadlines all start at
+  dispatch. Three settled hook observations still confirm the attachment.
+
+If the hook and player disappear without a valid recovery signal, the
+key is released. The normal hook deadline still applies. After the pose returns, the
+controller uses observed face heights to judge the next descent.
+During damage flashes, fresh terrain and pickups can still supply scroll
+measurements. Ground jumps require three consecutive supported poses
+after the player reappears.
+
+## Phase 5.5 recovery checks
+
+- A lamp advance of at least two ticks, corroborated by displacement
+  and scene progress, can justify a transfer before the nominal cutoff
+  over a gap. The immediate shot must be aligned, the next dispatch
+  must be near the vertical limit, and waiting must lose at least 40%
+  of the scenario weight. Two large lamp advances with an intervening
+  repeat can also close the angular window before Ade reaches that
+  height if the lamp moves faster than expected.
+- A duplicate between three measured poses can make Ade appear to
+  descend too slowly. When the lamp advances one tick at a time and
+  the next observation has at least a 40% chance of repeating or
+  skipping a tick, the planner checks descent against lamp travel.
+  A repeated image cannot authorize another shot.
+- During healing, two distinct hook positions moving with the lamp
+  can sustain a first grapple through one duplicate within 135 ms of
+  launch. The controller still needs a third distinct contact to latch.
+- Rush lane jumps require at least 9% on the gauge to allow time for
+  takeoff and a grapple. A hook that reaches the normal row just past
+  acquisition range can confirm a Rush catch after two measured moves
+  with the lamp. For half a second after Rush, a lingering lamp over
+  uninterrupted, hazard-free floor cannot trigger another grapple.
+- A shot with a visible pose can switch to `pending-transfer` when
+  healing obscures Ade and the projectile is measured. A high hook can
+  disappear for up to 50 ms within the first 100 ms of flight. After
+  settling starts, two measured positions tracking the same lamp can
+  bridge a duplicate. Confirmation still requires three distinct samples.
+- A confirmed swing over a long gap can survive a brief break in the
+  crosses if the returning marker agrees with both a recent overlapping
+  pose and the upward motion. This does not extend the fitted release.
+- A measured HP gain can corroborate the first marker near a swing
+  apex. Over a long laser, the recovery can begin up to 160 ms before
+  release with a recent HP gain, two rising poses, three rising markers
+  and current scroll speed. The deadline stays fixed.
+- At marginal speed the timing check compares elapsed time with the
+  measured travel of the same lamp. A material discrepancy can change
+  the last safe shot. The landing model keeps its original speed range.
+- During a damage blink, `track-obstacle` keeps an already planned
+  approach for at most 220 ms. A `blink-obstacle` jump requires fresh
+  measurements of the same low table, continuous floor, a clear
+  landing and a new planner decision. For a jump over a gap, two fresh
+  rising face observations can support a grapple at a closing lamp
+  within 200 ms of launch. The Space release interval still applies.
+  A planned gap approach can retain its identity through a blink
+  while both the platform edge and its lamp stay visible. After 220 ms,
+  only a measured grounded pose at the lip can trigger this recovery.
+  It expires after 400 ms.
+
+For the design proposals prompted by live-32, see
+[projectile interception](../phase-5.5/transfers.md) and
+[confirmed swings during healing](../phase-5.5/healing.md).

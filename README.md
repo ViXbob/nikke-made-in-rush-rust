@@ -3,10 +3,15 @@
 Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE. The goal is
 **700,000 points in one run**.
 
-**Phase 5 adds predictive planning.** The [planner](docs/PLAY.md#predictive-planning)
-compares routes through the visible scene before each input. Start with a
-[decision replay](docs/PLAY.md) to inspect proposed jumps, grapples and
-transfers. Capture and replay remain read-only. Live control requires
+Start with a [decision replay](docs/PLAY.md#review-decisions-offline)
+to inspect proposed jumps, grapples and transfers. The
+[planner](docs/play/controller.md#predictive-planning) compares routes
+before each input. Phase 5 is the default. Add
+[`--phase55`](docs/PLAY.md#phase-55-replay-and-diagnostics) to use
+tracking and transfer timing. See the [training record](docs/play/results.md#training-record)
+for verified scores and replay evidence.
+
+Capture and replay remain read-only. Live control requires
 `play --send-input` and F8 in NIKKE, an explicit
 [automatic start or resume](docs/PLAY.md#start-from-the-event-menu) or a
 [training restart](docs/PLAY.md#automatic-training-restart). F12 stops play.
@@ -51,12 +56,13 @@ frames or reads Space.
 | Preview live detections, check Space or record manual play | [Capture](docs/CAPTURE.md) |
 | Inspect a frame, export annotated video or read the CSV columns | [Replay](docs/REPLAY.md) |
 | Check decisions on recordings, preview live or arm automatic play | [Play](docs/PLAY.md) |
-| Inspect live detections, input timing and outcomes | [Per-frame annotations](docs/PLAY.md#per-frame-annotations) |
-| Save short gameplay clips around HP drops or gains | [Damage and healing clips](docs/PLAY.md#damage-clips) |
-| Inspect individual 960 × 740 frames from live play | [Full-frame detector regression](docs/PLAY.md#full-frame-detector-regression) |
+| Understand action reasons, flight recovery and route choices | [Controller](docs/play/controller.md) |
+| Inspect live detections, input timing, lossless frames or HP clips | [Play data](docs/play/data.md) |
+| Review verified scores and historical replay results | [Results](docs/play/results.md) |
 | Predict a landing or repeat the two-run calibration | [Physics](docs/PHYSICS.md) |
-| Find the source, run tests or check local recordings | [Development](docs/DEVELOPMENT.md) |
+| Find the source and run tests | [Development](docs/DEVELOPMENT.md) · [Recording fixtures](docs/FIXTURES.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |
+| Review the proposed transfer and healing changes | [Phase 5.5 designs](docs/phase-5.5/README.md#live-32-design-proposals) |
 
 Use `.\target\release\rush.exe --help` to list commands. Add `--help` after
 a command to see its options.

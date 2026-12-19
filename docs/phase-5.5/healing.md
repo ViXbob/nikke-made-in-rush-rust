@@ -1,6 +1,6 @@
 # Phase 5.5 · Recovering a confirmed swing during healing
 
-**Design proposal.** The [Phase 5.5 controller](phase-5.5-design.md)
+**Design proposal.** The [Phase 5.5 controller](README.md)
 can release Space while the hook is still attached. During rotation,
 healing can hide both the face and feet. The controller needs to decide
 whether an existing swing is still credible as the visible evidence
@@ -9,56 +9,56 @@ changes. Choosing when to fire at the next chandelier is a separate problem.
 ## What happened in live-32
 
 Run 4 shows the failure **after confirmation**. These times use the
-observation clock in the [frame log](../recordings/live-32/run-04/frames.csv).
+observation clock in the [frame log](../../recordings/live-32/run-04/frames.csv).
 Positions use 960 × 740 reference pixels. Smaller Y means higher on screen.
 
 | Frame | Evidence | Controller response |
 | --- | --- | --- |
 | 6313–6314 | HP rose from 53 to 63 one frame after dispatch. | Grapple at 6313. |
 | 6319–6321 | Last full pose at 6319. Distinct hook motion confirmed the catch at 6321. | Held Space and tracked the swing. |
-| 6340–6342 | Hook X moved 241 → 229 → 223 near Y 288. The healing marker rose from Y 503 to 493 to 482. | At [6342](../recordings/live-32/analysis/run-04/frame-6342.png) the hook still read `Confirmed`, but the controller issued `Release / lost-player`. |
+| 6340–6342 | Hook X moved 241 → 229 → 223 near Y 288. The healing marker rose from Y 503 to 493 to 482. | At [6342](../../recordings/live-32/analysis/run-04/frame-6342.png) the hook still read `Confirmed`, but the controller issued `Release / lost-player`. |
 | 6343 | The hook left view and the marker rose to Y 471. | The controller had already cleared the swing. |
-| 6376–6394 | The next lamp passed over a gap. HP dropped from 62 to zero as Ade fell. | The controller waited at [6376](../recordings/live-32/analysis/run-04/frame-6376.png). |
+| 6376–6394 | The next lamp passed over a gap. HP dropped from 62 to zero as Ade fell. | The controller waited at [6376](../../recordings/live-32/analysis/run-04/frame-6376.png). |
 
-At 6342 the [diagnostics](../recordings/live-32/run-04/diagnostics.csv)
-gave the swing a weight of 0.942046. The [actual key release](../recordings/live-32/analysis/review-actions.csv)
+At 6342 the [diagnostics](../../recordings/live-32/run-04/diagnostics.csv)
+gave the swing a weight of 0.942046. The [actual key release](../../recordings/live-32/analysis/review-actions.csv)
 came **275.028 ms before the planned deadline**. The recording cannot
 establish whether a later release would have prevented the fall.
 
 ### Why the hold ended
 
-The [live-32 build](../recordings/live-32/analysis/session.json) split
-recovery across several paths in [the controller](../src/control/mod.rs).
+The [live-32 build](../../recordings/live-32/analysis/session.json) split
+recovery across several paths in [the controller](../../src/control/mod.rs).
 At 6342 they left a gap in coverage.
 
-- `Flight::occluded_hold` allowed `tracking-hook` for 350 ms after
+- [`Flight::occluded_hold`](../../src/control/flight/grapple.rs) allowed `tracking-hook` for 350 ms after
   confirmation. The elapsed time was 353.958 ms.
-- `Flight::healing_height` required the hook to have disappeared.
+- [`Flight::healing_height`](../../src/control/flight/healing.rs) required the hook to have disappeared.
   The hook was still visible.
 - The clipped-hook path in `Flight::bridge` required estimates for
   both feet and healing markers. The last full pose was 383.354 ms old.
-  [Pose history](../src/control/history.rs) expires after 70 ms. The
-  [recent-heal flag](../src/control/belief.rs) had also expired after 200 ms.
+  [Pose history](../../src/control/history.rs) expires after 70 ms. The
+  [recent-heal flag](../../src/control/belief.rs) had also expired after 200 ms.
 - The `lost-player` path released Space and cleared `Flight` and the
   three recent frames. This discarded confirmation, the fitted trajectory
   and the deadline. `Belief` persisted, but its mode weights depend in
   part on `Flight`. A high weight alone cannot prove attachment.
 
-In run 1 at [3801](../recordings/live-32/analysis/run-01/frame-3801.png),
+In run 1 at [3801](../../recordings/live-32/analysis/run-01/frame-3801.png),
 the hook had already left view. The shield was recently detected and the
 markers were rising over a laser. Space released 194.422 ms early without
 immediate HP loss. Extending the 350 ms limit alone would still leave
 recovery dependent on which measurements happen to be visible at expiry.
 
-The [live-31 regression](../tests/unit/phase55.rs) at run 4 frames
+The [live-31 regression](../../tests/unit/control/phase55.rs) at run 4 frames
 6444–6445 covers a duplicate **before confirmation**. In the [paired
-live-32 replay](../recordings/live-32/analysis/policy-comparison.csv),
+live-32 replay](../../recordings/live-32/analysis/policy-comparison.csv),
 the only input sequence that changed from `502497e` was the skipped
 1% Rush jump in run 2 at 3190. All healing actions stayed the same.
 
 ## 1. One transition function, three independent dimensions
 
-Use [the shared contract](phase-5.5-design.md#shared-contract). One
+Use [the shared contract](README.md#shared-contract). One
 causal transition function owns recovery and the current physical state.
 The estimator supplies measurements and uncertainty. The planner may
 suggest an earlier release or a new shot in a legal state. Only the
@@ -156,7 +156,7 @@ the last *unclipped* bounds by the lamp's measured travel, intersect
 with the visible playfield, and compare the remaining width and visible
 edge. Do not shift an already clipped center as if it were the whole hook.
 
-In the [run 4 object log](../recordings/live-32/run-04/objects.csv)
+In the [run 4 object log](../../recordings/live-32/run-04/objects.csv)
 the hook bounds changed from X 212–247 at 6341 to X 209–237 at 6342.
 The lamp moved 12 px left. Translating the full prior bounds predicts
 200–235, of which about 209–235 remains visible. That explains why
@@ -264,7 +264,7 @@ The existing `Swing::confirmed` can store the earlier fit reference.
 Split those meanings in diagnostics and in the proposed state.
 
 For a fitted non-Rush swing, initialize the ordinary deadline in seconds
-using [the existing hold calculation](../src/control/mod.rs).
+using [the existing hold calculation](../../src/control/flight/swing.rs).
 
 ```text
 hold_seconds = clamp(fit_time − press_time + fitted_duration − 0.462,
@@ -277,7 +277,7 @@ applicable. Do not restart the clock at pose loss, edge exit, a new
 cross, a repeat or reacquisition. A normal earlier release or a safety
 stop may shorten a hold. A context change may never extend it. Keep
 the absolute 820 ms cap, 100 ms jump tap, 60 ms key-up spacing and
-the [session watchdog](../src/session/play/keyboard.rs).
+the [session watchdog](../../src/session/play/keyboard.rs).
 
 On the first callback at or after the effective deadline, propose
 release before evaluating another hold. Log the actual dispatch time
@@ -301,12 +301,12 @@ between the remaining decision time and the 275.028 ms early key-up.
 At 6343 an expected edge exit can transfer support to measured crosses
 at Y 493, 482 and 471. Continue only if the new evidence passes the
 motion check. A valid release preserves the departing arc and attempt
-eligibility after cooldown. At 6376 the [transfer planner](phase-5.5-transfers.md)
+eligibility after cooldown. At 6376 the [transfer planner](transfers.md)
 can evaluate a fresh measured target if the flight is still supported.
 Never queue a transfer at 6376. The original trace diverges at 6342.
 
 **Run 1, frame 3801.** The hook had already exited and the body was
-measured through 3800. The [image](../recordings/live-32/analysis/run-01/frame-3801.png)
+measured through 3800. The [image](../../recordings/live-32/analysis/run-01/frame-3801.png)
 shows the shield, rising sprite and rope over a laser. The crosses
 moved from Y 448 to 440 to 432 while the recent feet and markers
 overlapped. Evaluate priority 5 even though the shield detector
@@ -324,11 +324,11 @@ marker still loses to priority 1.
 
 ### Migrate without competing decision paths
 
-1. In [belief.rs](../src/control/belief.rs) and
-   [history.rs](../src/control/history.rs), expose per-source ages,
+1. In [belief.rs](../../src/control/belief.rs) and
+   [history.rs](../../src/control/history.rs), expose per-source ages,
    distinct observations, original bounds, clipped extent, marker
    alignment and residuals. Keep raw detector marks and exports intact.
-2. In a proposed `src/control/flight.rs`, reduce evidence and previous
+2. In [flight.rs](../../src/control/flight.rs), reduce evidence and previous
    state into one physical transition, allowed inputs, release deadline
    and reason. Initially log this beside the legacy decision. Keep
    `Controller::step` as the deterministic entry point. Do not add
@@ -372,9 +372,9 @@ motion, expected clipping, true detachment and deadline expiry.
 | Live-32 run 3 at 3323 and run 5 at 11132 | Preserve safe release during the Rush wipe and game ending. |
 | Live-27 run 1 at 4933–4937 and live-28 run 2 at 3626 | Preserve successful mixed-pose handoffs and the original planned release. |
 
-Use the [live-32 case index](../recordings/live-32/analysis/regression-cases.csv),
-[report](../recordings/live-32/analysis/report.md) and
-[paired evaluation plan](phase-5.5-design.md#evaluation-order).
+Use the [live-32 case index](../../recordings/live-32/analysis/regression-cases.csv),
+[report](../../recordings/live-32/analysis/report.md) and
+[paired evaluation plan](README.md#evaluation-order).
 Measure premature releases on independently supported swings, false
 holds after detachment, maximum overrun, lost confirmed dispatches and
 how often a legitimate transfer remains available after key-up.

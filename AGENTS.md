@@ -17,12 +17,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The default suite needs CUDA and runs with NIKKE closed. With the four
-manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
-from runs 10, 12, 13, 16, 17, 18, 19 and 21 through 31, run
-`cargo test --release --locked -- --include-ignored`.
-For just the four manual recordings, append
-`--skip control::transfer_tests:: --skip control::phase55_tests:: --skip live_23_run_04_lossless_replay --skip live_28_training_results`.
+The default suite needs CUDA and runs with NIKKE closed. See the
+[recording fixtures](docs/FIXTURES.md) for the full suite, manual-only
+checks and individual live replay commands.
 
 ## Implementation
 
@@ -39,10 +36,15 @@ For just the four manual recordings, append
 
 ## Workflow
 
-- Before every commit, check for regressions on both recorded runs and
-  the latest live data. Require a verified live score above the previous
-  committed best (currently 589,045). Keep changes uncommitted if either
-  check fails. Only start live play when requested.
+- For documentation and file organization, check links and paths. For
+  behavior-preserving refactors, run the relevant tests and compare
+  replay decisions. These changes require no new live score.
+- Before committing gameplay changes, check for regressions on both
+  recorded runs and the latest live data. Require a verified live score
+  above the [best verified training score](docs/play/results.md#training-record).
+  Keep gameplay changes uncommitted if either check fails. A checkpoint
+  with a lower score leaves the record unchanged.
+- Only start live play when requested.
 - Test [automatic play](docs/PLAY.md) on both recordings first. Keep
   `src/control/` independent of manual key data and Windows input.
   Live input requires `play --send-input` and F8, `--restart` or `--start`.
