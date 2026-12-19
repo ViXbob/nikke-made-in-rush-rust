@@ -232,7 +232,12 @@ fn gpu_detects_lit_and_dimmed_platforms_and_rejects_partial_stripes() -> Result<
 #[test]
 fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
-    for (text, expected) in [("232445", 232445), ("106789", 106789), ("241810", 241810)] {
+    for (text, expected) in [
+        ("232445", 232445),
+        ("106789", 106789),
+        ("241810", 241810),
+        ("589045", 589045),
+    ] {
         let mut rgba = vec![0; SIZE.bytes()];
         let mut set = |x: i32, y: i32, color: [u8; 4]| {
             let i = (y * 960 + x) as usize * 4;
@@ -269,6 +274,29 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
                 }
             }
         }
+        if text == "589045" {
+            // A colored stripe alone is not a banner. Add separated
+            // dark outlines around the lettering before accepting it.
+            for x in 425..535 {
+                for y in 541..554 {
+                    let i = 4 * (y * 960 + x);
+                    rgba[i..i + 4].copy_from_slice(if (442..518).contains(&x) {
+                        &gold
+                    } else {
+                        &[255; 4]
+                    });
+                }
+            }
+            assert_eq!(gpu.detect(Input::Replay(&rgba), None)?.total_score, -1);
+            for x in 442..518 {
+                for y in 541..554 {
+                    if !(544..=551).contains(&y) || x % 8 < 2 {
+                        let i = 4 * (y * 960 + x);
+                        rgba[i..i + 4].fill(0);
+                    }
+                }
+            }
+        }
         let s = gpu.detect(Input::Replay(&rgba), None)?;
         assert_eq!(s.total_score, expected);
         assert_eq!(
@@ -276,6 +304,14 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
             "score alone cannot authorize a restart"
         );
         assert!(s.objects().is_empty());
+        if text == "589045" {
+            let mut covered = rgba.clone();
+            for row in 517..=537 {
+                covered[4 * (row * 960 + 385)..4 * (row * 960 + 576)].fill(0);
+            }
+            let missing = gpu.detect(Input::Replay(&covered), None)?;
+            assert_eq!((missing.total_score, missing.training_restart), (-1, 0));
+        }
         rgba[(392 * 960 + 361) * 4..][..4].fill(0);
         assert_eq!(gpu.detect(Input::Replay(&rgba), None)?.total_score, -1);
     }

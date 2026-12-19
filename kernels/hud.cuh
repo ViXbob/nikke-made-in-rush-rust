@@ -145,6 +145,26 @@ __device__ int read_total(const unsigned* cols) {
     return count ? total : -1;
 }
 
+// NEW RECORD covers the normal white patch below the score. Check
+// separated parts of both words for warm letters and their black outline.
+// The panel, score digits and training controls are checked independently.
+__device__ bool record_banner(View v) {
+    if (v(434, 548).z <= 205 || v(525, 548).z <= 205) return false;
+    const int starts[] = {446, 474, 496};
+    for (int start : starts) {
+        int gold = 0, ink = 0;
+        for (int x = start; x < start + 16; x += 2) {
+            for (int y = 543; y <= 551; y += 2) {
+                uchar4 p = v(x, y);
+                gold += p.x > 170 && p.y > 80 && p.z < 115 && p.x > p.z + 90;
+                ink += p.x < 80 && p.y < 80 && p.z < 80;
+            }
+        }
+        if (gold < 8 || ink < 7) return false;
+    }
+    return true;
+}
+
 // The training card has a black 训练结果 title, a grey 返回 button
 // and a white 重新开始 label on the orange button at (552, 657).
 // Check the letter strokes as well as the colours before allowing a click.
@@ -249,8 +269,9 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
         // The upper gold border can straddle rows after downscaling.
         uchar4 rim = v(372, 112);
         if (rim.x <= 180) rim = v(372, 113);
-        results = v(361, 392).z > 205 && v(370, 548).z > 205 && v(490, 545).z > 205 && v(478, 460).x < 85 &&
-                  v(470, 557).x < 100 && rim.x > 180 && rim.z < 131;
+        results = v(361, 392).z > 205 && v(370, 548).z > 205 && v(478, 460).x < 85 &&
+                  v(470, 557).x < 100 && rim.x > 180 && rim.z < 131 &&
+                  (v(490, 545).z > 205 || record_banner(v));
         s->total_score = -1;
     }
     __syncthreads();

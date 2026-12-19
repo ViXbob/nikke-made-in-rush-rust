@@ -106,13 +106,24 @@ pub(in crate::control) fn evaluate(
     // still have an in-support timing scenario. Require overlap with the
     // measured speed interval and the observed high-speed neighborhood.
     let dv = (e.sigma / dt).clamp(4., 32.);
-    let overlap = v <= 989. && physics::trajectory(v - dv, Some(hook)).is_some();
+    // Live-30 measured successful transfers through 1,010 px/s. This
+    // extends the timing check only, never the fitted landing curve.
+    let overlap = v <= 1010. && physics::trajectory(v - dv, Some(hook)).is_some();
     if !result.supported && !overlap {
         result.reason = "outside-fit";
         return result;
     }
 
-    let vy = (f64::from(y - y0) / dt).min(1100.);
+    // Long callbacks can overstate time relative to visible progress.
+    // Near the fit boundary, cross-check using the displacement of the
+    // same chandelier and the measured rolling speed.
+    let displacement = f64::from(x0 - x);
+    let elapsed = if gap && !result.supported && v * dt > displacement + 3. * e.sigma {
+        displacement / v
+    } else {
+        dt
+    };
+    let vy = (f64::from(y - y0) / elapsed).min(1100.);
     let spread = (e.spread + e.sigma).clamp(3., 14.);
     let base = Outcome::initial(scene, e).utility();
     let fatal = gap || (laser && e.hp.is_some_and(|hp| hp <= 10));
@@ -147,11 +158,25 @@ pub(in crate::control) fn evaluate(
     // Inside the normal band the beam still accounts for the full route.
     // Outside it, only advance a shot if the next ordinary tick cannot
     // enter normal range and dispatch remains robust to timing error.
-    // The nominal next dispatch must itself reach the limit. Keep
-    // subpixel precision here, so a value at the edge cannot round
-    // down and hide the risk of one more tick of descent.
+    // A measured multi-tick advance can recur after a duplicate.
+    // Treat that as a contested last opportunity only when both lamp
+    // displacement and scene progress agree and waiting is risky.
     let marker_error = if f.face.is_none() { spread } else { 0. };
-    let at_limit = f64::from(y) + marker_error + vy * (INPUT_DELAY + TICK) >= 425.;
+    let next = f64::from(y) + marker_error + vy * (INPUT_DELAY + TICK);
+    let multi_tick =
+        gap && e.progress.is_some_and(|ticks| ticks >= 2) && f64::from(x1 - x) > 1.5 * v * TICK;
+    let skipped = multi_tick
+        && result.wait.lost >= 0.40
+        && next + spread * 10. * (INPUT_DELAY + TICK) >= 425.;
+    // Two callbacks can cover more world travel than their timestamps
+    // imply. At a marginal speed, a one-third tick discrepancy warrants
+    // checking a second tick of descent before deciding to wait.
+    let compressed = gap
+        && !result.supported
+        && e.progress == Some(1)
+        && displacement - v * dt > (v * TICK / 3.).max(3. * e.sigma)
+        && next + vy * TICK >= 425.;
+    let at_limit = next >= 425. || skipped || compressed;
     result.advance = x - (v * TICK).round() as i32 > 610
         && at_limit
         && result.now.lost < 0.25

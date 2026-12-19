@@ -143,6 +143,36 @@ Run it offline with the CUDA release build.
 cargo test --release --locked --lib phase55_live27_regressions -- --ignored
 ```
 
+The live-28 checks use the three original runs and their focus logs.
+The card test also needs `recordings/live-28/analysis/result.png` and
+`result-before-start.png` in each of its `run-02` and `run-03` folders.
+The tests cover all three scores, including the NEW RECORD banner,
+and verify that a covered Restart label prevents automatic restart.
+Run 2 holds Space through 3626–3628, releases at 3629 and proposes
+the next transfer at 3647. The footage has no hook from this new shot.
+The test checks release at 3652 and preserves the other runs' actions.
+
+```powershell
+cargo test --release --locked --lib phase55_live28 -- --ignored
+cargo test --release --locked --test integration live_28_training_results -- --ignored
+```
+
+The live-29 fixture reads all five archives and their original focus logs.
+It checks every action outside the recovery windows. In run 2 the shot
+at 6775 must survive the healing flash, the high hook leaving the scan
+area and a repeated settling frame. Runs 3 and 4 test two-tick advances.
+Run 5 checks an earlier grapple, a jump over a measured table during a
+blink and a swing through interrupted healing markers. Run it with
+`cargo test --release --locked --lib phase55_live29 -- --ignored`.
+
+Live-30 adds five more complete archives with their focus logs. Run
+`cargo test --release --locked --lib phase55_live30 -- --ignored` to
+check the healing holds, the reappearing runner at the edge of a gap,
+the two high-speed misses and the complete 671,975 action sequence.
+For survival tests, record five live outcomes. Count HP depletion only
+when the HP trace and final images rule out a fall. A zero reading alone
+does not establish the cause. Count uncertain outcomes against the target.
+
 Use the [diagnostic replay](PLAY.md#phase-55-replay-and-diagnostics)
 to compare policies on a full run. Clip-only replays lack the approach
 history. Check all available automated histories before live testing.

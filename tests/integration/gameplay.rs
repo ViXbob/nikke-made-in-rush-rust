@@ -276,3 +276,76 @@ fn tutorial_regressions() -> Result<()> {
     assert_eq!(frames, 240);
     Ok(())
 }
+
+fn normalized_snapshot(file: &str) -> Result<Vec<u8>> {
+    use std::{fs::File, io::BufReader};
+    let mut reader = png::Decoder::new(BufReader::new(File::open(file)?)).read_info()?;
+    let mut bytes = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .context("oversized result screenshot")?
+    ];
+    let info = reader.next_frame(&mut bytes)?;
+    assert_eq!(
+        (info.color_type, info.bit_depth),
+        (png::ColorType::Rgba, png::BitDepth::Eight)
+    );
+    let (w, h) = (info.width as usize, info.height as usize);
+    assert!(w >= 960 && h >= 740);
+    // Snapshot PNGs are full-size RGBA. Average the same source footprint
+    // as normalize() in kernels/terrain.cu before passing them to CUDA.
+    let mut normalized = vec![0; SIZE.bytes()];
+    for (i, out) in normalized.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % 960, i / 960);
+        let mut sum = [0u32; 4];
+        let mut n = 0;
+        for v in y * h / 740..(y + 1) * h / 740 {
+            for u in x * w / 960..(x + 1) * w / 960 {
+                let k = (v * w + u) * 4;
+                for (s, p) in sum.iter_mut().zip(&bytes[k..k + 4]) {
+                    *s += u32::from(*p);
+                }
+                n += 1;
+            }
+        }
+        *out = sum.map(|v| (v / n) as u8);
+    }
+    Ok(normalized)
+}
+
+#[test]
+#[ignore = "requires live-28 result screenshots and CUDA"]
+fn live_28_training_results_accept_the_record_banner() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    for (file, score) in [
+        ("run-02/result-before-start.png", 483_215),
+        ("run-03/result-before-start.png", 145_615),
+        ("result.png", 589_045),
+    ] {
+        let mut rgba = normalized_snapshot(&format!("recordings/live-28/analysis/{file}"))?;
+        let result = gpu.detect(Input::Replay(&rgba), None)?;
+        assert_eq!(
+            (result.total_score, result.training_restart),
+            (score, 1),
+            "{file}"
+        );
+        assert_eq!(result.menu, 0);
+        assert!(result.objects().is_empty());
+        // A complete score with a covered restart label must never allow a click.
+        for y in 650..=664 {
+            rgba[4 * (y * 960 + 528)..4 * (y * 960 + 578)].fill(0);
+        }
+        let covered = gpu.detect(Input::Replay(&rgba), None)?;
+        assert_eq!((covered.total_score, covered.training_restart), (score, 0));
+        if file == "result.png" {
+            assert!(rgba[(545 * 960 + 490) * 4 + 2] < 205);
+            for y in 542..=554 {
+                rgba[4 * (y * 960 + 440)..4 * (y * 960 + 470)].fill(0);
+            }
+            let partial = gpu.detect(Input::Replay(&rgba), None)?;
+            assert_eq!((partial.total_score, partial.training_restart), (-1, 0));
+        }
+    }
+    Ok(())
+}

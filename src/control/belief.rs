@@ -37,6 +37,7 @@ pub(crate) struct Estimate {
     pub exit: bool,
     pub hp: Option<i32>,
     pub blink: bool,
+    pub recent_heal: bool,
     pub matches: usize,
     pub missing: usize,
     pub target: Option<u32>,
@@ -119,6 +120,8 @@ pub(super) struct Belief {
     cross_offset: Option<f64>,
     hp: Option<(i32, f64)>,
     damage_until: f64,
+    healing_until: f64,
+    shielded_contact: bool,
     modes: [f64; 4],
     existence: f64,
     cadence: [f64; 4],
@@ -166,11 +169,17 @@ impl Belief {
             if let Some((prev, seen)) = self.hp
                 && t - seen <= 0.080
                 && scene.hp > 0
-                && prev - scene.hp >= 5
             {
-                self.damage_until = t + 2.;
+                if prev - scene.hp >= 5 {
+                    self.damage_until = t + 2.;
+                    self.healing_until = 0.;
+                } else if prev > 0 && (5..=11).contains(&(scene.hp - prev)) {
+                    self.healing_until = t + 0.20;
+                }
             }
             self.hp = Some((scene.hp, t));
+        } else if scene.rush >= 0 {
+            self.healing_until = 0.;
         }
         let (hp, seen) = self.hp?;
         let age = t - seen;
@@ -447,6 +456,19 @@ impl Belief {
             .iter_mut()
             .for_each(|v| *v *= (-dt.max(0.) / 0.35).exp());
         let hp = self.health(scene, frame.t, repeat);
+        // A shield can be spent on a laser without an HP change. The
+        // ensuing invulnerability blink also hides the running pose.
+        let shield = scene.find(BUBBLE).is_some();
+        if self.shielded_contact && !shield && dt <= 0.05 && !repeat && scene.rush < 0 {
+            self.damage_until = frame.t + 2.;
+        }
+        self.shielded_contact = shield
+            && frame.grounded()
+            && scene.objects().iter().any(|m| {
+                matches!(m.kind, LASER | OBSTACLE)
+                    && m.left < physics::ROOT_X + 60
+                    && m.right > physics::ROOT_X - 60
+            });
         let blink = frame.t < self.damage_until;
         let (latch, exit, projectile) = self.observe_hook(scene, frame, flight, policy.tracking);
         let (height, age, spread, descending) =
@@ -472,6 +494,7 @@ impl Belief {
             exit,
             hp,
             blink,
+            recent_heal: frame.t < self.healing_until,
             matches: world.matches,
             missing: world.missing,
             target: world.lamp,

@@ -19,10 +19,10 @@ cargo test --release --locked
 
 The default suite needs CUDA and runs with NIKKE closed. With the four
 manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
-from runs 10, 12, 13, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26 and 27, run
+from runs 10, 12, 13, 16, 17, 18, 19 and 21 through 30, run
 `cargo test --release --locked -- --include-ignored`.
 For just the four manual recordings, append
-`--skip control::transfer_tests:: --skip control::phase55_tests:: --skip live_23_run_04_lossless_replay`.
+`--skip control::transfer_tests:: --skip control::phase55_tests:: --skip live_23_run_04_lossless_replay --skip live_28_training_results`.
 
 ## Implementation
 

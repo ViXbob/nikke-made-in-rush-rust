@@ -153,6 +153,39 @@ The raw object and frame exports keep their original schema.
   mark a timing decision whose speed interval only partly overlaps
   the calibrated fit. `scenarios=0` means no comparison ran.
 
+### Phase 5.5 recovery checks
+
+- A lamp advance of at least two ticks, corroborated by displacement
+  and scene progress, can justify a transfer before the nominal cutoff
+  over a gap. The immediate shot must be aligned, the next dispatch
+  must be near the vertical limit, and waiting must lose at least 40%
+  of the scenario weight. A repeated image cannot authorize another shot.
+- A shot with a visible pose can switch to `pending-transfer` when
+  healing obscures Ade and the projectile is measured. A high hook can
+  disappear for up to 50 ms within the first 100 ms of flight. After
+  settling starts, two measured positions tracking the same lamp can
+  bridge a duplicate. Confirmation still requires three distinct samples.
+- A confirmed swing over a long gap can survive a brief break in the
+  crosses if the returning marker agrees with both a recent overlapping
+  pose and the upward motion. This does not extend the fitted release.
+- A measured HP gain can corroborate the first marker near a swing
+  apex. Over a long laser, the recovery can begin up to 160 ms before
+  release with a recent HP gain, two rising poses, three rising markers
+  and current scroll speed. The deadline stays fixed.
+- At marginal speed the timing check compares elapsed time with the
+  measured travel of the same lamp. A material discrepancy can change
+  the last safe shot. The landing model keeps its original speed range.
+- During a damage blink, `track-obstacle` keeps an already planned
+  approach for at most 220 ms. A `blink-obstacle` jump requires fresh
+  measurements of the same low table, continuous floor, a clear
+  landing and a new planner decision. For a jump over a gap, two fresh
+  rising face observations can support a grapple at a closing lamp
+  within 200 ms of launch. The Space release interval still applies.
+  A planned gap approach can retain its identity through a blink
+  while both the platform edge and its lamp stay visible. After 220 ms,
+  only a measured grounded pose at the lip can trigger this recovery.
+  It expires after 400 ms.
+
 ### Manual replay results
 
 The controller sees only current and earlier CUDA detections, timestamps
@@ -561,6 +594,9 @@ click. Press **F12** or switch away from NIKKE to stop all attempts.
 
 When scrolling stops, the player releases Space and checks the result
 without sending input. The training card must stay stable for two seconds.
+The reader accepts either white space below the score or the gold and
+black NEW RECORD lettering between the white margins. Score digits,
+the training title and both buttons must still pass their own checks.
 If the score is below the target and attempts remain, the next attempt
 checks the same score and Restart button for five more frames before
 clicking. A stationary screen without a verified training result ends
@@ -782,6 +818,12 @@ outlines on a common base and emits one obstacle per rabbit.
   the 820 ms hold limit. A clipped hook at the left edge can also
   maintain a confirmed swing if the lamp keeps moving and the recent
   shoe and healing positions agree. This path keeps the original deadline.
+- With `--phase55`, a beam extending to the right edge can also support
+  an existing hold in its final 80 ms before the next lamp appears.
+  Three rising cross positions must agree with two rising poses and a
+  confirmed hook exit. Two recent speed readings can cover one missing
+  measurement. The original release deadline still applies. A new shot
+  requires a visible lamp and a current speed estimate.
 - After release, `coast` can preserve a calibrated swing through a
   short pose loss over a gap or a beam extending to the next lamp.
   The controller checks the tracked hook exit, HP, scroll and proximity
