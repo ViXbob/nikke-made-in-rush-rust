@@ -17,9 +17,38 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The default suite needs CUDA and runs with NIKKE closed. See the
-[recording fixtures](docs/FIXTURES.md) for the full suite, manual-only
-checks and individual live replay commands.
+The default suite needs CUDA and runs with NIKKE closed. The
+[regression corpus](docs/FIXTURES.md) consists of **44 complete live
+runs** from live-23 through live-32, with 375,651 frames. The routine
+suite includes those replays and a 300-frame archive round trip.
+
+```powershell
+cargo test --release --locked -- --include-ignored --test-threads=5
+```
+
+For recording, codec or archive changes, also run the
+[deep archive check](docs/FIXTURES.md#archive-round-trips). It rewrites
+all 10,603 frames of live-23 run 04 and needs about 5 GB of temporary
+space. The routine command excludes this test even with `--include-ignored`.
+
+```powershell
+cargo test --release --locked --features deep-archive --lib session::archive::tests::live_23_run_04_full_archive -- --ignored --exact --nocapture
+```
+
+For controller changes, replay all 44 runs with
+
+```powershell
+cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture
+```
+
+The [test-only scene cache](docs/FIXTURES.md#scene-cache) reuses CUDA
+detections across controller edits. Both policies run on every frame.
+Use `RUSH_REPLAY_MODE=fresh` to recheck pixels and CUDA end to end,
+including after GPU or driver changes. Every attempt still needs its
+original `frames.rush` and `frames.csv`.
+Use the CSV's focus and both timestamps. Never feed recorded actions
+or key states to the controller. Missing runs must fail the regression.
+Do not substitute clips or depend on deleted manual or partial runs.
 
 ## Implementation
 
@@ -39,13 +68,14 @@ checks and individual live replay commands.
 - For documentation and file organization, check links and paths. For
   behavior-preserving refactors, run the relevant tests and compare
   replay decisions. These changes require no new live score.
-- Before committing gameplay changes, check for regressions on both
-  recorded runs and the latest live data. Require a verified live score
+- Before committing gameplay changes, check all 44 retained runs and
+  any newer complete live data. Require a verified live score
   above the [best verified training score](docs/play/results.md#training-record).
   Keep gameplay changes uncommitted if either check fails. A checkpoint
   with a lower score leaves the record unchanged.
 - Only start live play when requested.
-- Test [automatic play](docs/PLAY.md) on both recordings first. Keep
+- Run all 44 replays before testing [automatic play](docs/PLAY.md) live.
+  Review the first differing decision in each affected run. Keep
   `src/control/` independent of manual key data and Windows input.
   Live input requires `play --send-input` and F8, `--restart` or `--start`.
   For a requested automatic live test, use `--start` to recognize the

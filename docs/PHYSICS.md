@@ -26,14 +26,27 @@ still be outside the viewport at the time of prediction.
 
 ## Refit and validate
 
-Use two independent [manual runs](CAPTURE.md#record-a-full-run) in
-`RUSH0002` or `RUSH0003` format with Space timing and a 960 × 740 analysis layout.
-Each run needs at least three isolated jumps and five complete grapples
-with scroll measurements. Vary hook positions and speeds. Substitute
-your input filenames as needed and choose fresh output names.
+For normal regression, use the [full live suite](FIXTURES.md). The
+[fit test](../tests/unit/physics/calibration.rs) checks known synthetic
+jump and swing parameters, including a separate validation clock.
+The [model tests](../tests/unit/physics/model.rs) cover the shipped fit.
 
 ```powershell
-.\target\release\rush.exe calibrate recordings\real-01.rush recordings\real-02.rush --csv recordings\validation.csv --traces recordings\trajectories.csv
+cargo test --release --locked --lib physics::
+```
+
+Refitting is optional and requires two **new** independent
+[manual captures](CAPTURE.md#record-a-full-run) in `RUSH0002` or
+`RUSH0003` format with Space timing at 960 × 740. The automatic
+`frames.rush` files store no manual Space events. A focus log cannot
+replace press timestamps for `calibrate`.
+
+Each new recording needs at least three isolated jumps and five complete
+grapples with scroll measurements. Vary hook positions and speeds.
+After capturing both files, substitute their paths here.
+
+```powershell
+.\target\release\rush.exe calibrate recordings\calibration-a.rush recordings\calibration-b.rush --csv recordings\validation.csv --traces recordings\trajectories.csv
 ```
 
 The command replays CUDA detections from the original files. It trains
@@ -51,20 +64,13 @@ pooled coefficients. Recalibration leaves the built-in profile unchanged.
   the observation window. An `unconfirmed` press has neither a clear
   jump nor a settled hook. These rows do not count toward landing error.
 
-To check the built-in profile against the two original
-[local recordings](DEVELOPMENT.md#local-recordings), run the regression test.
-
-```powershell
-cargo test --release --locked recorded_physics -- --ignored
-```
-
 ## Results
 
-The calibration used both 60 FPS manual runs at 960 × 740. For each
-validation pass, the coefficients came entirely from the other run.
-The [built-in profile](../src/physics/reference.rs) then used both runs.
-Both clips informed development of the detector and event rules, so a
-new run would provide a stronger independent check.
+These historical measurements describe the [built-in profile](../src/physics/reference.rs).
+The original calibration used two manual runs at 60 FPS and 960 × 740.
+Each validation pass fit one run and predicted the other. The pooled
+fit used both. Those source recordings were retired. The current
+regressions exercise the model without refitting the historical data.
 
 | Held-out run | Motion | Landings | Median time error | p95 time error | Travel samples | Median travel error | p95 travel error |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

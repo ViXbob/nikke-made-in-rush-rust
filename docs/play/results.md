@@ -37,82 +37,32 @@ describe the two remaining control problems.
 
 ## Replay results
 
-These historical checks compare actions on recorded trajectories.
-Use the [play guide](../PLAY.md) for current commands and the
-[fixture catalog](../FIXTURES.md) for the recordings each test needs.
+The [current regression](../FIXTURES.md) checks 44 complete live runs
+against the controller at `8e1226a`. On the same 375,651 observations,
+the two policies produced the following baseline decisions.
 
-### Manual replay results
+| Policy | Jump | Grapple | Transfer | Release | Frames differing from the original action |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phase 5 | 2,496 | 1,876 | 1,278 | 5,650 | 882 |
+| Phase 5.5 | 2,493 | 1,874 | 1,307 | 5,674 | 549 |
 
-The controller sees only current and earlier CUDA detections, timestamps
-and whether NIKKE had focus. Space state and key transitions are excluded
-from the policy. Once the trace is complete, the scorer pairs each
-proposal with the closest unused manual press of the same kind within
-100 ms. Releases are compared only for pairs with both release times.
+Every proposed press has a release. The live logs span different
+controller versions. The [expectations](../../tests/unit/control/live/expectations.rs)
+record the exact frames where each policy differs from the original.
+The difference counts include holds and releases. They measure
+reproducibility. They cannot establish the outcome of a shot that the
+game never received.
 
-| Manual clip | Frames | Jumps | First grapples | Transfers | Presses matched | Releases matched |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `real-01.rush` | 5,912 | 40 | 29 | 13 | 76 / 82 | 59 / 76 |
-| `real-02.rush` | 8,439 | 49 | 40 | 25 | 108 / 114 | 88 / 108 |
-
-Phase 5 changed one transfer in the two replays. On run 1 the shot
-moved from frame 3394 to 3395, reducing its difference from the manual
-press from 8.5 to 4.3 ms. The later first-grapple recovery preserved
-all 190 presses. It moved one release per run closer to the manual
-release, from 744 to 58 ms early and from 808 to 109 ms early.
-The healing detector preserved those actions and added a gold-arc jump
-at frame 1468 on run 1 and a transfer at frame 7512 on run 2. Both
-occurred 22 ms before the manual press. The transfer on run 2 held
-through hook confirmation and released 43 ms after the manual release.
-The Rush policy adds jumps at frames 2199 and 2345 in run 1 and 3774
-and 6619 in run 2. The scorer does not classify the corresponding manual
-presses as matched jumps during the flash. All four proposed jumps are followed by a
-grapple and at least one transfer on the recorded trajectory.
-The planner returned a route on 2,253 and 3,168 observations, including
-98 and 106 sequences of at least three actions. Controller p99 stayed
-below 0.05 ms on both runs, excluding CUDA, logging and input dispatch.
-
-The action columns count proposals. The replay scorer classified 198
-of 234 manual presses, including the jump during healing that
-[physics calibration](../PHYSICS.md#results) excludes. Of the 198, 184
-matched a proposal. All 196 proposed presses had releases. Six holds
-ended when the player disappeared.
-Release timing is less consistent than press timing.
-
-For 25 jumps the controller saw a clear landing at takeoff. At the first
-frame at or after predicted contact, all 25 showed floor under X = 287
-with no detected laser or obstacle there. Three of these jumps came from
-obstacles without a coin arc, at frames 91 and 181 of run 1 and frame
-91 of run 2. The other jumps included longer routes
-where a grapple may be needed. The controller waits for a moving hook
-on three consecutive observations, holds through the swing and considers
-a second chandelier on descent.
-
-During transfers the hook moves about 38 pixels right and 27 pixels up
-per game tick. The controller estimates how many extra ticks the hook
-needs to reach a distant chandelier as it scrolls left. It waits until
-Ade has descended far enough to offset that extra rise. Close targets
-can be caught earlier, including in Rush Mode.
-
-The median absolute difference from confirmed manual transfer presses
-fell from 29.9 to 14.3 ms on run 1 and from 27.9 to 5.3 ms on run 2.
-The counts within 100 ms were 11 of 12 and 23 of 23 respectively.
-
-For a long gap with an offscreen chandelier and a gold arc over the gap,
-the controller waits until about 100 ms before the lip to shorten the
-first shot. In run 2, frame 5758, the human jumped earlier. This costs
-one jump match because the recorded character is already airborne when
-the controller would jump. A unit test checks the later takeoff with a
-grounded pose and the two recorded gap positions.
-The same delay applies when a clipped gap has a wide arc with three
-pickups along the top. It requires visible slopes on both sides and
-rejects stacked coin rows.
-
-Both runs informed calibration and tuning. The recorded character
-continues to follow the human player's actions. These checks cannot
-measure the outcome of alternate inputs, attachment success or an
-automatic score.
+Use [decision replay](../PLAY.md#review-decisions-offline) with the
+matching `frames.csv`. The original focus flag enters the controller.
+The recorded action is used only after the controller has made its
+decision.
 
 ## Earlier live results
+
+The following results document earlier development. Sessions before
+live-23 lacked full frame archives and have been retired from the test
+suite. The first retained session appears under [Rush Mode](#rush-mode-training-results).
 
 ### First keyboard trials
 
@@ -172,44 +122,10 @@ The hook kept moving with the chandelier while Ade descended into the
 gap. This single attempt cannot establish whether a longer hold would
 have saved the run.
 
-The revised controller [replays that transfer](../DEVELOPMENT.md#local-recordings)
-with the preceding run history. On the same frames it holds through
-6476 and 6477, confirms the latch on 6478 and releases on 6498 when
-the hook disappears. The footage after frame 6476 still follows the
-original early release.
-
-The 51,540 training run ended before any transfer. Control stopped at
-343 m after a chocolate pickup. A narrow laser detection near Ade
-overrode moving coins in the scroll estimate for four consecutive
-frames. The stationary guard stopped the session with Space already up.
-The result card showed 408 m. The run provides no live evidence about
-holding through a transfer. Both manual recordings show a similar
-false laser during the green healing effect.
-
-The CUDA detector now requires a saturated green core in each candidate
-laser. This removed 34 false boxes across the two manual runs and four in
-the 41-frame transfer clip. The remaining 2,253 manual laser boxes and all
-proposed key actions matched the previous replays. With the original six
-false boxes still present in the 51,540 run's annotations, the updated
-motion estimator measured 10 px per frame and avoided the stationary stop.
-
-The 191,940 run reached 1,452 m. A chocolate pickup restored HP from 56%
-to 66% at frame 5170. The effect appeared above the laser scan area.
-Both detector versions saw zero lasers in the new 105-frame clip.
-The controller held Space for 11 frames while the hook remained visible
-and Ade was obscured. At frame 5184 the hook reached the left edge and
-the controller released Space, clearing the swing history. The next
-chandelier reached transfer range while Ade's pose was missing. No
-transfer was attempted there. HP reached zero before the stationary stop.
-This run fell short of the previous best of 247,995.
-
-With the updated controller, replay of the same 105-frame clip keeps
-the swing through frame 5200. The policy releases at 5201 and proposes
-a transfer at 5219 as the next chandelier reaches X = 602. The recording
-still shows the earlier release, so it cannot confirm the new shot.
-On the first manual run the revised release moved from 201 ms early to
-65 ms late. All other releases and all presses in both runs matched
-the preceding version.
+The follow-up tests separated the green healing effect from the
+saturated core of a laser. A later change preserved the swing after the
+hook reached the edge of the screen. The retained [healing cases](../../tests/unit/control/transfer/healing.rs)
+exercise the resulting behavior on complete frames.
 
 The **307,555** run reached 2,320 m. At frame 4202 a chocolate pickup
 restored HP from 65% to 75% while Ade swung above a laser. The controller

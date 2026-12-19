@@ -86,9 +86,9 @@ legality or ranking. Treat subsequent observations as the recorded path.
 
 Preserve the current CSV and recording formats. Put additional diagnostics
 in optional local files joined by run, frame, both timestamps and decision
-ID. Check both manual recordings and every replayable automated history,
-including live-32. Require balanced input, unchanged safety stops and a
-review of every displaced confirmed shot. Track controller time separately
+ID. Check [all 44 full live runs](../FIXTURES.md) from live-23 through
+live-32. Require balanced input, unchanged safety stops and a review of
+every displaced confirmed shot. Track controller time separately
 from GPU work, logging and dispatch. Keep the 4 ms processing p99 target
 with recording enabled. Live scores require a separately requested test.
 
@@ -287,10 +287,9 @@ a calibrated estimate.
    in versioned local calibration output. Deduplicate overlapping clips.
 2. Decode complete RUSH0003 files with `rush::recording::Replay`.
    Join the original `frames.csv` by frame and verify both timestamps.
-   Use its focus column for automated recordings. The manual replay
-   inference from `sample.space.is_some()` does not apply to live archives.
-   Replay from the beginning or an exact estimator snapshot. Use older
-   annotation logs for decision comparisons and clips for local evidence.
+   Use its focus column. Automatic archives have no manual Space samples.
+   Replay from frame zero. Use clips to review a local event with its
+   surrounding full-run evidence.
 3. Label incoming and outgoing poses, projectile visibility, relative
    latch motion, landings, damage, shields and falls independently of the
    detector under test. Mark ambiguity. An unfired shot has no observed
@@ -341,8 +340,8 @@ and `tests/integration`.
 4. Evaluate scenarios only near contested decisions. Keep the existing
    beam elsewhere. Compare timing alone, tracking alone and both together.
    Bound buffers and search. Avoid per-frame training.
-5. Run all replayable automatic histories and the two manual decision
-   checks, formatting, Clippy, locked release tests and targeted fixtures.
+5. Run [all 44 automatic histories](../FIXTURES.md#run-the-checks),
+   formatting, Clippy, locked release tests and targeted fixtures.
    Measure capture age, GPU synchronization, policy time and dispatch
    separately. Compare recording-enabled p99 against 3.564 ms and
    aim for 4 ms processing. Live-28 measured 3.624 ms at p99.

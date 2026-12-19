@@ -49,11 +49,10 @@ kept the immediate shot out of [the search](../../src/control/planner.rs).
   were approximately (631, 432) and (629, 431). Both still passed the
   angular check alone. The height cutoff rejected both.
 
-The 425 limit dates to `254add8`. In the [manual landing data](../../recordings/phase3-landings.csv),
-35 confirmed grapples had `chain=true`. The preceding observation in
-[run 1](../../recordings/real-01-objects.csv) and
-[run 2](../../recordings/real-02-objects.csv) had a face on 34 of them,
-at Y 292–410. That selected sample cannot establish a collision limit.
+The 425 limit dates to `254add8`. The [live-32 hook log](../../recordings/live-32/analysis/hook-events.csv)
+contains 103 confirmed transfers outside Rush. The preceding frame
+had a measured face on 102 of them, at Y 293–392. This selected
+sample cannot establish a collision limit.
 Raising 425 alone can also delay the rule that anticipates losing it.
 
 ## 2. Keep legality, geometry and landing risk separate

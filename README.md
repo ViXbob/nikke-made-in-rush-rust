@@ -35,6 +35,31 @@ cargo build --release --locked
 At 740 pixels per second, expect a landing about 503 ms after a ground
 press and about 372 pixels of travel.
 
+## Offline regression
+
+The [live fixture suite](docs/FIXTURES.md) replays **44 complete runs**
+from live-23 through live-32. It checks both policies on 375,651 frames,
+using the original focus flags. It sends no input. Run the default tests
+without recordings. Use the second command when the local archives are
+available.
+
+```powershell
+cargo test --release --locked
+cargo test --release --locked -- --include-ignored --test-threads=5
+```
+
+The routine suite round-trips 300 frames through the archive writer.
+For recording and codec work, also run the
+[full 10,603-frame check](docs/FIXTURES.md#archive-round-trips).
+
+For controller iterations, [reuse the local CUDA detections](docs/FIXTURES.md#scene-cache)
+and replay both policies on all 44 runs without repeating the separate
+archive and export tests.
+
+```powershell
+cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture
+```
+
 ## Check live capture
 
 Open MADE IN RUSH in the Windows client. A paused run with a visible

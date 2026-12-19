@@ -72,16 +72,11 @@ compatible GPU for synthetic image tests. It runs with NIKKE closed.
   [main.rs](../tests/integration/main.rs). Run it with
   `cargo test --release --locked --test integration`.
 
-To check the [live annotations](play/data.md#per-frame-annotations) without
-opening NIKKE, run the following test with both full manual runs available.
-It passes the recorded frames through CUDA, the controller and the live
-CSV writer, then checks every frame number, timestamp and object count.
-It checks the [HP clips](play/data.md#damage-clips) for four heals and one
-hit, then compares the pixels at impact on frame 4428 of the second run
-to the original. The laser checks cover the healing effects in frames
-1441–1456 and 3143–3160 of the respective runs and a real beam partly
-obscured by Ade at frame 4436 of the second run.
-It sends no input and removes its temporary files on success.
+To check the [live annotations](play/data.md#per-frame-annotations)
+offline, replay the beginning of live-32 run 05 through CUDA and the
+CSV writer. The test checks frame identity, object counts, damage at
+601, healing at 2230, clip pixels and the final clip. It sends no
+input and removes its temporary files on success.
 
 ```powershell
 cargo test --release --locked live_annotations_on_recordings -- --ignored --nocapture
@@ -102,17 +97,29 @@ suite skips local recordings.
 ```powershell
 cargo test --release --locked --lib control::tests::
 cargo test --release --locked --lib control::planner::
-cargo test --release --locked --lib control::phase55_tests::
+cargo test --release --locked --lib control::tests::phase55_
 ```
 
 ## Local recordings
 
-The [fixture catalog](FIXTURES.md) maps each manual recording and live
-session to its tests. Choose the [manual-only suite](FIXTURES.md#manual-recordings),
-[Phase 5.5 replays](FIXTURES.md#phase-55-replays) or
-[earlier transfer cases](FIXTURES.md#transfer-and-hazard-replays).
-Keep recordings, result cards and exports under the Git-ignored
-`recordings/` directory.
+The [fixture catalog](FIXTURES.md) describes the 44 retained live runs
+and the supplementary checks. The [shared runner](../tests/unit/control/live.rs)
+always starts at the first frame. Each [listed attempt](../tests/unit/control/live/expectations.rs)
+uses its original `frames.rush` and `frames.csv` to check both controllers.
+The suite fails on a missing attempt or clock mismatch.
+
+```powershell
+cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture
+```
+
+The [scene cache](FIXTURES.md#scene-cache) saves the CUDA output for
+subsequent controller comparisons. Use `RUSH_REPLAY_MODE=fresh` for
+an end-to-end detector or archive verification.
+
+For the independent export, archive, result-card and CLI checks, run
+the [routine suite](FIXTURES.md#run-the-checks). For codec and recording
+changes, also run the [deep archive test](FIXTURES.md#archive-round-trips).
+Keep all recordings, result cards and exports local under `recordings/`.
 
 ## Implementation notes
 

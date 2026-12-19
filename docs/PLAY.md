@@ -16,19 +16,20 @@ from the repository root. The player uses a 960 × 740 analysis image at
 
 ## Review decisions offline
 
-Use a [manual recording](CAPTURE.md#record-manual-play) with focus and
-Space timing. These commands run with NIKKE closed and never send input.
-Pick fresh output paths for each replay.
+Use a complete automatic attempt and its original focus log. The
+[regression suite](FIXTURES.md) checks all 44 retained attempts.
+The following commands run with NIKKE closed and send no input.
+Choose fresh output paths for each replay.
 
 ```powershell
-.\target\release\rush.exe replay recordings\real-01.rush --decisions recordings\check-01.csv --verify-scene
-.\target\release\rush.exe replay recordings\real-02.rush --decisions recordings\check-02.csv --verify-scene
-cargo test --release --locked decision_replays -- --ignored
+$run = 'recordings\live-32\run-02'
+.\target\release\rush.exe replay "$run\frames.rush" --focus-log "$run\frames.csv" --decisions recordings\check-32-02.csv --verify-scene
+cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture
 ```
 
 Add `--preview` or `--annotated recordings\review.mp4` for a visual
-comparison. The left panel shows the recorded Space state above the
-controller's movement state, action and reason. The arrow marks the
+comparison. The left panel shows the proposed movement state, action and
+reason. Use the original log for actual live input. The arrow marks the
 projected landing on the current frame. Mint means the timing interval
 fits on visible floor and clears detected hazards. Gold means the
 landing is uncertain. A number beyond the playfield has no arrow.
@@ -43,7 +44,7 @@ hook search and red health gauge apply to both modes.
 For automated play archives, pass the original `frames.csv` so replay
 can validate the frame index and both clocks and use the recorded focus
 flag. The policy never reads recorded key states or previous decisions.
-Omit `--focus-log` for manual recordings. Use fresh output paths.
+Use fresh output paths.
 
 ```powershell
 .\target\release\rush.exe replay recordings\live-27\run-02\frames.rush --focus-log recordings\live-27\run-02\frames.csv --phase55 --decisions recordings\candidate.csv --diagnostics recordings\candidate-timing.csv

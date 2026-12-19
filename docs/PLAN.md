@@ -6,7 +6,7 @@ screen and save the run for review.
 
 **Phase 5** uses one CUDA vision pipeline for live capture and replay on
 the RTX 4090. The [predictive controller](play/controller.md#predictive-planning) uses a
-[model calibrated on two manual runs](PHYSICS.md#results). Live input is
+[calibrated motion model](PHYSICS.md#results). Live input is
 opt-in. The [verified training record](play/results.md#training-record)
 exceeds the Phase 5 target of 400,000–500,000.
 
@@ -217,9 +217,10 @@ input and suspend control.
 against a target of 200,000–300,000. The [live results](play/results.md#training-runs-with-automatic-restart)
 describe the last transfer and the limits of this single observation.
 
-**Validation** — [Decision replay](play/results.md#replay-results) compares both
-manual runs with the controller. Future frames serve only to evaluate
-proposals. Confirm any automatic score on a separate live results screen.
+**Validation** uses [all 44 full automatic runs](FIXTURES.md).
+Compare Phase 5 and Phase 5.5 on each frame. Only frame observations
+and recorded focus enter the policy. Confirm new scores on the results
+screen in a separate requested live test.
 
 ### Phase 5 — Predictive planning
 
@@ -337,6 +338,9 @@ Defer TensorRT inference, reinforcement learning, and a full GUI until
 after the event. Prioritize accurate landings and reliable timing.
 
 ## 8. Calibration checklist
+
+The completed items record historical experiments. The
+[fixture catalog](FIXTURES.md) lists the current regression inputs.
 
 - [x] Locate the Windows `nikke` window and confirm keyboard controls.
       Both jump and grapple use Space.

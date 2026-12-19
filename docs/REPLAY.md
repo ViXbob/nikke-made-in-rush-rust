@@ -1,22 +1,23 @@
 # Replay and export
 
-[Build the CLI](../README.md#build-on-windows) and use the clip from
-[Record manual play](CAPTURE.md#record-manual-play) or substitute another
-local `.rush` file. Run these commands in a standard PowerShell from the
-repository root. Replay requires CUDA. You can close NIKKE.
-Choose a new path for each output file.
+[Build the CLI](../README.md#build-on-windows) and run these commands
+from the repository root. The examples use live-32 run 02 from the
+[44 complete live runs](FIXTURES.md). Replay requires CUDA and works
+with NIKKE closed. Choose a fresh path for every output.
 
-For the automatic player, use [decision replay](PLAY.md) to add
-`--decisions FILE` to a full replay. This compares proposals with manual
-Space events without opening the game or sending input.
+For [decision replay](PLAY.md#review-decisions-offline), pass the
+matching `frames.csv` with `--focus-log`. Automatic archives carry no
+manual Space events. The log provides the original focus flag and
+both clocks. Replay sends no input.
 
 ## Inspect a recording
 
 ```powershell
-.\target\release\rush.exe replay recordings\run01.rush --verify --csv recordings\run01.csv
-.\target\release\rush.exe replay recordings\run01.rush --frame 60 --png recordings\frame60.png
-.\target\release\rush.exe replay recordings\run01.rush --step
-.\target\release\rush.exe replay recordings\run01.rush --realtime
+$file = 'recordings\live-32\run-02\frames.rush'
+.\target\release\rush.exe replay $file --verify --csv recordings\frames-32-02.csv
+.\target\release\rush.exe replay $file --frame 60 --png recordings\frame60.png
+.\target\release\rush.exe replay $file --step
+.\target\release\rush.exe replay $file --realtime
 ```
 
 Frame numbers start at zero. `--png` saves the selected frame without
@@ -32,9 +33,9 @@ images still have their own frame index, timestamps and input data.
 ## Verify detections
 
 - `--verify` compares the platform edge and supporting pixel count with
-  the result saved during capture. Skip this check for the original
-  [manual-run.rush](FIXTURES.md#platform-labels) clip, which predates
-  the revised detector.
+  the result saved during capture. Older detector versions can give
+  different edges. Use the [regression command](FIXTURES.md#run-the-checks)
+  for the reviewed expectations across all sessions.
 - `--verify-scene` runs the current CUDA detector twice on each selected
   frame and fails on any disagreement or object buffer overflow. This
   tests repeatability. To judge accuracy, compare detections against
@@ -48,10 +49,11 @@ same drawing code. Use `--annotated` alone for a video or pair it with
 1152 × 768 with the original frame times.
 
 ```powershell
-.\target\release\rush.exe replay recordings\run01.rush --preview
-.\target\release\rush.exe replay recordings\run01.rush --annotated recordings\review01.mp4
-.\target\release\rush.exe replay recordings\run01.rush --frame 60 --annotated recordings\review60.png
-.\target\release\rush.exe replay recordings\run01.rush --verify-scene --csv recordings\frames01.csv --detections recordings\objects01.csv
+$file = 'recordings\live-32\run-02\frames.rush'
+.\target\release\rush.exe replay $file --preview
+.\target\release\rush.exe replay $file --annotated recordings\review01.mp4
+.\target\release\rush.exe replay $file --frame 60 --annotated recordings\review60.png
+.\target\release\rush.exe replay $file --verify-scene --csv recordings\frames01.csv --detections recordings\objects01.csv
 ```
 
 ## Read the overlay
@@ -118,6 +120,13 @@ positive speed. The GPU buffer holds 128 objects per frame. The
 `overflow` column counts additional candidates.
 
 ## Read the key timing
+
+In the retained runs, use `armed`, `key_down` and `last_key_us` in the
+original [live log](play/data.md#per-frame-annotations). An empty
+`space` field in the replay export means that the archive has no
+manual input sample. It says nothing about live focus or dispatch.
+
+### New manual captures
 
 The recorder uses [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/using-raw-input)
 while NIKKE is active. It discards other keys and suppresses repeat events.
