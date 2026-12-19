@@ -8,6 +8,16 @@ pub(super) fn check(
     deadline: &mut Option<f64>,
 ) {
     match session {
+        24 => match i {
+            11973 => *deadline = d.deadline,
+            11974 => {
+                assert!(d.frame.t >= deadline.unwrap());
+                assert_eq!((d.action, d.reason), (Action::Release, "swing-release"));
+            }
+            11975..=11989 => assert_eq!((d.action, d.reason), (Action::Wait, "coast")),
+            11990 => assert_eq!((d.action, d.reason), (Action::Transfer, "healing-transfer")),
+            _ => {}
+        },
         27 => check_live27(run, i, s, d),
         28 => check_live28(run, i, d, deadline),
         29 => check_live29(run, i, d),
@@ -192,23 +202,55 @@ fn check_live31(run: usize, i: usize, d: &Decision, deadline: &mut Option<f64>) 
 
 fn check_live32(run: usize, i: usize, s: &Scene, d: &Decision) {
     match (run, i) {
-        // These were missed windows, not observed misses of a fired shot.
+        (1, 3801..=3812) | (4, 6342..=6358) => {
+            let expected = if run == 1 {
+                32_678_555_656
+            } else {
+                33_181_766_005
+            };
+            assert_eq!((d.deadline.unwrap() * 1e6).round() as u64, expected);
+            assert!(d.frame.t < d.deadline.unwrap());
+            if i == 6342 {
+                assert_eq!(d.frame.hook, Some((223, 289)));
+                assert_eq!(d.frame.healing_y, Some(482));
+                assert_eq!(d.evidence.hook, belief::Hook::Confirmed);
+                assert_eq!(d.evidence.support.hook, belief::Visibility::Clipped);
+                assert!(d.evidence.support.feet_age > 0.350);
+                assert_eq!(d.evidence.support.projected, Some((209, 235)));
+            }
+            if matches!(i, 3801 | 6343) {
+                assert_eq!(d.evidence.support.hook, belief::Visibility::Exited);
+                assert!(d.evidence.support.rising);
+            }
+        }
+        (1, 3813) | (4, 6359) => assert_eq!(d.reason, "swing-release"),
+        (4, 6313) => assert_eq!(d.action, Action::Grapple),
+        (4, 6375) => assert_eq!(d.reason, "next-chandelier"),
+        (3, 3323) | (5, 11132) => assert!(!d.action.down()),
         (1, 8959) | (2, 6564) => {
+            let g = d.comparison.gap;
+            assert_eq!(g.coast, route::Coast::FatalGap);
+            assert!(g.now.possible > 0. && g.wait.core > g.now.core);
+            assert_eq!((g.delay, g.reason), (1, "wait-intercept"));
             assert!(d.comparison.wait.lost > d.comparison.now.lost);
             assert_eq!(d.evidence.progress, Some(1));
         }
-        (1, 8960) | (2, 6566) => assert_eq!(d.evidence.progress, Some(2)),
+        (1, 8960) | (2, 6566) => {
+            assert_eq!(d.evidence.progress, Some(2));
+            let g = d.comparison.gap;
+            assert!(g.selected && g.now.possible > 0. && g.wait.possible == 0.);
+            assert_eq!(
+                (d.action, d.reason),
+                (Action::Transfer, "last-resort-transfer")
+            );
+            assert!(d.frame.face.unwrap().1 >= 410 && d.anchor.unwrap() > 610);
+        }
         (1, 8961) | (2, 6565) => assert_eq!(d.evidence.progress, Some(0)),
         (2, 3124) => assert_eq!(d.frame.hook, Some((330, 289))),
         (2, 3190) => assert_eq!((s.rush, d.reason), (1, "rush-approach")),
         (2, 5765) => assert_eq!(d.reason, "healing-transfer"),
         (2, 5773) | (3, 6222 | 8785) | (4, 6321) | (5, 10375) => assert!(d.evidence.latch),
         (3, 6213 | 8776) | (5, 10367) => assert_eq!(d.reason, "closing-transfer"),
-        (4, 6342) => {
-            assert_eq!(d.frame.hook, Some((223, 289)));
-            assert_eq!(d.frame.healing_y, Some(482));
-            assert_eq!(d.evidence.hook, belief::Hook::Confirmed);
-        }
         (5, 575 | 601) => {
             assert!(
                 s.objects()

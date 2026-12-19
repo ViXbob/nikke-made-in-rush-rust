@@ -1,0 +1,272 @@
+//! One remaining shot on a measured gap. Compare the same immediate
+//! action across all launch responses, including misses in the denominator.
+use super::{Decision, Frame, ROOT_X, Scene, physics, route};
+use crate::vision::kind::{ANCHOR, HOOK};
+use physics::{
+    Prediction,
+    projectile::{self, Hit},
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Coverage {
+    pub core: f64,
+    pub possible: f64,
+    pub unknown: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Assessment {
+    pub coast: route::Coast,
+    pub now: Coverage,
+    pub wait: Coverage,
+    pub fire: bool,
+    pub selected: bool,
+    pub reason: &'static str,
+    pub margin: i32,
+    pub contact: f64,
+    pub miss: f64,
+    pub delay: usize,
+}
+
+// One decision is followed by one, two or three ticks to the first
+// outward sample. Counts use non-Rush gap transfers in live-23..30.
+const RESPONSE: [(usize, f64); 3] = [(1, 287. / 452.), (2, 141. / 452.), (3, 24. / 452.)];
+const BAND: f64 = 0.08;
+
+impl Coverage {
+    fn add(&mut self, other: Self, mass: f64) {
+        self.core += mass * other.core;
+        self.possible += mass * other.possible;
+        self.unknown += mass * other.unknown;
+    }
+
+    fn better(self, other: Self, band: f64) -> bool {
+        if (self.core - other.core).abs() > band {
+            self.core > other.core
+        } else {
+            self.possible > other.possible + band
+        }
+    }
+}
+
+struct Descent {
+    lamp: (i32, i32),
+    speed: f64,
+    y: f64,
+    feet: f64,
+    dy: f64,
+    remaining: f64,
+    model: Prediction,
+}
+
+impl Descent {
+    fn forecast(&self, ticks: usize) -> f64 {
+        // Recent measured descent corrects the fitted local slope. Blend
+        // back toward the calibrated curve for the longer tail.
+        let start = self.model.seconds - self.remaining / 60.;
+        let dt = ticks as f64 / 60.;
+        let fitted = self.model.feet_y(start + dt) - self.model.feet_y(start);
+        let local = self.dy * ticks as f64;
+        let w = (ticks as f64 / 10.).min(1.);
+        self.y + local * (1. - w) + fitted.max(0.) * w
+    }
+
+    fn at(&self, scene: &Scene, wait: usize, out: &mut Assessment) -> Coverage {
+        let mut score = Coverage::default();
+        for (first, weight) in RESPONSE {
+            let launch = wait + first - 1;
+            let y = self.forecast(launch);
+            let hit = projectile::intercept(
+                self.lamp,
+                self.speed,
+                y,
+                self.feet + y - self.y,
+                (launch + 1) as f64,
+                self.remaining.min(wait as f64 + 0.135 * 60.),
+            );
+            if first == 1 && wait == 0 {
+                out.miss = hit.separation;
+            }
+            if hit.hit == Hit::Miss {
+                continue;
+            }
+            // The first settled center trails the lamp by about 50 px.
+            // Confirm two distinct steps later. Never use this as a latch.
+            let settle = hit.ticks.ceil() + 2.;
+            let x = self.lamp.0 - (self.speed * settle / 60.).round() as i32 - 50;
+            if let Some((p, margin)) = physics::trajectory(self.speed, Some(x)) {
+                let next = route::project(scene, self.speed, settle / 60. + p.seconds, margin);
+                if route::coast(scene, next.x, (self.speed * margin).ceil() as i32)
+                    == route::Coast::FatalGap
+                {
+                    continue;
+                }
+                if hit.hit == Hit::Core {
+                    score.core += weight;
+                }
+            } else {
+                score.unknown += weight;
+            }
+            if wait == 0 && out.contact == 0. {
+                out.contact = hit.ticks;
+            }
+            score.possible += weight;
+        }
+        score
+    }
+}
+
+pub(in crate::control) fn rescue(
+    scene: &Scene,
+    samples: &[Frame; 3],
+    d: Decision,
+    v: f64,
+    elapsed: f64,
+    fit: Option<(Prediction, f64)>,
+) -> Assessment {
+    let mut result = Assessment {
+        reason: "unverified-coast",
+        ..Default::default()
+    };
+    let (Some((model, margin)), Some((center, false))) = (fit, d.landing) else {
+        return result;
+    };
+    let e = d.evidence;
+    let [a, b, f] = *samples;
+    let remaining = model.seconds - elapsed;
+    result.margin = (v * margin + 2. * e.sigma + 12.).ceil() as i32;
+    result.coast = route::coast(scene, center, result.margin);
+    if result.coast != route::Coast::FatalGap
+        || remaining <= 0.
+        || remaining > 1.
+        || d.rush
+        || scene.rush >= 0
+        || scene.hp <= 0
+    {
+        return result;
+    }
+    result.reason = "unverified-lamp";
+    let Some(x) = d.anchor else { return result };
+    if !d.frame.active
+        || d.frame.t != f.t
+        || f.anchor != Some(x)
+        || scene.find(HOOK).is_some()
+        || e.ambiguous
+        || e.target.is_none()
+        || e.target_samples < 3
+        || !matches!(e.progress, Some(1..))
+        || e.age > 0.070
+        || e.modes[0] > 0.25
+        || !(584.0..=977.).contains(&v)
+    {
+        return result;
+    }
+    let mut lamps = scene
+        .objects()
+        .iter()
+        .filter(|m| m.kind == ANCHOR && m.center().0 > ROOT_X + 100);
+    let Some(lamp) = lamps.next().map(|m| m.center()) else {
+        return result;
+    };
+    if lamps.next().is_some() || lamp.0 != x || lamp.1.abs_diff(287) > 5 {
+        return result;
+    }
+    result.reason = "unverified-descent";
+    if !(0.015..=0.080).contains(&(f.t - a.t))
+        || samples
+            .iter()
+            .any(|p| !p.active || p.hook.is_some() || p.feet.is_none() || p.face.is_none())
+    {
+        return result;
+    }
+    let (Some(x0), Some(x1)) = (a.anchor, b.anchor) else {
+        return result;
+    };
+    let [y0, y1, y] = samples.map(|p| p.face.unwrap().1);
+    let [foot0, foot1, foot] = samples.map(|p| p.feet.unwrap().1);
+    if y0 >= y1
+        || y1 >= y
+        || !(1..=55).contains(&(x0 - x1))
+        || !(1..=55).contains(&(x1 - x))
+        || foot <= foot0
+        || foot1 < foot0 - 8
+        || foot < foot1 - 8
+        || f.grounded()
+        || !(a.t < b.t && b.t < f.t)
+        || !(266..=303).contains(&f.face.unwrap().0)
+    {
+        return result;
+    }
+    let ticks = (f64::from(x0 - x) * 60. / v).round().max(2.);
+    let dy = f64::from(y - y0) / ticks;
+    if !(5.0..=25.).contains(&dy) {
+        return result;
+    }
+    let motion = Descent {
+        lamp,
+        speed: v,
+        y: y.into(),
+        feet: f.feet.unwrap().1.into(),
+        dy,
+        remaining: remaining * 60.,
+        model,
+    };
+    // At most 60 launches. Evaluate the entire supported interval before
+    // treating the absence of a later hit as evidence for the last shot.
+    let mut scores = [Coverage::default(); 61];
+    let last = motion.remaining.floor() as usize;
+    for (delay, score) in scores[..=last].iter_mut().enumerate() {
+        *score = motion.at(scene, delay, &mut result);
+    }
+    result.now = scores[0];
+    result.reason = "no-intercept";
+    if result.now.possible == 0. {
+        return result;
+    }
+    let [repeat, one, two, many] = e.cadence;
+    // Use the observed next distinct step after repeats. Include the
+    // measured longer tail rather than treating it as one more frame.
+    let after_repeat = if v >= 800. {
+        [965. / 2070., 1104. / 2070., 1. / 2070.]
+    } else {
+        [2425. / 4665., 2208. / 4665., 32. / 4665.]
+    };
+    let weights = [
+        one + repeat * after_repeat[0],
+        two + repeat * after_repeat[1],
+        many + repeat * after_repeat[2],
+    ];
+    for (i, mass) in weights.into_iter().enumerate() {
+        let mut best = Coverage::default();
+        // A future decision can condition on the new observation, never
+        // on the unknown response time of a shot it has yet to make.
+        for (delay, &score) in scores.iter().enumerate().take(last + 1).skip(i + 1) {
+            if score.better(best, 0.) {
+                best = score;
+                if i == 0 {
+                    result.delay = delay;
+                }
+            }
+        }
+        result.wait.add(best, mass);
+    }
+    let lost = scores[1..].iter().all(|s| s.possible == 0.);
+    // Preserve an ordinary upcoming window when the outcome envelopes
+    // overlap. Only preempt it when even the best delayed coverage falls
+    // short of the immediate core, or no measured rescue remains.
+    result.fire = if lost {
+        result.reason = "last-resort-transfer";
+        e.policy.rescue
+    } else if result.now.core > 0.
+        && result.now.better(result.wait, BAND)
+        && result.wait.core == 0.
+        && result.wait.possible + BAND < result.now.core
+    {
+        result.reason = "intercept-transfer";
+        true
+    } else {
+        result.reason = "wait-intercept";
+        false
+    };
+    result
+}

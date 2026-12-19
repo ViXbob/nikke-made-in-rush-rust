@@ -18,9 +18,12 @@ fn a_healing_flash_can_bridge_a_dispatched_shot_but_cannot_confirm_it() {
         airborne: true,
         ..Default::default()
     };
-    assert_eq!(flight.occluded_hold(&gap, &recent), None);
+    assert_eq!(flight.pending_shot(&gap, &recent), None);
     flight.held = Some((Action::Grapple, 0.017));
-    assert_eq!(flight.occluded_hold(&gap, &recent), Some("pending-grapple"));
+    assert_eq!(
+        flight.pending_shot(&gap, &recent),
+        Some(Pending::Hold("pending-grapple"))
+    );
     assert!(flight.swing.is_none());
     let mut bad = recent;
     bad[1].healing_y = None;
@@ -66,7 +69,7 @@ fn healing_recovery_requires_a_confirmed_swing_and_a_visible_exit() {
         flight.latch(frame(0, Some(430), 530));
         flight
     };
-    let mut flight = confirmed();
+    let flight = confirmed();
     assert_eq!(flight.healing_height(&scene, &recent), Some(468));
     let mut dead = scene.clone();
     dead.hp = 0;
@@ -129,23 +132,20 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
     };
     flash.motion.speed = Some(960.);
     let first = [pose, Frame { t: 0.544, ..pose }, flash];
-    assert!(!swing.apex_flash(&gap, &first, 0.));
+    assert!(!swing.apex_flash(&gap, &first, false));
     swing.hook_at_edge = true;
-    assert!(swing.apex_flash(&gap, &first, 0.));
+    assert!(swing.apex_flash(&gap, &first, false));
     let floor = Scene::fixture(&[mark(FLOOR, 209, 750, 591)]);
-    assert!(!swing.apex_flash(&floor, &first, 0.));
+    assert!(!swing.apex_flash(&floor, &first, false));
     let mut bad = gap.clone();
     bad.hp = 0;
-    assert!(!swing.apex_flash(&bad, &first, 0.));
+    assert!(!swing.apex_flash(&bad, &first, false));
     bad.hp = 27;
     bad.rush = 80;
-    assert!(!swing.apex_flash(&bad, &first, 0.));
-    for case in [
-        "late", "stale", "falling", "hook", "missing", "distant", "speed",
-    ] {
+    assert!(!swing.apex_flash(&bad, &first, false));
+    for case in ["stale", "falling", "hook", "missing", "distant", "speed"] {
         let mut rows = first;
         match case {
-            "late" => rows[2].t = 0.594,
             "stale" => rows[0].t -= 0.1,
             "falling" => rows[1].face = Some((284, 265)),
             "hook" => rows[1].hook = Some((315, 288)),
@@ -153,7 +153,7 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
             "distant" => rows[2].healing_y = Some(380),
             _ => rows[2].motion.speed = None,
         }
-        assert!(!swing.apex_flash(&gap, &rows, 0.), "{case}");
+        assert!(!swing.apex_flash(&gap, &rows, false), "{case}");
     }
     let second = [
         first[1],
@@ -164,9 +164,41 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
             ..flash
         },
     ];
-    assert!(!swing.apex_flash(&gap, &second, 0.));
-    assert_eq!(flight.occluded_hold(&gap, &first), Some("healing-swing"));
-    assert_eq!(flight.occluded_hold(&gap, &second), Some("healing-swing"));
+    assert!(!swing.apex_flash(&gap, &second, false));
+    // The observation still looks like an apex flash after the bounded
+    // grace. Only the unified transition can authorize a hold.
+    let mut late = Flight {
+        held: flight.held,
+        ..Default::default()
+    };
+    late.latch(latch);
+    late.swing.as_mut().unwrap().hook_at_edge = true;
+    let mut late_rows = first;
+    late_rows[2].t = 0.594;
+    assert!(
+        late.swing
+            .as_ref()
+            .unwrap()
+            .apex_flash(&gap, &late_rows, false)
+    );
+    let mut out = Controller::default().step(&gap, 0, 0, true);
+    out.frame = late_rows[2];
+    let release = late
+        .reconcile(&gap, &late_rows, out, Default::default())
+        .unwrap();
+    assert_eq!(
+        (release.action, release.reason),
+        (Action::Release, "swing-release")
+    );
+    for recent in [first, second] {
+        assert!(flight.pending_shot(&gap, &recent).is_none());
+        let mut out = Controller::default().step(&gap, 0, 0, true);
+        out.frame = recent[2];
+        let d = flight
+            .reconcile(&gap, &recent, out, Default::default())
+            .unwrap();
+        assert_eq!((d.action, d.reason), (Action::Hold, "healing-swing"));
+    }
     let third = [
         flash,
         second[2],
@@ -175,8 +207,13 @@ fn apex_flash_requires_an_edge_exit_and_a_nearby_marker_with_a_deadline() {
             ..second[2]
         },
     ];
-    assert_eq!(flight.occluded_hold(&gap, &third), None);
     assert_eq!(flight.healing_height(&gap, &third), Some(288));
+    let mut out = Controller::default().step(&gap, 0, 0, true);
+    out.frame = third[2];
+    let d = flight
+        .reconcile(&gap, &third, out, Default::default())
+        .unwrap();
+    assert_eq!((d.action, d.reason), (Action::Release, "swing-release"));
 }
 
 #[test]
@@ -218,8 +255,8 @@ fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
         recent.rotate_left(1);
         recent[2] = f;
         assert_eq!(
-            flight.occluded_hold(&gap, &recent),
-            Some("pending-transfer")
+            flight.pending_shot(&gap, &recent),
+            Some(Pending::Hold("pending-transfer"))
         );
         assert!(flight.swing.is_none());
     }
@@ -229,7 +266,16 @@ fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
     assert!(!Flight::flying_transfer(&gap, &stray, 0.117));
     recent.rotate_left(1);
     recent[2] = sample(0.134, 526, 561, Some((491, 288)));
-    assert_eq!(flight.occluded_hold(&gap, &recent), Some("tracking-hook"));
+    assert_eq!(flight.pending_shot(&gap, &recent), Some(Pending::Caught));
+    assert!(flight.swing.is_none());
+    flight.latch(recent[2]);
+    assert_eq!(flight.pending_shot(&gap, &recent), None);
+    let mut out = Controller::default().step(&gap, 0, 0, true);
+    out.frame = recent[2];
+    let d = flight
+        .reconcile(&gap, &recent, out, Default::default())
+        .unwrap();
+    assert_eq!((d.action, d.reason), (Action::Hold, "tracking-hook"));
     assert!(flight.swing.is_some());
 }
 
@@ -260,7 +306,7 @@ fn healing_transfer_needs_a_hazard_descent_and_an_approaching_chandelier() {
         bad[2].healing_y = y;
         assert!(!route::healing_descent(&gap, &bad, Some(602)));
     }
-    let mut shot = Flight {
+    let shot = Flight {
         airborne: true,
         held: Some((Action::Transfer, 0.)),
         ..Default::default()
@@ -268,7 +314,7 @@ fn healing_transfer_needs_a_hazard_descent_and_an_approaching_chandelier() {
     let mut first = recent;
     first[2].motion.speed = Some(740.);
     first[2].t = 0.034;
-    assert_eq!(shot.healing_height(&gap, &first), Some(392));
+    assert_eq!(shot.pending_height(&gap, &first), Some(392));
     first[2].t = 0.061;
-    assert_eq!(shot.healing_height(&gap, &first), None);
+    assert_eq!(shot.pending_height(&gap, &first), None);
 }

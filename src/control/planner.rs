@@ -275,11 +275,13 @@ impl<'a> Search<'a> {
         let mut coast = n;
         if coast.first.is_none() {
             coast.choose(Action::Wait, 0.);
-            if self.current.evidence.policy.timing && self.current.comparison.advance {
+            // A selected gap rescue has already considered coasting and
+            // delayed shots before pruning. Do not charge either twice.
+            let cmp = self.current.comparison;
+            if !cmp.gap.selected && self.current.evidence.policy.timing && cmp.advance {
                 // The explicit scenarios already price the missed window.
-                let cmp = self.current.comparison;
                 coast.timing_cost += (cmp.now.value - cmp.wait.value).max(0.);
-            } else if self.shot.is_some() {
+            } else if self.shot.is_some() && !cmp.gap.selected {
                 coast.timing_cost += MISSED_WINDOW;
             }
         }
@@ -326,6 +328,12 @@ impl<'a> Search<'a> {
         for tick in 0..=60 {
             let t = ready.max(n.t) + f64::from(tick) * TICK;
             let w = &self.world;
+            let rescue = n.first.is_none() && self.current.comparison.gap.selected;
+            if rescue && tick > 0 {
+                // All later starts were already swept. Do not resurrect
+                // a rejected rescue via the ordinary launch heuristic.
+                break;
+            }
             let x = lamp - w.distance(t);
             if t >= contact || t >= HORIZON || x < 397 {
                 break;
@@ -351,7 +359,9 @@ impl<'a> Search<'a> {
             }
             let mut shot = n;
             shot.choose(action, t);
-            let delay = if p.swing {
+            let delay = if rescue {
+                (self.current.comparison.gap.contact.ceil() + 2.) * TICK
+            } else if p.swing {
                 TRANSFER_DELAY
             } else {
                 GRAPPLE_DELAY
@@ -362,7 +372,13 @@ impl<'a> Search<'a> {
             // hook. Replan on the observed third settled hook sample.
             // In calibration the settled hook trailed the projected lamp
             // center by ~50 px on first shots and ~60 px on transfers.
-            let hook = lamp - w.distance(shot.t) - if p.swing { TRANSFER_OFFSET } else { 50 };
+            let hook = lamp
+                - w.distance(shot.t)
+                - if p.swing && !rescue {
+                    TRANSFER_OFFSET
+                } else {
+                    50
+                };
             shot.outcome.risk += 6.;
             if self.current.rush {
                 // Stay on the elevated Rush coin path while it is active.

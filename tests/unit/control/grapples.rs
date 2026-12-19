@@ -262,8 +262,9 @@ fn only_a_continuously_visible_latch_can_sustain_a_hold_during_occlusion() {
     for stop in ["lost-hook", "focus", "timeout", "no-hold"] {
         let mut c = Controller::default();
         c.flight.held = (stop != "no-hold").then_some((Action::Transfer, 0.0));
-        for i in 1..=27 {
-            let x = 435 - i * 7;
+        let mut deadline = None;
+        for i in 1..=52 {
+            let x = 493 - i * 5;
             let mut marks = vec![mark(GAP, 209, 751, 591)];
             if i <= 4 || stop != "lost-hook" {
                 marks.push(mark(HOOK, x - 4, x + 4, 288));
@@ -280,14 +281,23 @@ fn only_a_continuously_visible_latch_can_sustain_a_hold_during_occlusion() {
                 assert_eq!(d.action, Action::Wait);
                 break;
             }
-            if i == 4 || (stop == "timeout" && i < 24) {
+            let due = *deadline.get_or_insert_with(|| d.deadline.unwrap());
+            if i == 4 || (stop == "timeout" && d.frame.t < due) {
                 assert_eq!((d.action, d.reason), (Action::Hold, "tracking-hook"));
-            } else {
-                assert_eq!(d.action, Action::Release);
-                assert_eq!(d.state, State::Suspended);
-                break;
+                assert_eq!(d.deadline, Some(due));
+                continue;
             }
+            assert_eq!(d.action, Action::Release);
+            assert!(c.flight.held.is_none());
+            if stop == "timeout" {
+                assert!(i > 24 && d.frame.t >= due);
+                assert_eq!((d.state, d.reason), (State::Releasing, "swing-release"));
+            } else {
+                assert_eq!(d.state, State::Suspended);
+            }
+            break;
         }
+        assert!(c.flight.held.is_none(), "{stop} never finished");
     }
 }
 

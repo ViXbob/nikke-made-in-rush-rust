@@ -7,6 +7,12 @@ use crate::vision::{
     kind::{GAP, LASER},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::control) enum Pending {
+    Hold(&'static str),
+    Caught,
+}
+
 impl Flight {
     pub(super) fn hook_timeout(held: f64, recent: &[Frame; 3]) -> bool {
         // Two observations on the lamp row allow three more game ticks.
@@ -174,97 +180,69 @@ impl Flight {
             })
     }
 
-    // A healing flash or a low catch can hide Ade as the hook settles.
-    // This can extend a dispatched hold only. It never initiates a shot.
-    pub(in crate::control) fn occluded_hold(
+    // Probe an in-flight shot with an incomplete pose. Only a measured
+    // catch can hand it over to the swing transition, on this same frame.
+    pub(in crate::control) fn pending_shot(
         &mut self,
         scene: &Scene,
         recent: &[Frame; 3],
-    ) -> Option<&'static str> {
+    ) -> Option<Pending> {
         let (action @ (Action::Grapple | Action::Transfer), start) = self.held? else {
             return None;
         };
         let [_, b, f] = *recent;
         let held = f.t - start;
-        if self.swing.is_none() {
-            if !self.airborne || Self::hook_timeout(held, recent) {
+        if self.swing.is_some() || !self.airborne || Self::hook_timeout(held, recent) {
+            return None;
+        }
+        let attached = self.attached(recent);
+        if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
+            return Some(Pending::Hold("pending-grapple"));
+        }
+        // Healing can start with a fully visible pose at dispatch.
+        // Switch to recovery only on a measured outgoing projectile.
+        if action == Action::Transfer && !attached {
+            let flying = Self::flying_transfer(scene, recent, held);
+            if self.evidence.policy.tracking && held <= 0.060 && f.hook.is_some() && flying {
+                self.healing_transfer = true;
+            }
+            if self.healing_transfer
+                && (flying
+                    || (self.evidence.policy.tracking
+                        && Self::transfer_progress(scene, recent, held)))
+            {
+                return Some(Pending::Hold("pending-transfer"));
+            }
+        }
+        let (x, y) = f.hook?;
+        // Observed chandelier centers were -73 to +65 px from the hook.
+        let lamp = f.anchor?;
+        if y.abs_diff(288) > 2 || lamp.abs_diff(x) > 75 {
+            return None;
+        }
+        let visible = |p: &Frame| p.face.is_some() && p.feet.is_some();
+        if action == Action::Grapple || !visible(&b) {
+            // On a first shot the last visible pose must already
+            // show the hook settling. Reject a single fly-by, even
+            // if the projectile happens to cross the lamp row.
+            let dx = b.hook?.0 - x;
+            let shift = b.anchor? - lamp;
+            if !(-2..=55).contains(&dx) || shift.abs_diff(dx) > 5 {
                 return None;
             }
-            let attached = self.attached(recent);
-            if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
-                return Some("pending-grapple");
-            }
-            // Healing can start with a fully visible pose at dispatch.
-            // Switch to recovery only on a measured outgoing projectile.
-            if action == Action::Transfer && !attached {
-                let flying = Self::flying_transfer(scene, recent, held);
-                if self.evidence.policy.tracking && held <= 0.060 && f.hook.is_some() && flying {
-                    self.healing_transfer = true;
-                }
-                if self.healing_transfer
-                    && (flying
-                        || (self.evidence.policy.tracking
-                            && Self::transfer_progress(scene, recent, held)))
-                {
-                    return Some("pending-transfer");
-                }
-            }
-            let (x, y) = f.hook?;
-            // Observed chandelier centers were -73 to +65 px from the hook.
-            let lamp = f.anchor?;
-            if y.abs_diff(288) > 2 || lamp.abs_diff(x) > 75 {
+            if action == Action::Grapple
+                && (!b.hook_in_range() || b.t < start || (visible(&b) && (dx < 5 || shift < 5)))
+            {
                 return None;
             }
-            let visible = |p: &Frame| p.face.is_some() && p.feet.is_some();
-            if action == Action::Grapple || !visible(&b) {
-                // On a first shot the last visible pose must already
-                // show the hook settling. Reject a single fly-by, even
-                // if the projectile happens to cross the lamp row.
-                let dx = b.hook?.0 - x;
-                let shift = b.anchor? - lamp;
-                if !(-2..=55).contains(&dx) || shift.abs_diff(dx) > 5 {
-                    return None;
-                }
-                if action == Action::Grapple
-                    && (!b.hook_in_range() || b.t < start || (visible(&b) && (dx < 5 || shift < 5)))
-                {
-                    return None;
-                }
-            }
-            if attached {
-                self.latch(f);
-            } else {
-                // A fly-by can cross the lamp row. Allow at most two
-                // hidden observations before requiring a confirmed latch.
-                let last = recent[..2].iter().rfind(|p| visible(p))?;
-                return (f.t - last.t <= 0.080 && recent[1..].iter().any(Frame::hook_in_range))
-                    .then_some("settling-hook");
-            }
         }
-        let swing = self.swing.as_mut()?;
-        // A newly visible cross can overlap the last real foot. Treat the
-        // observation as a pose at the transition, retaining the raw cross
-        // for the independent three-sample descent.
-        let mut apex = *recent;
-        if self.evidence.policy.tracking
-            && let (Some((_, foot)), Some(y), Some(now)) = (b.feet, b.healing_y, f.healing_y)
-            && b.face.is_some()
-            && foot.abs_diff(y) <= 30
-            && (0..=35).contains(&(y - now))
-        {
-            apex[1].healing_y = None;
+        if attached {
+            return Some(Pending::Caught);
         }
-        if swing.apex_flash(scene, &apex, start) {
-            swing.following_heal = true;
-            return Some("healing-swing");
-        }
-        if f.t - swing.confirmed <= 0.350
-            && held < swing.hold_time(start, scene.rush > 0)
-            && physics::tracking_hook(recent)
-        {
-            swing.hook_at_edge = f.hook.is_some_and(|(x, _)| x <= 240);
-            return Some("tracking-hook");
-        }
-        None
+        // A fly-by can cross the lamp row. Allow at most two hidden
+        // observations before requiring a confirmed latch.
+        let last = recent[..2].iter().rfind(|p| visible(p))?;
+        (f.t - last.t <= 0.080 && recent[1..].iter().any(Frame::hook_in_range))
+            .then_some(Pending::Hold("settling-hook"))
     }
 }

@@ -1,8 +1,16 @@
 //! Recover height and swing continuity from measured healing markers.
 use super::{Flight, HEALING_TRACE_SECONDS};
-use crate::control::{Action, Decision, State, history, route, route::next_anchor};
+use crate::control::{Action, history, route, route::next_anchor};
 use crate::physics::{self, Frame};
 use crate::vision::{Scene, kind::GAP};
+
+/// Observations during a brief gap in a fitted trajectory. A bridge
+/// cannot supply a new body height or authorize a shot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::control) enum Bridge {
+    Pose,
+    Healing,
+}
 
 impl Flight {
     pub(in crate::control) fn healing_trace(
@@ -57,21 +65,20 @@ impl Flight {
 
     // A short dropout can preserve an already calibrated flight. Never
     // dispatch a shot or latch a hook from an extrapolated position.
-    pub(in crate::control) fn bridge(
-        &mut self,
+    pub(in crate::control) fn bridge_support(
+        &self,
         scene: &Scene,
         recent: &[Frame; 3],
-        out: Decision,
-        estimate: history::Estimate,
-    ) -> Option<Decision> {
+        estimate: &history::Estimate,
+    ) -> Option<Bridge> {
         let [a, b, f] = *recent;
-        let swing = self.swing.as_mut()?;
+        let swing = self.swing.as_ref()?;
         let (model, _) = swing.prediction?;
         if !self.airborne
             || scene.hp <= 0
-            || out.rush
+            || scene.rush > 0
             || !swing.hook_at_edge
-            || f.t - swing.confirmed >= model.seconds
+            || f.t - swing.fit_time >= model.seconds
         {
             return None;
         }
@@ -115,7 +122,7 @@ impl Flight {
             return None;
         }
         let laser = !estimate.recently_shielded
-            && out.anchor.is_some_and(|x| route::laser_crossing(scene, x));
+            && next_anchor(scene).is_some_and(|x| route::laser_crossing(scene, x));
         let gap = scene
             .objects()
             .iter()
@@ -123,10 +130,7 @@ impl Flight {
         if !gap && !laser && !rising {
             return None;
         }
-        if let Some((_, start)) = self.held {
-            if f.t - start >= swing.hold_time(start, false) {
-                return None;
-            }
+        if self.held.is_some() {
             // Near the left clip boundary a repeated image can shrink the
             // measured hook travel below the acquisition threshold. Require
             // a moving chandelier and recent agreement of feet and crosses.
@@ -164,27 +168,38 @@ impl Flight {
                 && f.hook.is_none()
                 && self.held.is_none()
                 && estimate.feet.is_some()
-                && (1..=55).contains(&(b.anchor? - out.anchor?)) =>
+                && (1..=55).contains(&(b.anchor? - next_anchor(scene)?)) =>
             {
-                return Some(out.set(State::Releasing, Action::Wait, "coast"));
+                return Some(Bridge::Pose);
             }
             None => estimate.healing.is_some() && (swing.following_heal || f.hook.is_some()),
         };
-        if !supported {
-            return None;
-        }
-        swing.following_heal = true;
-        if self.held.is_some() {
-            Some(out.set(State::Grappling, Action::Hold, "healing-swing"))
-        } else {
-            Some(out.set(State::Releasing, Action::Wait, "coast"))
-        }
+        supported.then_some(Bridge::Healing)
     }
 
-    // The hook normally leaves the screen well before the top of a swing.
-    // Follow the measured chocolate crosses only across a witnessed exit.
+    // A transfer fired from a marker-only descent may still show the
+    // previous glow during input latency. It cannot maintain a swing.
+    pub(in crate::control) fn pending_height(
+        &self,
+        scene: &Scene,
+        recent: &[Frame; 3],
+    ) -> Option<i32> {
+        let (Action::Transfer, start) = self.held? else {
+            return None;
+        };
+        let f = recent[2];
+        let [_, _, y] = Self::healing_trace(scene, recent)?;
+        (self.swing.is_none()
+            && self.airborne
+            && f.t - start <= 0.060
+            && f.hook.is_none()
+            && route::healing_descent(scene, recent, next_anchor(scene)))
+        .then_some(y)
+    }
+
+    // A marker height can guide a descent only after a witnessed exit.
     pub(in crate::control) fn healing_height(
-        &mut self,
+        &self,
         scene: &Scene,
         recent: &[Frame; 3],
     ) -> Option<i32> {
@@ -193,19 +208,9 @@ impl Flight {
         if !self.airborne {
             return None;
         }
-        let Some(swing) = self.swing.as_mut() else {
-            // The next capture can still show the same glow before the
-            // transfer shot appears. Wait only through the input latency.
-            let (Action::Transfer, start) = self.held? else {
-                return None;
-            };
-            return (f.t - start <= 0.060
-                && f.hook.is_none()
-                && route::healing_descent(scene, recent, next_anchor(scene)))
-            .then_some(y);
-        };
+        let swing = self.swing.as_ref()?;
         let (p, _) = swing.prediction?;
-        if f.hook.is_some() || f.t - swing.confirmed >= p.seconds {
+        if f.hook.is_some() || f.t - swing.fit_time >= p.seconds {
             return None;
         }
         if !swing.following_heal {
@@ -235,7 +240,6 @@ impl Flight {
             if !exit || first - y < 5 || prev < y {
                 return None;
             }
-            swing.following_heal = true;
         }
         Some(y)
     }

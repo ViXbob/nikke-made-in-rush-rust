@@ -78,8 +78,12 @@ pub(super) fn action(
         (23, 5, _, 9619..=9626) => Hold,
         (23, 5, _, 9627) => Release,
 
-        (24, 1, _, 11974..=11975 | 11991..=11993) => Hold,
-        (24, 1, _, 11976 | 11994) => Release,
+        // Phase 5.5 releases on the first callback after the deadline,
+        // retaining the swing until the same measured transfer at 11990.
+        (24, 1, false, 11974..=11975) => Hold,
+        (24, 1, false, 11976) => Release,
+        (24, 1, _, 11991..=11993) => Hold,
+        (24, 1, _, 11994) => Release,
         (24, 1, _, 11990) => Transfer,
 
         (25, 3, _, 4167..=4174 | 4194..=4197) => Hold,
@@ -182,6 +186,18 @@ pub(super) fn action(
         (32, 2, false, 3145 | 3172 | 3194) => Release,
         (32, 2, false, 3162) => Transfer,
         (32, 2, false, 3190) => Jump,
+        // Heal across the witnessed lamp exit. The later gap offers
+        // one shot on the measured descent. No new catch is assumed.
+        (32, 1, true, 3801..=3812 | 8961..=8967) => Hold,
+        (32, 1, true, 3813 | 8968) => Release,
+        (32, 1, true, 8960) => Transfer,
+        (32, 2, true, 6566) => Transfer,
+        (32, 2, true, 6567..=6573) => Hold,
+        (32, 2, true, 6574) => Release,
+        // Both policies retain the clipped hook and its original deadline.
+        (32, 4, _, 6342..=6358 | 6376..=6385) => Hold,
+        (32, 4, _, 6359 | 6386) => Release,
+        (32, 4, _, 6375) => Transfer,
         _ => recorded,
     }
 }

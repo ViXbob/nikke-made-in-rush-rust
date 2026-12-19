@@ -85,8 +85,23 @@ fn decision_replays() -> Result<()> {
         assert_eq!(row.len(), 19);
         assert_eq!(row[0].parse::<usize>()?, i);
         assert_eq!(row[1], source[2]);
-        assert_eq!(row[2..6], source[10..14], "action at {i}");
-        assert_eq!(row[13..], source[44..50], "plan at {i}");
+        // On the two-tick gap advance the old trace coasted to a fall.
+        // One bounded attempt is legal. The recording contains no catch.
+        let action = match i {
+            // These duplicates age the hold without adding a fresh cross.
+            5735 | 5737 | 5740 | 5742 | 5748 => &["Grappling", "Hold", "healing-grace", "true"][..],
+            6566 => &["Grappling", "Transfer", "last-resort-transfer", "true"][..],
+            6567..=6573 => &["Grappling", "Hold", "await-hook", "true"],
+            6574 => &["Suspended", "Release", "lost-player", "false"],
+            _ => &source[10..14],
+        };
+        assert_eq!(&row[2..6], action, "action at {i}");
+        if i == 6566 {
+            assert_eq!(&row[13..], &["Transfer", "0", "10", "2", "123", "24"]);
+            assert_eq!(timing[9], "Wait");
+        } else {
+            assert_eq!(row[13..], source[44..50], "plan at {i}");
+        }
         assert_eq!(timing[..3], source[..3]);
         assert_eq!(timing[7..9], row[3..5]);
         if i == 3190 {
@@ -138,7 +153,7 @@ fn decision_replays() -> Result<()> {
         assert_eq!(row[5] == "true", held.is_some());
     }
     assert!(held.is_none() && sequences > 0 && delayed > 0);
-    assert_eq!(counts, [51, 33, 13]);
+    assert_eq!(counts, [51, 33, 14]);
     assert_eq!(clear_jumps, 17);
     fs::remove_file(&decisions)?;
     fs::remove_file(&diagnostics)?;

@@ -17,6 +17,93 @@ fn pose(i: i32, x: i32) -> Frame {
 }
 
 #[test]
+fn projected_hook_bounds_follow_the_old_lamp_and_repeats_do_not_renew_contact() {
+    let mut tracking = attachment::Attachment::default();
+    let mut sample = |ms: i32, lamp: i32, bounds: Option<(i32, i32)>| {
+        let mut marks = vec![
+            Mark {
+                kind: ANCHOR,
+                left: lamp - 5,
+                right: lamp + 6,
+                top: 282,
+                bottom: 293,
+                ..Default::default()
+            },
+            Mark {
+                kind: ANCHOR,
+                left: 630,
+                right: 641,
+                top: 282,
+                bottom: 293,
+                ..Default::default()
+            },
+        ];
+        if let Some((left, right)) = bounds {
+            marks.push(Mark {
+                kind: HOOK,
+                left,
+                right,
+                top: 272,
+                bottom: 305,
+                ..Default::default()
+            });
+        }
+        let s = Scene::fixture(&marks);
+        let f = Frame {
+            t: ms as f64 / 1000.,
+            active: true,
+            anchor: Some(lamp),
+            hook: s.find(HOOK).map(|m| m.center()),
+            ..Default::default()
+        };
+        tracking.observe(&s, f, None)
+    };
+    sample(0, 286, Some((237, 272)));
+    sample(17, 273, Some((224, 259)));
+    assert_eq!(sample(33, 260, Some((212, 247))).hook, Visibility::Measured);
+    let repeat = sample(43, 260, Some((212, 247)));
+    assert_eq!(repeat.hook, Visibility::Missing);
+    assert!((repeat.hook_age - 0.010).abs() < 1e-6);
+    let clipped = sample(54, 248, Some((209, 237)));
+    assert_eq!(
+        (clipped.hook, clipped.projected),
+        (Visibility::Clipped, Some((209, 235)))
+    );
+    let missing = sample(73, 235, None);
+    assert_eq!(
+        (missing.hook, missing.projected),
+        (Visibility::Exited, Some((209, 222)))
+    );
+    assert!(!missing.aligned && !missing.rising && !missing.overlap);
+    assert!(sample(90, 222, None).hook_age > 0.035);
+}
+
+#[test]
+fn three_visible_crosses_cannot_confirm_an_unobserved_hook() {
+    let mut tracking = attachment::Attachment::default();
+    let scene = Scene::fixture(&[]);
+    for (i, y) in [482, 471, 460, 460, 550].into_iter().enumerate() {
+        let f = Frame {
+            active: true,
+            t: 1. + i as f64 / 60.,
+            healing_y: Some(y),
+            ..Default::default()
+        };
+        let h = tracking.observe(&scene, f, None);
+        assert_eq!(h.hook, Visibility::Missing);
+        if i == 2 {
+            assert!(h.rising && h.distinct);
+        }
+        if i == 3 {
+            assert!(!h.distinct);
+        }
+        if i == 4 {
+            assert!(!h.rising && !h.aligned);
+        }
+    }
+}
+
+#[test]
 fn repeats_never_supply_the_third_latch_or_reduce_pose_error() {
     let mut belief = Belief::default();
     let scene = Scene::fixture(&[]);

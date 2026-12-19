@@ -16,7 +16,7 @@ mod tests;
 
 use crate::physics::{self, Frame, Scroll};
 use crate::vision::{Scene, kind::*};
-use flight::Flight;
+use flight::{Flight, Pending};
 use route::next_anchor;
 
 pub(crate) const STALE_US: u64 = 100_000;
@@ -27,6 +27,9 @@ pub(crate) struct Policy {
     pub tracking: bool,
     pub timing: bool,
     pub shadow: bool,
+    pub continuity: bool,
+    pub intercept: bool,
+    pub rescue: bool,
 }
 
 impl Policy {
@@ -35,6 +38,9 @@ impl Policy {
             tracking: enabled,
             timing: enabled,
             shadow: false,
+            continuity: enabled,
+            intercept: enabled,
+            rescue: enabled,
         }
     }
     fn active(self) -> bool {
@@ -86,6 +92,7 @@ pub(crate) struct Decision {
     pub plan: Option<planner::Plan>,
     pub evidence: belief::Estimate,
     pub comparison: planner::window::Comparison,
+    pub flight: flight::Trace,
     pub deadline: Option<f64>,
     pub timing_us: [u64; 3],
 }
@@ -132,7 +139,13 @@ impl Controller {
             self.blink.observe(scene, decision);
         }
         decision.evidence.policy = self.policy;
+        if self.policy.continuity {
+            self.flight.freeze_release(&decision);
+        }
         decision.deadline = self.flight.deadline(&decision);
+        if self.policy.continuity {
+            decision.flight = self.flight.trace();
+        }
         decision
     }
 
@@ -240,6 +253,7 @@ impl Controller {
             plan: None,
             evidence,
             comparison: Default::default(),
+            flight: Default::default(),
             deadline: None,
             timing_us: [0; 3],
         };
@@ -301,7 +315,7 @@ impl Controller {
         out.set(state, Action::Wait, "rush-approach")
     }
 
-    /// Try the existing recovery paths in order before dropping a flight.
+    /// Confirmed holds, released coasts and pending shots are exclusive.
     fn recover_pose(
         &mut self,
         scene: &Scene,
@@ -310,6 +324,9 @@ impl Controller {
     ) -> Decision {
         let frame = out.frame;
         let evidence = out.evidence;
+        if self.flight.swing.is_some() {
+            return self.recover_swing(scene, out, estimate);
+        }
         if let Some(d) = self.flight.recover_gap_jump(scene, out) {
             return d;
         }
@@ -331,14 +348,18 @@ impl Controller {
             out.comparison = planner::window::projectile(scene, frame, evidence, frame.t - start);
             if out.comparison.advance
                 && self.flight.airborne
-                && self.flight.swing.is_none()
                 && Flight::healing_trace(scene, &self.recent).is_some()
             {
                 return out.set(State::Grappling, Action::Hold, "pending-transfer");
             }
         }
-        if let Some(reason) = self.flight.occluded_hold(scene, &self.recent) {
-            return out.set(State::Grappling, Action::Hold, reason);
+        match self.flight.pending_shot(scene, &self.recent) {
+            Some(Pending::Hold(reason)) => return out.set(State::Grappling, Action::Hold, reason),
+            Some(Pending::Caught) => {
+                self.flight.latch(frame);
+                return self.recover_swing(scene, out, estimate);
+            }
+            None => {}
         }
         if let Some((Action::Jump, start)) = self.flight.held
             && self.flight.airborne
@@ -355,7 +376,6 @@ impl Controller {
             return self.flight.jump_tap(out, start);
         }
         if !self.flight.attempted
-            && self.flight.swing.is_none()
             && (self.flight.released.is_some()
                 || matches!(self.flight.held, Some((Action::Jump, _))))
             && (self.flight.launch.is_some_and(|t| frame.t - t <= 0.200)
@@ -388,13 +408,24 @@ impl Controller {
                 return out.set(State::Jumping, Action::Wait, "watch-hook");
             }
         }
-        if let Some(y) = self.flight.healing_height(scene, &self.recent) {
+        if let Some(y) = self.flight.pending_height(scene, &self.recent) {
             return self.flight.update(scene, &self.recent, out, y);
         }
-        if let Some(d) = self.flight.bridge(scene, &self.recent, out, estimate) {
-            return d;
-        }
         self.suspend(out, "lost-player")
+    }
+
+    fn recover_swing(
+        &mut self,
+        scene: &Scene,
+        out: Decision,
+        estimate: history::Estimate,
+    ) -> Decision {
+        let next = if self.flight.held.is_some() {
+            self.flight.reconcile(scene, &self.recent, out, estimate)
+        } else {
+            self.flight.coast_hidden(scene, &self.recent, out, estimate)
+        };
+        next.unwrap_or_else(|| self.suspend(out, "lost-player"))
     }
 
     fn suspend(&mut self, mut out: Decision, reason: &'static str) -> Decision {

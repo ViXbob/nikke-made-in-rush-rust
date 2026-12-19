@@ -1,6 +1,8 @@
 //! Causal state for the opt-in planner. Timestamps are in observation
 //! seconds. Repeated measurements cannot renew an estimate or a latch.
+mod attachment;
 mod cadence;
+pub(super) use attachment::Visibility;
 mod objects;
 
 use super::{Action, Flight, Policy, next_anchor};
@@ -24,6 +26,7 @@ pub(crate) enum Hook {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Estimate {
+    pub support: attachment::Support,
     pub policy: Policy,
     pub progress: Option<u8>,
     pub last_repeat: Option<f64>,
@@ -44,6 +47,7 @@ pub(crate) struct Estimate {
     pub matches: usize,
     pub missing: usize,
     pub target: Option<u32>,
+    pub target_samples: u8,
     pub ambiguous: bool,
     pub projectile: bool,
 }
@@ -112,6 +116,7 @@ impl Axis {
 
 #[derive(Default)]
 pub(super) struct Belief {
+    attachment: attachment::Attachment,
     objects: Objects,
     previous: Option<Frame>,
     last_repeat: Option<f64>,
@@ -131,6 +136,7 @@ pub(super) struct Belief {
     existence: f64,
     cadence: cadence::Cadence,
     target: Option<u32>,
+    target_samples: u8,
     hook: Hook,
 }
 
@@ -321,7 +327,13 @@ impl Belief {
         if let Some(s) = &flight.swing
             && let Some((p, _)) = s.prediction
         {
-            return (2, p.feet_y(f.t - s.confirmed));
+            return (2, p.feet_y(f.t - s.fit_time));
+        }
+        if flight.evidence.policy.continuity
+            && let Some((start, p)) = flight.incoming
+            && f.t - start < p.seconds
+        {
+            return (2, p.feet_y(f.t - start));
         }
         if let Some(t) = flight.launch
             && let Some((p, _)) = f.motion.speed.and_then(|v| physics::trajectory(v, None))
@@ -469,15 +481,40 @@ impl Belief {
             });
         let blink = frame.t < self.damage_until;
         let (latch, exit, projectile) = self.observe_hook(scene, frame, flight, policy.tracking);
+        let support = if policy.continuity
+            && flight
+                .held
+                .is_some_and(|(action, _)| matches!(action, Action::Grapple | Action::Transfer))
+            && (latch || flight.swing.is_some())
+        {
+            let fit = flight
+                .swing
+                .as_ref()
+                .and_then(|s| s.prediction.map(|(p, _)| (s.fit_time, p)));
+            self.attachment.observe(scene, *frame, fit)
+        } else {
+            self.attachment = attachment::Attachment::default();
+            Default::default()
+        };
         let (height, age, spread, descending) =
             self.observe_pose(*frame, flight, blink, repeat, latch);
         let switched = self.target.zip(world.lamp).is_some_and(|(a, b)| a != b);
+        self.target_samples = if world.lamp.is_none() || world.alternate.is_some() {
+            0
+        } else if switched || self.target.is_none() {
+            1
+        } else if world.dx.is_some_and(|dx| dx > 0) {
+            self.target_samples.saturating_add(1)
+        } else {
+            self.target_samples
+        };
         self.target = world.lamp;
         self.previous = Some(*frame);
         if !repeat {
             self.distinct = Some(*frame);
         }
         Estimate {
+            support,
             policy,
             progress,
             last_repeat: self.last_repeat,
@@ -500,6 +537,7 @@ impl Belief {
             matches: world.matches,
             missing: world.missing,
             target: world.lamp,
+            target_samples: self.target_samples,
             ambiguous: world.alternate.is_some() || switched,
             projectile,
         }

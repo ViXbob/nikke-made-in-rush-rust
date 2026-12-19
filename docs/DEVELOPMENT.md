@@ -45,8 +45,9 @@ a [decision reason](play/controller.md).
 | Observation order, suspension, Rush startup and pose loss | [control/mod.rs](../src/control/mod.rs) |
 | Flight state, taps, holds, landing estimates and shot selection | [flight.rs](../src/control/flight.rs) |
 | Projectile progress and pending holds | [grapple.rs](../src/control/flight/grapple.rs) |
-| Confirmed hook, swing timing, descent and release deadline | [swing.rs](../src/control/flight/swing.rs) |
-| Cross motion and recovery through hidden poses | [healing.rs](../src/control/flight/healing.rs) |
+| Confirmation, fitted trajectory, descent and hold duration | [swing.rs](../src/control/flight/swing.rs) |
+| Confirmed swing transitions and released flight through pose loss | [continuity.rs](../src/control/flight/continuity.rs) |
+| Hook clipping, cross motion and pose evidence | [attachment.rs](../src/control/belief/attachment.rs) · [healing.rs](../src/control/flight/healing.rs) |
 | Pose and hazard history, damage blink | [history.rs](../src/control/history.rs) · [blink.rs](../src/control/blink.rs) |
 | State estimates, motion cadence and object association | [belief.rs](../src/control/belief.rs) · [cadence.rs](../src/control/belief/cadence.rs) · [objects.rs](../src/control/belief/objects.rs) |
 | Takeoff, clearance and alignment checks | [route.rs](../src/control/route.rs) |

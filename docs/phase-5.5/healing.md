@@ -1,7 +1,10 @@
 # Phase 5.5 · Recovering a confirmed swing during healing
 
-**Design proposal.** The [Phase 5.5 controller](README.md)
-can release Space while the hook is still attached. During rotation,
+**Implemented recovery.** The [swing transition](../../src/control/flight/continuity.rs)
+now handles confirmed holds in both policies. The
+[pending-shot handler](../../src/control/flight/grapple.rs) ends at the
+measured catch. The sections below describe the live-32 failure, the
+design and its verification targets. During rotation,
 healing can hide both the face and feet. The controller needs to decide
 whether an existing swing is still credible as the visible evidence
 changes. Choosing when to fire at the next chandelier is a separate problem.
@@ -31,7 +34,7 @@ The [live-32 build](../../recordings/live-32/analysis/session.json) split
 recovery across several paths in [the controller](../../src/control/mod.rs).
 At 6342 they left a gap in coverage.
 
-- [`Flight::occluded_hold`](../../src/control/flight/grapple.rs) allowed `tracking-hook` for 350 ms after
+- The former `Flight::occluded_hold` allowed `tracking-hook` for 350 ms after
   confirmation. The elapsed time was 353.958 ms.
 - [`Flight::healing_height`](../../src/control/flight/healing.rs) required the hook to have disappeared.
   The hook was still visible.
@@ -260,8 +263,9 @@ Treat the proposed limits as hypotheses to validate in replay.
 Keep three timestamps distinct. The press starts the input clock.
 The curve reference can come from an earlier measured settling sample.
 Confirmation occurs when the required distinct evidence is available.
-The existing `Swing::confirmed` can store the earlier fit reference.
-Split those meanings in diagnostics and in the proposed state.
+`Swing::fit_time` stores the earlier fit reference and `latched_at`
+records confirmation. They appear as `fit_us` and `latched_us` in
+[`flight.csv`](../play/data.md).
 
 For a fitted non-Rush swing, initialize the ordinary deadline in seconds
 using [the existing hold calculation](../../src/control/flight/swing.rs).
@@ -282,10 +286,11 @@ the [session watchdog](../../src/session/play/keyboard.rs).
 On the first callback at or after the effective deadline, propose
 release before evaluating another hold. Log the actual dispatch time
 and any callback lateness. A stalled callback still belongs to the
-watchdog. The current `apex_flash` path can bridge up to two ticks past
-the fitted schedule. The proposed recovery path grants no extra ticks.
-Compare those legacy cases explicitly before activation. Never silently
-move a deadline to make a fixture pass.
+watchdog. `apex_flash` supplies evidence to the shared transition.
+The Phase 5 comparison policy permits up to two ticks of apex grace
+within the absolute hold limit. Phase 5.5 grants no extra ticks.
+The live-24 run 01 regression checks both schedules and the same
+subsequent transfer at 11990.
 
 ### Worked decisions
 

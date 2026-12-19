@@ -8,6 +8,47 @@ pub(super) struct Landing {
     pub clear: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Coast {
+    Safe,
+    Hazardous,
+    FatalGap,
+    #[default]
+    Unknown,
+}
+
+/// Only positive gap evidence across every supported footfall can
+/// authorize spending the last shot. A clipped forecast is inconclusive.
+pub(super) fn coast(scene: &Scene, center: i32, pad: i32) -> Coast {
+    let (left, right) = (center - pad, center + pad);
+    if left < 209 || right >= 751 || pad <= 0 {
+        return Coast::Unknown;
+    }
+    let marks = scene.objects();
+    let spans = |m: &Mark| m.left <= left && right < m.right;
+    let touches = |m: &Mark| m.left <= right && m.right > left;
+    let floor = marks.iter().any(|m| m.kind == FLOOR && spans(m));
+    let gap = marks.iter().any(|m| m.kind == GAP && spans(m));
+    if (gap && marks.iter().any(|m| m.kind == FLOOR && touches(m)))
+        || (floor && marks.iter().any(|m| m.kind == GAP && touches(m)))
+    {
+        return Coast::Unknown;
+    }
+    if marks
+        .iter()
+        .any(|m| matches!(m.kind, LASER | OBSTACLE) && m.left <= right && m.right > ROOT_X)
+    {
+        return Coast::Hazardous;
+    }
+    if gap {
+        Coast::FatalGap
+    } else if floor {
+        Coast::Safe
+    } else {
+        Coast::Unknown
+    }
+}
+
 // Project the *whole* timing interval onto one visible span. The viewport
 // edges, an unmarked interval and the far side of a gap are not interchangeable.
 pub(super) fn project(scene: &Scene, speed: f64, remaining: f64, margin: f64) -> Landing {

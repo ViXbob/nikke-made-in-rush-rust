@@ -4,6 +4,7 @@ mod calibration;
 mod fit;
 mod motion;
 mod observations;
+pub(crate) mod projectile;
 mod reference;
 
 pub use calibration::{Options, calibrate};

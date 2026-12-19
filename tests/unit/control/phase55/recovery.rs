@@ -118,12 +118,21 @@ fn laser_handoff_requires_current_healing_and_a_bounded_hold() {
         }
         let mut out = Controller::default().step(&s, 0, 0, true);
         out.frame = f[2];
-        let result = flight.bridge(&s, &f, out, history);
-        assert_eq!(
-            result.map(|d| (d.action, d.reason)),
-            matches!(case, "dropout" | "measured").then_some((Action::Hold, "healing-swing")),
-            "{case}"
-        );
+        out.evidence = flight.evidence;
+        let original_deadline = flight.deadline(&out);
+        let result = flight.reconcile(&s, &f, out, history);
+        let expected = match case {
+            "dropout" | "measured" => Some((Action::Hold, "healing-swing")),
+            "expired" | "Rush" => {
+                if case == "Rush" {
+                    assert_eq!(original_deadline, Some(0.455));
+                }
+                assert!(f[2].t >= original_deadline.unwrap() && flight.held.is_none());
+                Some((Action::Release, "swing-release"))
+            }
+            _ => None,
+        };
+        assert_eq!(result.map(|d| (d.action, d.reason)), expected, "{case}");
     }
 }
 
@@ -326,12 +335,18 @@ fn first_cross_on_a_rising_swing_requires_a_recent_gain_and_a_long_gap() {
         };
         let mut out = Controller::default().step(&s, 0, 0, true);
         out.frame = recent[2];
-        let result = flight.bridge(&s, &recent, out, estimate);
-        assert_eq!(
-            result.map(|p| p.action),
-            (case == "confirmed").then_some(Action::Hold),
-            "{case}"
-        );
+        out.evidence = flight.evidence;
+        let original_deadline = flight.deadline(&out).unwrap();
+        let result = flight.reconcile(&s, &recent, out, estimate);
+        let expected = match case {
+            "confirmed" => Some((Action::Hold, "healing-swing")),
+            "late" => {
+                assert!(recent[2].t >= original_deadline && flight.held.is_none());
+                Some((Action::Release, "swing-release"))
+            }
+            _ => None,
+        };
+        assert_eq!(result.map(|d| (d.action, d.reason)), expected, "{case}");
     }
 }
 
@@ -363,8 +378,8 @@ fn one_healing_repeat_can_bridge_a_grapple_without_confirming_it() {
     assert!(!flight.pending_grapple(&scene, &recent, 0.082));
     flight.evidence.policy = Policy::predictive(true);
     assert_eq!(
-        flight.occluded_hold(&scene, &recent),
-        Some("pending-grapple")
+        flight.pending_shot(&scene, &recent),
+        Some(Pending::Hold("pending-grapple"))
     );
     assert!(flight.swing.is_none());
     assert!(!flight.pending_grapple(&scene, &recent, 0.136));
@@ -379,6 +394,6 @@ fn one_healing_repeat_can_bridge_a_grapple_without_confirming_it() {
             "moving marker" => bad[2].healing_y = Some(451),
             _ => unreachable!(),
         }
-        assert!(flight.occluded_hold(&scene, &bad).is_none(), "{case}");
+        assert!(flight.pending_shot(&scene, &bad).is_none(), "{case}");
     }
 }

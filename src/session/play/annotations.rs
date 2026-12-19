@@ -91,11 +91,97 @@ const HEADER: &str = concat!(
     "scroll_px_s,visible_gold,visible_silver"
 );
 
+const FLIGHT: &str = concat!(
+    "frame,capture_us,observed_us,launch_us,shot_us,shot_lamp,latched_us,fit_us,release_by_us,released_us,",
+    "state,action,reason,armed,key_down,last_key_us,hook_view,projected_left,projected_right,",
+    "hook_age_ms,feet_age_ms,cross_age_ms,overlap,rising,aligned,distinct,height_error,motion_error,",
+    "target_id,target_samples,coast,margin_px,gap_choice,fire,selected,contact_ticks,miss_px,",
+    "now_core,now_possible,now_unknown,wait_core,wait_possible,wait_unknown,delay_ticks"
+);
+
 fn field(value: Option<impl ToString>) -> String {
     value.map(|v| v.to_string()).unwrap_or_default()
 }
 
 impl Frame {
+    // Additional Phase 5.5 evidence is written by the worker, after
+    // dispatch. Existing annotations and diagnostics keep their schemas.
+    fn write_flight(&self, out: &mut impl Write, index: usize) -> Result<()> {
+        let d = self.decision;
+        let f = d.flight;
+        let e = d.evidence;
+        let h = e.support;
+        let g = d.comparison.gap;
+        let us = |t: Option<f64>| field(t.map(|v| (v * 1e6).round() as u64));
+        let age =
+            |t: f64| field((h.observed && t.is_finite()).then(|| format!("{:.2}", t * 1000.)));
+        let (left, right) = h.projected.unzip();
+        write!(
+            out,
+            "{index},{},{},{},{},{},{},{},{},{},",
+            self.capture_us,
+            self.observed_us,
+            us(f.launch),
+            us(f.shot.map(|p| p.0)),
+            field(f.shot.and_then(|p| p.1)),
+            us(f.latched),
+            us(f.fit),
+            us(f.release_by),
+            us(f.released)
+        )?;
+        write!(
+            out,
+            "{:?},{:?},{},{},{},{},{:?},{},{},",
+            d.state,
+            d.action,
+            d.reason,
+            self.armed,
+            self.last_key.is_some_and(|k| k.down),
+            field(self.last_key.map(|k| k.at_us)),
+            h.hook,
+            field(left),
+            field(right)
+        )?;
+        write!(
+            out,
+            "{},{},{},{},{},{},{},{},{},",
+            age(h.hook_age),
+            age(h.feet_age),
+            age(h.cross_age),
+            h.overlap,
+            h.rising,
+            h.aligned,
+            h.distinct,
+            field(h.height_error),
+            field(h.motion_error)
+        )?;
+        write!(
+            out,
+            "{},{},{:?},{},{},{},{},{:.3},{:.2},",
+            field(e.target),
+            e.target_samples,
+            g.coast,
+            g.margin,
+            g.reason,
+            g.fire,
+            g.selected,
+            g.contact,
+            g.miss
+        )?;
+        writeln!(
+            out,
+            "{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
+            g.now.core,
+            g.now.possible,
+            g.now.unknown,
+            g.wait.core,
+            g.wait.possible,
+            g.wait.unknown,
+            g.delay
+        )?;
+        Ok(())
+    }
+
     pub fn submit(self, sender: &SyncSender<Self>) -> Result<()> {
         match sender.try_send(self) {
             Ok(()) => Ok(()),
@@ -197,6 +283,7 @@ impl Writer {
         )?;
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
         let trace_path = dir.join("diagnostics.csv");
+        let flight_path = dir.join("flight.csv");
         let mut clips = options
             .enabled()
             .then(|| Clips::new(dir, options))
@@ -217,6 +304,7 @@ impl Writer {
             .spawn(move || {
                 let mut tracker = Tracker::default();
                 let mut trace = None;
+                let mut flight = None;
                 let mut count = 0;
                 let mut marks = 0;
                 for mut frame in rx {
@@ -234,6 +322,10 @@ impl Writer {
                     frame.write(&mut frames, count, &tracker)?;
                     if count == 0 && frame.decision.evidence.policy.tracking {
                         trace = Some(csv::create(&trace_path, csv::DIAGNOSTICS)?);
+                        flight = Some(csv::create(&flight_path, FLIGHT)?);
+                    }
+                    if let Some(log) = &mut flight {
+                        frame.write_flight(log, count)?;
                     }
                     if let Some(log) = &mut trace {
                         csv::write_diagnostics(
@@ -263,6 +355,9 @@ impl Writer {
                 objects.flush()?;
                 frames.flush()?;
                 if let Some(mut log) = trace {
+                    log.flush()?;
+                }
+                if let Some(mut log) = flight {
                     log.flush()?;
                 }
                 if let Some(clips) = clips {

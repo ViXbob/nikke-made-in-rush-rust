@@ -1,9 +1,11 @@
 //! One decision under shared timing and motion hypotheses. These are
 //! estimates of geometric window survival, not probabilities of a latch.
+mod gap;
 use super::{INPUT_DELAY, Outcome, TICK, TRANSFER_DELAY, TRANSFER_OFFSET, route};
 use crate::control::Decision;
 use crate::physics::{self, Frame, ROOT_X};
 use crate::vision::{Scene, kind::*};
+pub(in crate::control) use gap::rescue;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Score {
@@ -14,6 +16,7 @@ pub(crate) struct Score {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
+    pub gap: gap::Assessment,
     pub now: Score,
     pub wait: Score,
     pub reason: &'static str,

@@ -3,7 +3,7 @@ use super::{Flight, HEALING_TRACE_SECONDS, Swing};
 use crate::physics::{self, Frame};
 use crate::vision::{Scene, kind::GAP};
 
-const MAX_SWING_HOLD: f64 = 0.820;
+pub(super) const MAX_SWING_HOLD: f64 = 0.820;
 
 impl Swing {
     // A repeated capture provides no new velocity measurement. Keep the
@@ -43,13 +43,16 @@ impl Swing {
     }
 
     pub(super) fn hold_time(&self, start: f64, rush: bool) -> f64 {
+        if let Some(deadline) = self.release_by {
+            return deadline - start;
+        }
         // Median release-to-contact was 462 ms. Bound the hold even
         // when the hook was outside the calibrated range.
         if rush {
             0.455
         } else {
             self.prediction.map_or(0.640, |(p, _)| {
-                (self.confirmed - start + p.seconds - 0.462).clamp(0.45, MAX_SWING_HOLD)
+                (self.fit_time - start + p.seconds - 0.462).clamp(0.45, MAX_SWING_HOLD)
             })
         }
     }
@@ -82,15 +85,25 @@ impl Swing {
 
     // The first two crosses cannot yet supply a three-sample trace. Bridge
     // only the transition from a high, visible pose to a matching flash.
-    // The fitted release can fall inside this interval. Never move it by
-    // more than two game ticks or exceed the absolute hold limit.
+    // This describes the observation only. The swing transition owns
+    // the release deadline even when the flash straddles it.
     pub(in crate::control) fn apex_flash(
         &self,
         scene: &Scene,
         recent: &[Frame; 3],
-        start: f64,
+        tracking: bool,
     ) -> bool {
-        let [a, b, f] = *recent;
+        let [a, mut b, f] = *recent;
+        // When the cross first overlaps a measured rising foot, use
+        // that foot as the prior pose without erasing the raw marker.
+        if tracking
+            && let (Some((_, foot)), Some(y), Some(now)) = (b.feet, b.healing_y, f.healing_y)
+            && b.face.is_some()
+            && foot.abs_diff(y) <= 30
+            && (0..=35).contains(&(y - now))
+        {
+            b.healing_y = None;
+        }
         let (Some((_, face)), Some((_, feet)), Some(y)) = (a.face, a.feet, f.healing_y) else {
             return false;
         };
@@ -100,7 +113,6 @@ impl Swing {
             || f.feet.is_some()
             || scene.hp <= 0
             || scene.rush > 0
-            || f.t - start >= (self.hold_time(start, false) + 2. / 60.).min(MAX_SWING_HOLD)
             || f.t - a.t > 0.080
             || a.healing_y.is_some()
             || recent.iter().any(|r| r.hook.is_some())
@@ -136,6 +148,7 @@ impl Flight {
 
     pub(in crate::control) fn latch(&mut self, f: Frame) {
         self.airborne = true;
+        self.incoming = None;
         let origin = self
             .fit_sample
             .take()
@@ -147,7 +160,16 @@ impl Flight {
             })
             .unwrap_or(f);
         self.swing = Some(Swing {
-            confirmed: origin.t,
+            latched_at: f.t,
+            owned: self.held.is_some_and(|(a, _)| {
+                matches!(
+                    a,
+                    crate::control::Action::Grapple | crate::control::Action::Transfer
+                )
+            }),
+            release_by: None,
+            marker_support: None,
+            fit_time: origin.t,
             prediction: origin
                 .hook
                 .zip(origin.motion.speed)

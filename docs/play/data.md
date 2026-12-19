@@ -30,6 +30,7 @@ keystrokes.
 | `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
 | `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
 | `run-01/diagnostics.csv` | Optional Phase 5.5 tracking, timing and decision details. |
+| `run-01/flight.csv` | Phase 5.5 attachment evidence, release schedule, coast classification and gap alternatives. |
 | `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
 
 The object schema matches [replay detections](../REPLAY.md#object-data).
@@ -93,9 +94,20 @@ reasons and recovery conditions.
 
 ## Phase 5.5 diagnostics
 
-During live play `--phase55` adds `diagnostics.csv` to each saved
-attempt. Join it to `frames.csv` by frame for actual key timestamps.
+During live play `--phase55` adds `diagnostics.csv` and `flight.csv` to each saved
+attempt. Join them to `frames.csv` by frame and both timestamps.
 The raw object and frame exports keep their original schema.
+
+In `flight.csv`, `shot_us` identifies the logical press, `latched_us`
+the measured confirmation and `fit_us` the motion reference. Compare
+`release_by_us` with the actual key edge in `last_key_us`. The projected
+hook bounds use the original lamp. Missing measurement ages are blank.
+`gap_choice` reports the comparison. `selected` marks a new rescue,
+while ordinary shots can still follow the original policy. The core,
+possible and unknown fields summarize the
+[modeled alternatives](../phase-5.5/README.md#implemented-behavior).
+`delay_ticks` describes a possible later opportunity after a single
+advance. It never queues a key.
 
 - `capture_age_us` is signed and can be negative for timestamps from
   different Windows clocks. `detect_sync_us` includes GPU detection,

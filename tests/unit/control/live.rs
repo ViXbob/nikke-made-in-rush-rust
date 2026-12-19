@@ -249,6 +249,13 @@ fn replay_session(session: usize) -> Result<()> {
             }
             let a = classic.controller.step(&s, t, o, focused);
             let b = predictive.controller.step(&s, t, o, focused);
+            if (session, run) == (32, 4) && (6342..=6386).contains(&i) {
+                assert_eq!(
+                    (a.action, a.reason, a.deadline),
+                    (b.action, b.reason, b.deadline),
+                    "swing handoff at {i}"
+                );
+            }
             let original = recorded_action(row[action])?;
             for (trace, d) in [(&mut classic, &a), (&mut predictive, &b)] {
                 let expected = expectations::action(session, run, trace.predictive, i, original);
@@ -270,7 +277,8 @@ fn replay_session(session: usize) -> Result<()> {
                     original,
                     row[reason],
                 );
-            } else {
+            }
+            if session == 24 || session >= 27 {
                 phase55::check((session, run, i), &s, &b, &mut deadline);
             }
         }

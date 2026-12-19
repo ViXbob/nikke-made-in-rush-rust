@@ -7,6 +7,10 @@ use crate::vision::Mark;
 mod grapples;
 #[path = "healing.rs"]
 mod healing;
+#[path = "phase55/continuity.rs"]
+mod phase55_continuity;
+#[path = "phase55/gap.rs"]
+mod phase55_gap;
 #[path = "phase55/recovery.rs"]
 mod phase55_recovery;
 #[path = "phase55/timing.rs"]

@@ -34,6 +34,41 @@ fn remove_attempt(dir: &Path) -> Result<()> {
 }
 
 #[test]
+fn flight_trace_joins_the_action_to_measured_input_and_both_clocks() -> Result<()> {
+    let mut controller = Controller::new(crate::control::Policy::predictive(true));
+    let mut frame = observation(&mut controller, Scene::fixture(&[]), 1234, 1678, true);
+    frame.last_key = Some(Change {
+        at_us: 1845,
+        down: false,
+    });
+    let mut row = Vec::new();
+    frame.write_flight(&mut row, 17)?;
+    let line = std::str::from_utf8(&row)?.trim_end();
+    let values: Vec<_> = line.split(',').collect();
+    assert_eq!(values.len(), FLIGHT.split(',').count());
+    let fields: HashMap<_, _> = FLIGHT.split(',').zip(values).collect();
+    assert_eq!(
+        (fields["frame"], fields["capture_us"], fields["observed_us"]),
+        ("17", "1234", "1678")
+    );
+    assert_eq!(
+        (fields["key_down"], fields["last_key_us"]),
+        ("false", "1845")
+    );
+    assert_eq!(fields["reason"], frame.decision.reason);
+    assert_eq!(fields["selected"], "false");
+    assert_eq!(
+        (
+            fields["feet_age_ms"],
+            fields["cross_age_ms"],
+            fields["hook_age_ms"]
+        ),
+        ("", "", "")
+    );
+    Ok(())
+}
+
+#[test]
 fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result<()> {
     let mut session = Session::create(None)?;
     assert!(Session::create(Some(session.dir.clone())).is_err());

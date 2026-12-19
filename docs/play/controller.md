@@ -121,17 +121,21 @@ outlines on a common base and emits one obstacle per rabbit.
   first grapple, the preceding visible frame must already show a hook on
   the lamp row. Both objects must move left at least five pixels, with
   their displacements agreeing within five pixels.
-- `tracking-hook` means three fresh frames confirm a hook moving left
-  on the lamp row. Hook tracking alone lasts at most 350 ms from latch
-  confirmation and ends by the planned release time.
+- `tracking-hook` continues an owned swing while a hook moves with the
+  lamp, including when it clips at the left edge. While the lamp track
+  is forming or hidden during Rush, three observations within 80 ms
+  can show continued leftward motion on the lamp row. A repeated hook
+  can consume one tick of grace. The controller rejects contradictory
+  motion. Tracking never extends the planned release.
 - `healing-swing` follows rising crosses when a confirmed hook exits
   the left edge. If the flash starts later, the controller remembers
   the tracked exit. During ascent, the crosses must rise with two visible
   poses above a gap extending to the right edge. Near the apex, two high
   poses over a gap and a cross near the last foot position can bridge
   the first two observations.
-  This can delay the fitted release by up to two game ticks, subject to
-  the 820 ms hold limit. A clipped hook at the left edge can also
+  Phase 5 allows up to two extra ticks at the apex within the 820 ms
+  hold limit. Phase 5.5 releases at the original deadline.
+  A clipped hook at the left edge can also
   maintain a confirmed swing if the lamp keeps moving and the recent
   shoe and healing positions agree. This path keeps the original deadline.
 - With `--phase55`, a beam extending to the right edge can also support
@@ -210,6 +214,8 @@ after the player reappears.
   only a measured grounded pose at the lip can trigger this recovery.
   It expires after 400 ms.
 
-For the design proposals prompted by live-32, see
+The [live-32 recovery rules](../phase-5.5/README.md#implemented-behavior)
+also cover hidden confirmed swings and last-resort gap transfers.
+For calibration and edge cases, see
 [projectile interception](../phase-5.5/transfers.md) and
 [confirmed swings during healing](../phase-5.5/healing.md).

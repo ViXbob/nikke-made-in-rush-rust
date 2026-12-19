@@ -13,8 +13,9 @@ directories under `recordings/`.
 
 ## Live-32 design proposals
 
-These two proposals build on checkpoint `4617c13`. They can be tested
-independently. Neither changes the current controller. The
+The opt-in controller now implements the two recovery paths below.
+The design notes also cover future refinements and the original
+checkpoint `4617c13`. The
 [live-32 results](../../recordings/live-32/analysis/report.md) describe
 the behavior that prompted both proposals.
 
@@ -22,6 +23,43 @@ the behavior that prompted both proposals.
 | --- | --- | --- |
 | Should Ade fire, wait or coast? | Transfer planner | [Projectile interception and last-resort shots](transfers.md) · run 1 at 8959 and run 2 at 6564 |
 | What is Ade doing while the pose is hidden, and should Space stay down? | Flight state machine | [Confirmed swings during healing](healing.md) · run 4 at 6342 and run 1 at 3801 |
+
+### Implemented behavior
+
+The [attachment tracker](../../src/control/belief/attachment.rs) follows
+the original lamp beyond forward targeting range. It projects the last
+full hook bounds through clipping, tracks independent marker and foot
+ages, and checks three distinct crosses against the fitted arc.
+Both policies use [one transition](../../src/control/flight/continuity.rs)
+for visible and hidden confirmed holds. A pending shot hands off on
+the frame of the catch. Hook movement can sustain a hold through the
+planned deadline regardless of the time since confirmation. Repeated
+crosses can use one tick of grace from the last accepted measurement.
+When the healing flash overlaps the release deadline, the flight can
+survive key-up without another hold.
+
+The [gap comparison](../../src/control/planner/window/gap.rs) requires
+a supported coast entirely inside a measured gap. It compares launches
+from the next usable observations with an immediate
+[swept intercept](../../src/physics/projectile.rs). The first outward
+point includes response delay. The model uses 452 non-Rush gap transfers
+with usable outgoing motion and subsequent settling in live-23 to live-30.
+It pools timings across three response classes. It treats a swept-only
+crossing or an unsupported subsequent landing as marginal. Coverage
+measures geometry, and cannot establish the chance of a catch.
+
+The implementation preserves ordinary transfers when coverage overlaps.
+It preempts waiting only when delayed core coverage is zero and even
+delayed possible coverage falls more than eight percentage points short
+of the current core, or when the last supported opportunity is about to
+expire. It never creates another attempt from a repeated frame.
+
+In paired offline checks against `678b2df`, both changes preserved all
+5,674 existing presses and 44 stationary stops. On live-32 the planner
+preferred waiting at 8959 and 6564, then proposed one last-resort shot
+at 8960 and 6566. Retaining the swing at 6342 also made a transfer
+possible at 6375. These changed decisions cannot prove attachment on
+the recorded path. See the [additional trace](../play/data.md).
 
 ### Shared contract
 
