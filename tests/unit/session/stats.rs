@@ -1,31 +1,35 @@
-use anyhow::Result;
-
 use super::KeyStats;
-use crate::recording::Replay;
+use crate::recording::{Change, Sample};
 
 #[test]
-#[ignore = "requires the local four-second space-validation.rush clip"]
-fn manual_space_events() -> Result<()> {
-    let mut replay = Replay::open(std::path::Path::new("recordings/space-validation.rush"))?;
-    assert!(!replay.legacy);
+fn key_stats_include_taps_between_frames_and_exclude_unfocused_samples() {
     let mut stats = KeyStats::default();
-    let mut held = false;
-    let mut last = 0;
-    while let Some(sample) = replay.next(None)? {
-        if stats.focused == 0 {
-            assert!(sample.changes.first().is_some_and(|event| event.down));
-        }
-        for change in &sample.changes {
-            assert_ne!(held, change.down);
-            assert!(last < change.at_us && change.at_us <= sample.observed_us);
-            last = change.at_us;
-            held = change.down;
-        }
-        assert_eq!(sample.space, Some(held), "frame {}", stats.focused);
-        stats.observe(&sample);
+    // A complete tap and another press arrive before the same observation.
+    for (t, space, events) in [
+        (100, None, vec![]),
+        (200, Some(false), vec![]),
+        (
+            300,
+            Some(true),
+            vec![(230, true), (250, false), (275, true)],
+        ),
+        (400, Some(true), vec![]),
+        (500, Some(false), vec![(450, false)]),
+        (600, None, vec![]),
+    ] {
+        stats.observe(&Sample {
+            timestamp_us: t - 10,
+            observed_us: t,
+            space,
+            changes: events
+                .into_iter()
+                .map(|(at_us, down)| Change { at_us, down })
+                .collect(),
+            ..Sample::default()
+        });
     }
-    assert_eq!((stats.focused, stats.down), (240, 100));
-    assert_eq!((stats.presses, stats.releases), (7, 6));
-    assert!(held);
-    Ok(())
+    assert_eq!(
+        (stats.focused, stats.down, stats.presses, stats.releases),
+        (4, 2, 2, 2)
+    );
 }

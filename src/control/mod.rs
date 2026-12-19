@@ -8,14 +8,11 @@ mod planner;
 mod route;
 
 #[cfg(test)]
-#[path = "../../tests/unit/control/phase55.rs"]
-mod phase55_tests;
+#[path = "../../tests/unit/control/live.rs"]
+mod live_runs;
 #[cfg(test)]
 #[path = "../../tests/unit/control/controller.rs"]
 mod tests;
-#[cfg(test)]
-#[path = "../../tests/unit/control/transfer.rs"]
-mod transfer_tests;
 
 use crate::physics::{self, Frame, Scroll};
 use crate::vision::{Scene, kind::*};

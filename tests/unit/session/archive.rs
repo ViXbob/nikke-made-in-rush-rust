@@ -1,94 +1,179 @@
 use super::*;
 use crate::recording::Replay;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+const ORIGINAL: &str = "recordings/live-23/run-04/frames.rush";
+const FRAMES: usize = 10_603;
+const GROUP: usize = 60;
+
 #[test]
-#[ignore = "requires live-23/run-04 and about 5 GB of temporary disk space"]
+#[ignore = "requires live-23/run-04 and about 160 MB of temporary space"]
 fn live_23_run_04_lossless_replay() -> Result<()> {
-    // The fixture can itself be migrated. Keep the measured v2 size as the baseline.
-    const ORIGINAL_LZ4_BYTES: u64 = 13_377_826_021;
-    let original = Path::new("recordings/live-23/run-04/frames.rush");
-    let mut source = Replay::open(original)?;
+    // Five complete groups during gameplay, including repeats and transfers.
+    // The source crosses 4 GiB between frames 9457 and 9458.
+    round_trip(9420..9720)
+}
+
+#[cfg(feature = "deep-archive")]
+#[test]
+#[ignore = "rewrites all of live-23/run-04 and requires about 5 GB of temporary space"]
+fn live_23_run_04_full_archive() -> Result<()> {
+    round_trip(0..FRAMES)
+}
+
+// Only the file and directory created for this invocation belong to the test.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join("frames.rush"));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn open_at(first: usize) -> Result<Replay<BufReader<File>>> {
+    let mut source = Replay::open(Path::new(ORIGINAL))?;
+    for i in 0..first {
+        source
+            .next(None)?
+            .with_context(|| format!("missing source frame {i}"))?;
+    }
+    Ok(source)
+}
+
+fn round_trip(frames: Range<usize>) -> Result<()> {
+    let start = Instant::now();
+    let count = frames.len();
+    let full = frames == (0..FRAMES);
+    let mut source = open_at(frames.start)?;
     let format = source.format;
     let bytes = format.size.bytes();
-    let dir = PathBuf::from(format!("recordings/test-v3-{}", std::process::id()));
+    let dir = PathBuf::from(format!("recordings/test-v3-{}-{count}", std::process::id()));
     fs::create_dir(&dir)?;
-    let output = dir.join("frames.rush");
+    let scratch = Scratch(dir);
+    let output = scratch.0.join("frames.rush");
     let (tx, worker) = Archive::start::<Arc<Packet>>(output.clone())?;
-    let start = Instant::now();
-    let mut count = 0;
-    loop {
-        let mut rgba = vec![0; bytes];
-        let Some(sample) = source.next(Some(&mut rgba))? else {
-            break;
-        };
-        // Offline replay can outrun capture. Wait for the bounded queue here.
-        if tx
-            .send(Arc::new(Packet {
+    // Join the worker even on an input error so the file is closed before cleanup.
+    let queued = (|| -> Result<()> {
+        for i in frames.clone() {
+            let mut rgba = vec![0; bytes];
+            let sample = source
+                .next(Some(&mut rgba))?
+                .with_context(|| format!("missing source image {i}"))?;
+            tx.send(Arc::new(Packet {
                 format,
                 sample,
                 rgba,
             }))
-            .is_err()
-        {
-            break;
+            .map_err(|_| anyhow::anyhow!("archive worker closed at frame {i}"))?;
         }
-        count += 1;
-        if count % 2000 == 0 {
-            println!("Queued {count} frames in {:.2?}", start.elapsed());
-        }
-    }
+        Ok(())
+    })();
     drop(tx);
     worker.finish()?;
-    assert_eq!(count, 10_603);
-    let before = original.metadata()?.len();
+    queued?;
+    if full {
+        assert!(source.next(None)?.is_none());
+    }
     let after = output.metadata()?.len();
     println!(
-        "Transcoded {count} frames in {:.2?}, {before} -> {after} bytes",
+        "Transcoded {frames:?} in {:.2?} to {after} bytes",
         start.elapsed()
     );
-    assert!(after < ORIGINAL_LZ4_BYTES);
-    let mut magic = [0; 8];
-    fs::File::open(&output)?.read_exact(&mut magic)?;
-    assert_eq!(&magic, b"RUSH0003");
-
-    let mut source = Replay::open(original)?;
+    if full {
+        // Preserve the measured v2 baseline after migration to RUSH0003.
+        const ORIGINAL_LZ4_BYTES: u64 = 13_377_826_021;
+        assert!(after > 1u64 << 32 && after < ORIGINAL_LZ4_BYTES);
+    }
+    check_encoding(&output, count)?;
+    let mut source = open_at(frames.start)?;
     let mut replay = Replay::open(&output)?;
     let mut selected = Replay::open(&output)?;
-    assert_eq!(replay.format, source.format);
+    assert_eq!(replay.format, format);
+    assert_eq!(selected.format, format);
     let mut expected = vec![0; bytes];
     let mut actual = vec![0; bytes];
-    for i in 0..count {
-        let sample = source.next(Some(&mut expected))?.unwrap();
+    for (i, original) in frames.enumerate() {
+        let sample = source.next(Some(&mut expected))?.context("short source")?;
         assert_eq!(
             replay.next(Some(&mut actual))?.as_ref(),
             Some(&sample),
-            "sample {i}"
+            "sample {original}"
         );
-        assert!(actual == expected, "RGBA mismatch at frame {i}");
-        let select = matches!(i, 0 | 59 | 60 | 61 | 3298 | 6736 | 10579 | 10602);
+        assert!(
+            actual == expected,
+            "RGBA mismatch at source frame {original}"
+        );
+        // Exercise repeats, keyframe boundaries, late offsets and the last sample.
+        let select = matches!(i,0 | 5 | 59..=61 | 119..=121 | 179..=181 | 239..=241
+            | 3298 | 6736 | 9457 | 9458 | 10579)
+            || i + 1 == count;
         if select {
             actual.fill(0);
         }
         let sparse = selected.next(select.then_some(&mut actual))?;
-        assert_eq!(sparse, Some(sample), "skipped metadata {i}");
+        assert_eq!(
+            sparse,
+            Some(sample),
+            "skipped metadata at source frame {original}"
+        );
         if select {
-            assert!(actual == expected, "selected frame {i}");
-        }
-        if (i + 1) % 2000 == 0 {
-            println!("Verified {} frames", i + 1);
+            assert!(actual == expected, "selected frame {original}");
         }
     }
-    assert!(source.next(None)?.is_none());
+    if full {
+        assert!(source.next(None)?.is_none());
+    }
     assert!(replay.next(None)?.is_none());
     assert!(selected.next(None)?.is_none());
-    println!("Matched {count} samples and {} RGBA bytes", count * bytes);
     drop((replay, selected));
-    fs::remove_file(output)?;
-    fs::remove_dir(dir)?;
+    drop(scratch);
+    assert!(!output.parent().unwrap().try_exists()?);
+    println!(
+        "Verified {count} samples and {} RGBA bytes in {:.2?}",
+        count * bytes,
+        start.elapsed()
+    );
+    Ok(())
+}
+
+// Check the actual wire tags as well as the pixels. A writer emitting only
+// keyframes could otherwise round-trip without exercising delta dependencies.
+fn check_encoding(path: &Path, count: usize) -> Result<()> {
+    let mut file = File::open(path)?;
+    let mut header = [0; 24];
+    file.read_exact(&mut header)?;
+    assert_eq!(&header[..8], b"RUSH0003");
+    let (mut keys, mut deltas, mut repeats) = (0, 0, 0);
+    for i in 0..count {
+        if i == 10579 {
+            assert!(file.stream_position()? > 1u64 << 32);
+        }
+        // The live archive has no manual key events. Its 39-byte record
+        // header is immediately followed by the K, D or R tag.
+        let mut record = [0; 40];
+        file.read_exact(&mut record)?;
+        let length = u32::from_le_bytes(record[..4].try_into().unwrap());
+        assert_eq!(&record[37..39], &[0, 0]);
+        match record[39] {
+            b'K' if i.is_multiple_of(GROUP) && length > 1 => keys += 1,
+            b'D' if !i.is_multiple_of(GROUP) && length > 1 => deltas += 1,
+            b'R' if !i.is_multiple_of(GROUP) && length == 1 => repeats += 1,
+            _ => panic!("invalid frame encoding at {i}"),
+        }
+        file.seek(SeekFrom::Current(i64::from(length) - 1))?;
+    }
+    assert_eq!(keys, count.div_ceil(GROUP));
+    assert!(deltas > 0 && repeats > 0);
+    let mut end = [0; 4];
+    file.read_exact(&mut end)?;
+    assert_eq!(end, [0; 4]);
+    assert_eq!(file.stream_position()?, file.metadata()?.len());
+    println!("{keys} keyframes, {deltas} deltas, {repeats} repeats");
     Ok(())
 }

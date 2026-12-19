@@ -1,5 +1,5 @@
-//! Pooled fit from real-01 and real-02. The full replay regression
-//! checks these coefficients against a fresh two-run calibration.
+//! Pooled fit from the original calibration. Regression replays use the
+//! shipped coefficients. The fitter is tested on known synthetic flights.
 use super::Model;
 use std::ops::RangeInclusive;
 

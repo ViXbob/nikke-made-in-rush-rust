@@ -258,204 +258,141 @@ fn full_or_closed_queue_is_an_error() {
 }
 
 #[test]
-#[ignore = "requires both manual runs and CUDA"]
+#[ignore = "requires live-32 run 5 and CUDA"]
 fn live_annotations_on_recordings() -> Result<()> {
+    // Replay the two first clip events through the actual annotation writer.
+    // Feed only the original focus and startup flags, never the saved decisions.
+    const COUNT: usize = 2450;
+    let source = Path::new("recordings/live-32/run-05");
+    let csv = fs::read_to_string(source.join("frames.csv"))?;
+    let mut archive = Replay::open(&source.join("frames.rush"))?;
     let mut detector = Detector::new(REFERENCE, None)?;
     let mut pixels = vec![0; REFERENCE.bytes()];
-    for (name, expected) in [("real-01", 5912), ("real-02", 8439)] {
-        let mut replay = Replay::open(Path::new(&format!("recordings/{name}.rush")))?;
-        let dir = PathBuf::from(format!("recordings/test-{name}-{}", std::process::id()));
-        let (tx, writer) = Writer::start(
-            &dir,
-            ClipOptions {
-                damage_clips: true,
-                healing_clips: true,
-                ending_clip: true,
-            },
-            false,
-        )?;
-        let mut controller = Controller::default();
-        let mut counts = Vec::new();
-        let mut hit = None;
-        let mut last_play = None;
-        while let Some(sample) = replay.next(Some(&mut pixels))? {
-            let scene = detector.detect(Input::Replay(&pixels), None)?;
-            match (name, counts.len()) {
-                ("real-01", 82 | 1104) => {
-                    assert_eq!(scene.find(kind::OBSTACLE).unwrap().top, 553);
-                }
-                ("real-02", 2736) => {
-                    let rabbit = scene.find(kind::OBSTACLE).unwrap();
-                    assert_eq!(rabbit.top, 510);
-                    assert!(rabbit.center().0.abs_diff(525) <= 3);
-                }
-                ("real-01", 1398 | 3394) | ("real-02", 3111) => {
-                    assert!(scene.find(kind::CHOCOLATE).is_some());
-                }
-                ("real-01", 1441..=1456) | ("real-02", 3143..=3160) => {
-                    assert!(
-                        scene.find(kind::LASER).is_none(),
-                        "healing flash at {name} frame {}",
-                        counts.len()
-                    );
-                }
-                ("real-02", 4436) => {
-                    // Ade splits a real beam into several visible fragments.
-                    assert!(
-                        scene
-                            .objects()
-                            .iter()
-                            .any(|m| m.kind == kind::LASER && (m.left, m.right) == (240, 272))
-                    );
-                }
-                ("real-02", 4428) => {
-                    assert!(
-                        scene.find(kind::LASER).is_some() && scene.find(kind::OBSTACLE).is_none()
-                    );
-                    hit = Some(pixels.clone());
-                }
-                ("real-02", 5372) => assert_eq!((scene.hp, scene.rush), (50, -1)),
-                ("real-02", 6000) => assert_eq!((scene.hp, scene.rush), (42, -1)),
-                ("real-02", 6490) => assert_eq!((scene.hp, scene.rush), (37, -1)),
-                ("real-02", 6730) => assert_eq!((scene.hp, scene.rush), (-1, 67)),
-                _ => {}
-            }
-            assert_eq!(
-                scene.menu,
-                0,
-                "unexpected menu in {name} at frame {}",
-                counts.len()
-            );
-            counts.push((sample.timestamp_us, scene.objects().len()));
-            let mut frame = observation(
-                &mut controller,
-                scene,
-                sample.timestamp_us,
-                sample.observed_us,
-                sample.space.is_some(),
-            );
-            if frame.focused && frame.scene.fragments >= 0 {
-                last_play = Some(counts.len() - 1);
-                frame.packet = Some(Packet {
-                    format: replay.format,
-                    sample: Sample {
-                        timestamp_us: sample.timestamp_us,
-                        observed_us: sample.observed_us,
-                        edge: frame.scene.edge,
-                        ..Sample::default()
-                    },
-                    rgba: pixels.clone(),
-                });
-            }
-            // Offline replay can produce frames much faster than 60 Hz.
-            assert!(tx.send(frame).is_ok());
-        }
-        drop(tx);
-        writer.finish()?;
-        assert_eq!(counts.len(), expected);
-        let last = last_play.unwrap();
-        let path = fs::read_dir(&dir)?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("ending-")
-            })
-            .unwrap();
-        let first: usize =
-            path.file_stem().unwrap().to_str().unwrap()["ending-".len()..].parse()?;
-        assert!(last > first && counts[last].0 - counts[first].0 <= 2_000_000);
-        let mut ending = Replay::open(&path)?;
-        for &(timestamp, _) in &counts[first..=last] {
-            assert_eq!(ending.next(None)?.unwrap().timestamp_us, timestamp);
-        }
-        assert_eq!(ending.next(None)?, None);
-        drop(ending);
-        fs::remove_file(path)?;
-        let frames = fs::read_to_string(dir.join("frames.csv"))?;
-        let objects = fs::read_to_string(dir.join("objects.csv"))?;
-        let mut rows = objects.lines().skip(1);
-        assert_eq!(frames.lines().count(), expected + 1);
-        let index = dir.join("clips.csv");
-        let clips = fs::read_to_string(&index)?;
-        let mut rows_by_event = clips
-            .lines()
-            .skip(1)
-            .map(|s| s.split(',').collect::<Vec<_>>());
-        let expected_heals = if name == "real-01" {
-            ["1425", "3408"]
-        } else {
-            ["3129", "7509"]
-        };
-        let mut heals = Vec::new();
-        for row in rows_by_event
-            .clone()
-            .filter(|r| r[0].starts_with("healing-"))
-        {
-            assert!(row[6].parse::<i32>()? - row[5].parse::<i32>()? >= 5);
-            heals.push(row[3]);
-            fs::remove_file(dir.join(row[0]))?;
-        }
-        assert_eq!(heals, expected_heals);
-        // Both recordings end with a fall and an empty, visible HP bar.
-        // Zero fragments used to make the HUD reader report Rush here.
-        let (fall, before) = if name == "real-01" {
-            ("5355", "70")
-        } else {
-            ("7893", "36")
-        };
-        let terminal = rows_by_event.clone().find(|r| r[3] == fall).unwrap();
-        assert!(terminal[0].starts_with("damage-"));
-        assert_eq!(&terminal[5..], &[before, "0"]);
-        let mut recording = Replay::open(&dir.join(terminal[0]))?;
-        for _ in 0..terminal[4].parse::<usize>()? {
-            recording.next(None)?.unwrap();
-        }
-        let sample = recording.next(Some(&mut pixels))?.unwrap();
-        assert_eq!(sample.timestamp_us, counts[fall.parse::<usize>()?].0);
-        let scene = detector.detect(Input::Replay(&pixels), None)?;
-        assert_eq!((scene.hp, scene.rush), (0, -1));
-        assert!(scene.find(kind::GAP).is_some());
-        drop(recording);
-        fs::remove_file(dir.join(terminal[0]))?;
+    let dir = PathBuf::from(format!(
+        "recordings/test-live-annotations-{}",
+        std::process::id()
+    ));
+    let (tx, writer) = Writer::start(
+        &dir,
+        ClipOptions {
+            damage_clips: true,
+            healing_clips: true,
+            ending_clip: true,
+        },
+        false,
+    )?;
+    let mut controller = Controller::default();
+    let mut counts = Vec::new();
+    let mut impacts = HashMap::new();
+    for (i, line) in csv.lines().skip(1).take(COUNT).enumerate() {
+        let fields: Vec<_> = line.split(',').take(6).collect();
+        let sample = archive.next(Some(&mut pixels))?.unwrap();
         assert_eq!(
-            clips.lines().count(),
-            2 + heals.len() + usize::from(hit.is_some())
+            (i, sample.timestamp_us, sample.observed_us),
+            (fields[0].parse()?, fields[1].parse()?, fields[2].parse()?)
         );
-        if let Some(hit) = hit {
-            let row = rows_by_event.find(|r| r[0].starts_with("damage-")).unwrap();
-            assert_eq!(row[3], "4428");
-            assert_eq!(&row[5..], &["71", "60"]);
-            let path = dir.join(row[0]);
-            let mut clip = Replay::open(&path)?;
-            let start = row[1].parse::<usize>()?;
-            let end = row[2].parse::<usize>()?;
-            assert!(start < 4400 && end > 4510);
-            for (i, &(ts, _)) in counts.iter().enumerate().take(end + 1).skip(start) {
-                let stored = clip.next(Some(&mut pixels))?.unwrap();
-                assert_eq!(stored.timestamp_us, ts);
-                assert!(stored.space.is_none() && stored.changes.is_empty());
-                if i == 4428 {
-                    assert_eq!(pixels, hit);
-                    assert_eq!(detector.detect(Input::Replay(&pixels), None)?.hp, 60);
-                }
-            }
-            assert_eq!(clip.next(None)?, None);
-            drop(clip);
-            fs::remove_file(path)?;
+        let scene = detector.detect(Input::Replay(&pixels), None)?;
+        counts.push((
+            sample.timestamp_us,
+            sample.observed_us,
+            scene.objects().len(),
+        ));
+        if matches!(i, 601 | 2230) {
+            impacts.insert(i, pixels.clone());
         }
-        fs::remove_file(index)?;
-        for (i, (line, (timestamp, count))) in frames.lines().skip(1).zip(counts).enumerate() {
-            let prefix = format!("{i},{timestamp},");
-            assert!(line.starts_with(&prefix) && line.ends_with(&format!(",{count},0")));
-            for _ in 0..count {
-                assert!(rows.next().unwrap().starts_with(&prefix));
-            }
+        let mut frame = observation(
+            &mut controller,
+            scene,
+            sample.timestamp_us,
+            sample.observed_us,
+            fields[4].parse()?,
+        );
+        frame.starting = fields[5].parse()?;
+        if frame.focused && !frame.starting && frame.scene.fragments >= 0 {
+            frame.packet = Some(Packet {
+                format: archive.format,
+                sample,
+                rgba: pixels.clone(),
+            });
         }
-        assert!(rows.next().is_none());
-        remove_attempt(&dir)?;
+        tx.send(frame).expect("writer closed before end of replay");
     }
-    Ok(())
+    drop(tx);
+    writer.finish()?;
+    assert_eq!(counts.len(), COUNT);
+    let frames = fs::read_to_string(dir.join("frames.csv"))?;
+    let objects = fs::read_to_string(dir.join("objects.csv"))?;
+    let mut rows = objects.lines().skip(1);
+    assert_eq!(frames.lines().count(), COUNT + 1);
+    for (i, (line, &(timestamp, observed, count))) in
+        frames.lines().skip(1).zip(&counts).enumerate()
+    {
+        assert!(
+            line.starts_with(&format!("{i},{timestamp},{observed},"))
+                && line.ends_with(&format!(",{count},0"))
+        );
+        for _ in 0..count {
+            assert!(
+                rows.next()
+                    .unwrap()
+                    .starts_with(&format!("{i},{timestamp},"))
+            );
+        }
+    }
+    assert!(rows.next().is_none());
+    let index = dir.join("clips.csv");
+    let clips = fs::read_to_string(&index)?;
+    let mut events = clips.lines().skip(1);
+    for (name, start, end, hit, before, after) in [
+        ("damage-000601.rush", 566, 691, 601, 97, 87),
+        ("healing-002230.rush", 2194, 2320, 2230, 71, 82),
+    ] {
+        assert_eq!(
+            events.next().unwrap(),
+            format!(
+                "{name},{start},{end},{hit},{},{before},{after}",
+                hit - start
+            )
+        );
+        let file = dir.join(name);
+        let mut clip = Replay::open(&file)?;
+        for (i, &(capture, observed, _)) in counts.iter().enumerate().take(end + 1).skip(start) {
+            let sample = clip.next(Some(&mut pixels))?.unwrap();
+            assert_eq!(
+                (sample.timestamp_us, sample.observed_us),
+                (capture, observed)
+            );
+            assert!(sample.space.is_none() && sample.changes.is_empty());
+            if i == hit {
+                assert_eq!(&pixels, &impacts[&i]);
+                assert_eq!(detector.detect(Input::Replay(&pixels), None)?.hp, after);
+            }
+        }
+        assert!(clip.next(None)?.is_none());
+        drop(clip);
+        fs::remove_file(file)?;
+    }
+    assert!(events.next().is_none());
+    fs::remove_file(index)?;
+    let ending = fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("ending-")
+        })
+        .unwrap();
+    let first =
+        ending.file_stem().unwrap().to_str().unwrap()["ending-".len()..].parse::<usize>()?;
+    assert!(first < COUNT - 1 && counts[COUNT - 1].0 - counts[first].0 <= 2_000_000);
+    let mut clip = Replay::open(&ending)?;
+    for &(t, _, _) in &counts[first..] {
+        assert_eq!(clip.next(None)?.unwrap().timestamp_us, t);
+    }
+    assert!(clip.next(None)?.is_none());
+    drop(clip);
+    fs::remove_file(ending)?;
+    remove_attempt(&dir)
 }

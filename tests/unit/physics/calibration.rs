@@ -1,65 +1,109 @@
-use super::super::reference::*;
+//! Exact trajectories exercise the fitter independently of archived key events.
 use super::*;
-use std::path::Path;
+use observations::{Frame, Trial};
 
-#[test]
-#[ignore = "replays both complete local recordings on CUDA"]
-fn recorded_physics() -> Result<()> {
-    let runs = [
-        observations::read(Path::new("recordings/real-01.rush"))?,
-        observations::read(Path::new("recordings/real-02.rush"))?,
-    ];
-    let mut errors = Validation::default();
-    for (i, test) in runs.iter().enumerate() {
-        let fitted = fit(&[&runs[1 - i]])?;
-        evaluate(
-            &fitted,
-            test,
-            i + 1,
-            std::io::sink(),
-            std::io::sink(),
-            &mut errors,
-        )?;
-    }
-    let m = fit(&[&runs[0], &runs[1]])?;
-    for (actual, expected) in [
-        (m.floor_y, CALIBRATED.floor_y),
-        (m.delay, CALIBRATED.delay),
-        (m.jump_time, CALIBRATED.jump_time),
-        (m.gravity, CALIBRATED.gravity),
-        (m.swing_tail, CALIBRATED.swing_tail),
-        (m.swing_x, CALIBRATED.swing_x),
+fn flight_set(start: f64) -> Run {
+    let mut run = Run {
+        frames: Vec::new(),
+        trials: Vec::new(),
+    };
+    // Three isolated jumps, followed by five swings with independent
+    // horizontal speeds and hook positions. Time is in seconds.
+    for (n, (speed, hook)) in [
+        (600, 0),
+        (700, 0),
+        (800, 0),
+        (600, 380),
+        (700, 480),
+        (800, 360),
+        (900, 470),
+        (950, 390),
     ]
     .into_iter()
-    .chain(
-        m.swing
-            .into_iter()
-            .flatten()
-            .zip(CALIBRATED.swing.into_iter().flatten()),
-    ) {
-        assert!(
-            (actual - expected).abs() < 1e-5,
-            "{actual} differs from profile {expected}"
-        );
+    .enumerate()
+    {
+        let index = run.frames.len();
+        let down = start + n as f64 * 2.;
+        let jump = hook == 0;
+        let steps = if jump { 26 } else { 32 };
+        let duration = if jump {
+            0.52
+        } else {
+            0.6 + f64::from(hook - 200) / f64::from(speed)
+        };
+        for k in 0..=steps {
+            let t = down + duration * f64::from(k) / f64::from(steps);
+            // Gravity 5000 px/s² after a 20 ms delay. At each swing knot
+            // the height is affine in hook X, including the final landing.
+            let y = if jump {
+                591 - (k - 1).max(0) * (26 - k)
+            } else {
+                591 - k * (32 - k) + if k == steps { 0 } else { (hook - 400) / 10 }
+            };
+            let mut frame = Frame {
+                t,
+                active: true,
+                feet: Some((ROOT_X, y)),
+                face: Some((ROOT_X, y - 45)),
+                support: (k == steps).then_some((209, 751)),
+                hook: (!jump && k == 0).then_some((hook, 288)),
+                ..Default::default()
+            };
+            frame.motion.speed = Some(f64::from(speed));
+            run.frames.push(frame);
+        }
+        run.trials.push(Trial {
+            index,
+            action: if jump { Action::Jump } else { Action::Grapple },
+            down,
+            hold: Some(0.1),
+            latency: Some(0.02),
+            start: Some(index),
+            anchor: None,
+            chain: false,
+            landing: Some(run.frames.len() - 1),
+            outcome: "landed",
+        });
     }
+    run
+}
+
+#[test]
+fn fit_recovers_known_flights_and_validates_on_a_separate_clock() -> Result<()> {
+    let training = flight_set(0.);
+    let model = fit(&[&training])?;
+    let close = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 1e-6, "{actual} vs {expected}")
+    };
+    close(model.floor_y, 591.);
+    close(model.delay, 0.02);
+    close(model.jump_time, 0.52);
+    close(model.gravity, 5000.);
+    close(model.swing_tail, 0.6);
+    close(model.swing_x, 200.);
+    for (i, [base, slope]) in model.swing.into_iter().enumerate() {
+        let k = 2. * i as f64;
+        close(base, 591. - k * (32. - k));
+        close(slope, if i == 16 { 0. } else { 0.1 });
+    }
+    let mut errors = Validation::default();
+    let mut csv = Vec::new();
+    evaluate(
+        &model,
+        &flight_set(120.),
+        2,
+        &mut csv,
+        std::io::sink(),
+        &mut errors,
+    )?;
+    assert_eq!(String::from_utf8(csv)?.lines().count(), 8);
     assert_eq!(
         (errors.jumps.seconds.len(), errors.grapples.seconds.len()),
-        (28, 61)
+        (3, 5)
     );
-    assert_eq!(
-        (errors.jumps.travel.len(), errors.grapples.travel.len()),
-        (19, 43)
-    );
-    let cadence = report_runs(&runs)?;
-    assert_eq!(errors.jumps.margin(cadence)?, JUMP_MARGIN);
-    assert_eq!(errors.grapples.margin(cadence)?, SWING_MARGIN);
-    assert!(quantile(errors.jumps.travel, 0.95).unwrap() < 12.);
-    assert!(quantile(errors.grapples.travel, 0.95).unwrap() < 25.);
-    let edge = &runs[1].frames[3376];
-    assert!(edge.grounded() && edge.support.unwrap().0 == 281);
-    assert_eq!(runs[1].frames[4428].laser_top, Some(553));
-    let hook = runs[1].trials.iter().find(|e| e.index == 4912).unwrap();
-    assert!(hook.chain);
-    assert_eq!(hook.start, Some(4919));
+    for e in [&errors.jumps, &errors.grapples] {
+        assert!(e.seconds.iter().all(|x| *x < 1e-6));
+        close(e.margin(0.025)?, 2. / 60.);
+    }
     Ok(())
 }

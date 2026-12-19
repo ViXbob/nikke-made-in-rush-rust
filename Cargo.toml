@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# Opt in to the multi-gigabyte recording round trip, even with --include-ignored.
+deep-archive = []
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

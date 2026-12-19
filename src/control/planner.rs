@@ -11,8 +11,8 @@ use world::{Outcome, World};
 const HORIZON: f64 = 2.;
 const WIDTH: usize = 8;
 const TICK: f64 = 1. / 60.;
-// The manual recordings give 95 ms across all shots. The twelve
-// transfers in live-13 took a median of 134 ms to settle.
+// Original calibration medians for settling a hook. The transfer
+// estimate comes from twelve chained shots.
 const GRAPPLE_DELAY: f64 = 0.095;
 const TRANSFER_DELAY: f64 = 0.134;
 const TRANSFER_OFFSET: i32 = 60;
@@ -360,7 +360,7 @@ impl<'a> Search<'a> {
             w.travel(&mut shot.outcome, n.t, shot.t, Some(p));
             // The lamp predicts a possible latch, never evidence of a real
             // hook. Replan on the observed third settled hook sample.
-            // On live-13 the settled hook trailed the projected lamp
+            // In calibration the settled hook trailed the projected lamp
             // center by ~50 px on first shots and ~60 px on transfers.
             let hook = lamp - w.distance(shot.t) - if p.swing { TRANSFER_OFFSET } else { 50 };
             shot.outcome.risk += 6.;

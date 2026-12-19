@@ -1,0 +1,315 @@
+//! Full-archive regression. Both controllers consume the same CUDA
+//! detections and the recorded focus flag. Actions are checked after stepping.
+use super::*;
+use crate::recording::Replay;
+use crate::vision::{Detector, Input};
+use anyhow::{Context, Result, ensure};
+use std::{fs, path::Path};
+
+#[path = "live/cache.rs"]
+mod cache;
+#[path = "live/expectations.rs"]
+mod expectations;
+#[path = "phase55.rs"]
+mod phase55;
+#[path = "transfer.rs"]
+mod transfer;
+
+use expectations::RUNS;
+
+#[test]
+fn manifest_covers_every_retained_attempt() {
+    let mut ids = RUNS.iter().map(|&(session, run, _, _)| (session, run));
+    for (session, count) in [
+        (23, 5),
+        (24, 1),
+        (25, 5),
+        (26, 5),
+        (27, 5),
+        (28, 3),
+        (29, 5),
+        (30, 5),
+        (31, 5),
+        (32, 5),
+    ] {
+        for run in 1..=count {
+            assert_eq!(ids.next(), Some((session, run)));
+        }
+    }
+    assert!(ids.next().is_none());
+    assert_eq!(RUNS.len(), 44);
+    assert_eq!(RUNS.iter().map(|r| r.2).sum::<usize>(), 375_651);
+}
+
+struct Trace {
+    predictive: bool,
+    controller: Controller,
+    pressed: Option<u64>,
+}
+
+impl Trace {
+    fn new(predictive: bool) -> Self {
+        Self {
+            predictive,
+            controller: Controller::new(Policy::predictive(predictive)),
+            pressed: None,
+        }
+    }
+
+    fn check(&mut self, d: &Decision, now: u64, expected: Action, last: bool) -> Result<()> {
+        ensure!(
+            d.action == expected,
+            "expected {expected:?}, got {:?} ({})",
+            d.action,
+            d.reason
+        );
+        ensure!(
+            (d.reason == "stationary") == last,
+            "unexpected stationary boundary"
+        );
+        ensure!(
+            self.pressed.is_some() == matches!(d.action, Action::Hold | Action::Release),
+            "unbalanced {:?} at {now}",
+            d.action
+        );
+        if d.action.press() {
+            self.pressed = Some(now);
+            ensure!(
+                d.frame.motion.speed.is_some(),
+                "press without measured speed"
+            );
+            if d.action != Action::Jump {
+                ensure!(d.anchor.is_some(), "shot without a target");
+            }
+        }
+        if let Some(start) = self.pressed {
+            ensure!(
+                now - start <= 920_000,
+                "hold exceeded 820 ms plus the stale-frame limit"
+            );
+        }
+        if d.action == Action::Release {
+            self.pressed = None;
+        }
+        ensure!(
+            d.action.down() == self.controller.flight.held.is_some(),
+            "flight/key mismatch"
+        );
+        if last || matches!(d.state, State::GameOver | State::Suspended) {
+            ensure!(self.pressed.is_none(), "held key on stop");
+        }
+        Ok(())
+    }
+}
+
+fn recorded_action(s: &str) -> Result<Action> {
+    Ok(match s {
+        "Jump" => Action::Jump,
+        "Grapple" => Action::Grapple,
+        "Transfer" => Action::Transfer,
+        "Hold" => Action::Hold,
+        "Release" => Action::Release,
+        "Wait" => Action::Wait,
+        _ => anyhow::bail!("unrecognized recorded action {s}"),
+    })
+}
+
+fn replay_session(session: usize) -> Result<()> {
+    let fresh = match std::env::var("RUSH_REPLAY_MODE").as_deref() {
+        Ok("auto") | Err(std::env::VarError::NotPresent) => false,
+        Ok("fresh") => true,
+        _ => anyhow::bail!("RUSH_REPLAY_MODE must be auto or fresh"),
+    };
+    let mut gpu = None;
+    let mut pixels = Vec::new();
+    let mut cases = transfer::Cases::default();
+    let mut attempts = 0;
+    for &(_, run, frames, objects) in RUNS.iter().filter(|r| r.0 == session) {
+        let name = format!("recordings/live-{session:02}/run-{run:02}");
+        let dir = Path::new(&name);
+        let archive = dir.join("frames.rush");
+        let mut video = Replay::open(&archive).with_context(|| name.clone())?;
+        ensure!(
+            video.format.size == physics::REFERENCE,
+            "{name} wrong analysis size"
+        );
+        let csv = fs::read_to_string(dir.join("frames.csv")).with_context(|| name.clone())?;
+        let cache = cache::Cache::new(&archive, session, run, frames, objects)?;
+        let data = if fresh { None } else { cache.load() };
+        let mut cached = data.as_deref();
+        let mut encoded = Vec::new();
+        let source = if cached.is_some() {
+            "cached scenes"
+        } else {
+            "fresh CUDA"
+        };
+        eprintln!("{name} · {frames} frames · {source}");
+        if cached.is_none() && gpu.is_none() {
+            pixels.resize(physics::REFERENCE.bytes(), 0);
+            gpu = Some(Detector::new(physics::REFERENCE, None)?);
+        }
+        let mut lines = csv.lines();
+        let header: Vec<_> = lines
+            .next()
+            .context("missing frames.csv header")?
+            .split(',')
+            .collect();
+        let column = |key: &str| {
+            header
+                .iter()
+                .position(|&h| h == key)
+                .with_context(|| format!("{name} missing column {key}"))
+        };
+        let (index, captured, observed, focus) = (
+            column("frame")?,
+            column("capture_us")?,
+            column("observed_us")?,
+            column("focused")?,
+        );
+        let (action, reason, boxes) = (column("action")?, column("reason")?, column("objects")?);
+        let hud = [
+            column("hp_pct")?,
+            column("rush_pct")?,
+            column("fragments")?,
+            column("metres")?,
+            column("gold")?,
+            column("silver")?,
+            column("total_score")?,
+        ];
+        let mut classic = Trace::new(false);
+        let mut predictive = Trace::new(true);
+        let mut deadline = None;
+        let mut detected = 0;
+        let mut prior = None;
+        let mut row = Vec::with_capacity(header.len());
+        for i in 0..frames {
+            row.clear();
+            row.extend(
+                lines
+                    .next()
+                    .with_context(|| format!("{name} missing CSV row {i}"))?
+                    .split(','),
+            );
+            ensure!(row.len() == header.len(), "{name} malformed row {i}");
+            let (t, o, s) = if let Some(bytes) = &mut cached {
+                cache::decode(bytes).with_context(|| format!("{name} bad cached frame {i}"))?
+            } else {
+                let sample = video
+                    .next(Some(&mut pixels))
+                    .with_context(|| format!("{name} decode frame {i}"))?
+                    .with_context(|| format!("{name} missing image {i}"))?;
+                let scene = gpu.as_mut().unwrap().detect(Input::Replay(&pixels), None)?;
+                let (t, o) = (sample.timestamp_us, sample.observed_us);
+                cache::encode(&mut encoded, t, o, &scene);
+                (t, o, scene)
+            };
+            ensure!(
+                (i, t, o)
+                    == (
+                        row[index].parse()?,
+                        row[captured].parse()?,
+                        row[observed].parse()?
+                    ),
+                "{name} clocks or index at frame {i}"
+            );
+            ensure!(
+                prior.is_none_or(|(a, b)| t > a && o > b),
+                "{name} nonmonotone frame {i}"
+            );
+            prior = Some((t, o));
+            let focused = row[focus].parse::<bool>()?;
+            ensure!(s.overflow == 0, "{name} detection overflow at frame {i}");
+            detected += s.objects().len();
+            // Older builds predate the current hook search and low-HP reader.
+            // Keep current per-run counts for all, plus frame-level checks
+            // where the original HUD and object count are directly comparable.
+            if session >= 28 {
+                ensure!(
+                    s.objects().len() == row[boxes].parse::<usize>()?,
+                    "{name} objects at frame {i}"
+                );
+                for (col, actual) in hud.into_iter().zip([
+                    s.hp,
+                    s.rush,
+                    s.fragments,
+                    s.metres,
+                    s.gold,
+                    s.silver,
+                    s.total_score,
+                ]) {
+                    let expected = if row[col].is_empty() {
+                        -1
+                    } else {
+                        row[col].parse::<i32>()?
+                    };
+                    ensure!(
+                        expected == actual,
+                        "{name} {} at frame {i}: {actual} vs {expected}",
+                        header[col]
+                    );
+                }
+            }
+            let a = classic.controller.step(&s, t, o, focused);
+            let b = predictive.controller.step(&s, t, o, focused);
+            let original = recorded_action(row[action])?;
+            for (trace, d) in [(&mut classic, &a), (&mut predictive, &b)] {
+                let expected = expectations::action(session, run, trace.predictive, i, original);
+                trace
+                    .check(d, o, expected, i + 1 == frames)
+                    .with_context(|| {
+                        format!(
+                            "{name} frame {i} Phase {}",
+                            if trace.predictive { "5.5" } else { "5" }
+                        )
+                    })?;
+            }
+            if session <= 26 {
+                cases.check(
+                    (session, run, i),
+                    &s,
+                    &classic.controller,
+                    &a,
+                    original,
+                    row[reason],
+                );
+            } else {
+                phase55::check((session, run, i), &s, &b, &mut deadline);
+            }
+        }
+        ensure!(lines.next().is_none(), "{name} extra CSV rows");
+        ensure!(
+            detected == objects,
+            "{name} expected {objects} detections, saw {detected}"
+        );
+        cache.check_source(&archive)?;
+        if let Some(rest) = cached {
+            ensure!(rest.is_empty(), "{name} extra cached frames");
+        } else {
+            ensure!(video.next(None)?.is_none(), "{name} extra archive frames");
+            // A read-only fixture directory must still support a full replay.
+            if let Err(e) = cache.store(&encoded) {
+                eprintln!("{name} could not save the optional scene cache: {e:#}");
+            }
+        }
+        attempts += 1;
+    }
+    ensure!(attempts > 0, "no cases for session {session}");
+    cases.finish(session);
+    Ok(())
+}
+
+// One test per session lets the Rust test harness bound concurrent GPU work.
+macro_rules! sessions {
+    ($($name:ident => $session:literal),+ $(,)?) => {$(
+        #[test]
+        #[ignore = "requires local frames.rush, frames.csv and CUDA"]
+        fn $name() -> Result<()> {
+            replay_session($session)
+        }
+    )+};
+}
+
+sessions! {
+    live_23 => 23, live_24 => 24, live_25 => 25, live_26 => 26, live_27 => 27,
+    live_28 => 28, live_29 => 29, live_30 => 30, live_31 => 31, live_32 => 32,
+}
