@@ -690,3 +690,174 @@ fn first_cross_on_a_rising_swing_requires_a_recent_gain_and_a_long_gap() {
         );
     }
 }
+
+#[test]
+fn one_healing_repeat_can_bridge_a_grapple_without_confirming_it() {
+    let sample = |t, x, lamp, y| {
+        let mut f = Frame {
+            active: true,
+            t,
+            hook: Some((x, 289)),
+            anchor: Some(lamp),
+            healing_y: Some(y),
+            ..Default::default()
+        };
+        f.motion.speed = Some(750.);
+        f
+    };
+    let recent = [
+        sample(0.050, 417, 471, 445),
+        sample(0.067, 405, 458, 447),
+        sample(0.082, 405, 458, 447),
+    ];
+    let scene = Scene::fixture(&[]);
+    let mut flight = Flight {
+        airborne: true,
+        held: Some((Action::Grapple, 0.)),
+        ..Default::default()
+    };
+    assert!(!flight.pending_grapple(&scene, &recent, 0.082));
+    flight.evidence.policy = Policy::predictive(true);
+    assert_eq!(
+        flight.occluded_hold(&scene, &recent),
+        Some("pending-grapple")
+    );
+    assert!(flight.swing.is_none());
+    assert!(!flight.pending_grapple(&scene, &recent, 0.136));
+    assert!(!flight.pending_grapple(&scene, &recent, 0.020));
+    for case in ["repeat", "stray", "no marker", "no hook", "moving marker"] {
+        let mut bad = recent;
+        match case {
+            "repeat" => bad[0] = bad[1],
+            "stray" => bad[0].hook = Some((447, 288)),
+            "no marker" => bad[0].healing_y = None,
+            "no hook" => bad[2].hook = None,
+            "moving marker" => bad[2].healing_y = Some(451),
+            _ => unreachable!(),
+        }
+        assert!(flight.occluded_hold(&scene, &bad).is_none(), "{case}");
+    }
+}
+
+#[test]
+fn repeated_descent_requires_matching_scroll_and_a_closing_window() {
+    let scene = Scene::fixture(&[Mark {
+        kind: GAP,
+        left: 209,
+        right: 750,
+        ..Default::default()
+    }]);
+    for (speed, data, progress, cadence) in [
+        (
+            782.,
+            [(0., 703, 343), (0.032, 689, 362), (0.047, 674, 378)],
+            1,
+            [0.27, 0.53, 0.2, 0.],
+        ),
+        (
+            944.,
+            [(0., 695, 292), (0.023, 663, 331), (0.056, 630, 369)],
+            2,
+            [0.61, 0.39, 0., 0.],
+        ),
+    ] {
+        let frames = data.map(|(t, x, y)| Frame {
+            t,
+            active: true,
+            face: Some((287, y)),
+            feet: Some((287, y + 40)),
+            anchor: Some(x),
+            ..Default::default()
+        });
+        let x = data[2].1;
+        let mut d = Controller::default().step(&scene, 0, 0, true);
+        d.anchor = Some(x);
+        d.frame = frames[2];
+        d.evidence = belief::Estimate {
+            target: Some(1),
+            modes: [0., 0., 0., 1.],
+            progress: Some(progress),
+            last_repeat: Some(0.015),
+            sigma: 2.,
+            spread: 5.5,
+            cadence,
+            ..Default::default()
+        };
+        let evaluate = |d| planner::window::evaluate(&scene, &frames, d, x, speed);
+        let selected = evaluate(d);
+        assert!(selected.advance && selected.now.lost < selected.wait.lost);
+        let mut safe = d;
+        safe.evidence.cadence = [0., 1., 0., 0.];
+        assert!(!evaluate(safe).advance);
+        for repeat in [None, Some(-0.01), Some(d.frame.t)] {
+            d.evidence.last_repeat = repeat;
+            assert!(!evaluate(d).advance);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the five local live-31 archives, frames.csv and CUDA"]
+fn phase55_live31_transfers_healing_and_rush() -> Result<()> {
+    for (index, count) in [6705, 11918, 12446, 10780, 10781].into_iter().enumerate() {
+        let run = index + 1;
+        let mut deadline = None;
+        replay_phase55(31, run, count, |i, _, d, line| {
+            let changed = match (run, i) {
+                (1, 6683) | (2, 11894) => {
+                    assert_eq!(d.reason, "window-transfer");
+                    assert!(d.comparison.now.lost < d.comparison.wait.lost);
+                    assert!(d.comparison.wait.lost > 0.25);
+                    Some(Action::Transfer)
+                }
+                (2, 7187) => {
+                    assert!(d.evidence.latch);
+                    deadline = d.deadline;
+                    None
+                }
+                (2, 7192..=7205) => {
+                    assert_eq!(d.reason, "attached");
+                    assert_eq!(d.deadline, deadline);
+                    Some(Action::Hold)
+                }
+                (2, 7206) => {
+                    assert_eq!(d.reason, "swing-release");
+                    assert!(d.frame.t >= deadline.unwrap());
+                    Some(Action::Release)
+                }
+                (2, 7225) => Some(Action::Transfer),
+                (2, 7254..=7255 | 7273..=7284) => Some(Action::Wait),
+                (4, 6439) => {
+                    deadline = d.deadline;
+                    None
+                }
+                (4, 6444) => {
+                    assert_eq!(d.reason, "pending-grapple");
+                    assert_eq!(d.deadline, deadline);
+                    assert_eq!(d.evidence.progress, Some(0));
+                    assert!(!d.evidence.latch);
+                    Some(Action::Hold)
+                }
+                (4, 6445..=6461) => {
+                    if i == 6445 {
+                        assert!(d.evidence.latch);
+                    }
+                    Some(Action::Hold)
+                }
+                (1, 6684..=6690) | (2, 7226..=7233 | 11895..=11904) => Some(Action::Hold),
+                (1, 6691) | (2, 7234 | 11905) | (4, 6462) => Some(Action::Release),
+                _ => None,
+            };
+            if let Some(expected) = changed {
+                assert_eq!(d.action, expected, "run {run}, frame {i}");
+            } else {
+                assert_eq!(
+                    format!("{:?}", d.action),
+                    line.split(',').nth(11).unwrap(),
+                    "run {run}, frame {i}"
+                );
+            }
+        })?;
+    }
+    Ok(())
+}

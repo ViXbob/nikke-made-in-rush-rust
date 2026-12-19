@@ -58,6 +58,78 @@ fn skipped_ticks_require_hook_and_lamp_to_move_together() {
 }
 
 #[test]
+fn rush_acquisition_beyond_the_normal_row_needs_a_recent_shot_and_two_measured_moves() {
+    let mut series = [pose(0, 379), pose(2, 362), pose(3, 329)];
+    series[0].hook = Some((379, 284));
+    series[1].hook = Some((362, 285));
+    assert!(!settled(&series));
+    assert!(rush_settled(&series, 0.92));
+    assert!(!rush_settled(&series, 0.82));
+    assert!(!rush_settled(&series, 1.01));
+    let mut bad = series;
+    bad[1].anchor = series[0].anchor;
+    assert!(!rush_settled(&bad, 0.92));
+    bad[1] = series[0];
+    assert!(!rush_settled(&bad, 0.92));
+    bad[1] = series[1];
+    bad[2].hook = Some((329, 284));
+    assert!(!rush_settled(&bad, 0.92));
+    for (rush, action, expected) in [
+        (21, Some(Action::Transfer), true),
+        (21, None, false),
+        (21, Some(Action::Jump), false),
+        (0, Some(Action::Transfer), false),
+        (-1, Some(Action::Transfer), false),
+    ] {
+        let mut belief = Belief::default();
+        let flight = Flight {
+            held: action.map(|a| (a, 0.92)),
+            ..Default::default()
+        };
+        let mut scene = Scene::fixture(&[]);
+        scene.rush = rush;
+        for (i, mut f) in series.into_iter().enumerate() {
+            let (latch, _, _) = belief.observe_hook(&scene, &mut f, &flight, false);
+            assert_eq!(latch, i == 2 && expected);
+        }
+    }
+}
+
+#[test]
+fn cadence_conditions_on_progress_and_breaks_the_chain_on_unknown_steps() {
+    let mut c = cadence::Cadence::default();
+    let sample = |step| {
+        let mut f = pose(0, 400);
+        f.motion.step = step;
+        f
+    };
+    let dt = 1. / 60.;
+    let after = |c: &mut cadence::Cadence, dx| {
+        c.observe(sample(Some(dx)), Some(dx), 1., dt);
+        c.weights(true)
+    };
+    let single = after(&mut c, 15);
+    let double = after(&mut c, 30);
+    let repeat = after(&mut c, 0);
+    assert!(double[0] > single[0] && repeat[2] > single[2]);
+    assert!(repeat[2] > double[2]);
+    assert_eq!(c.observe(sample(None), None, 1., dt), None);
+    assert_eq!(c.observe(sample(Some(15)), Some(30), 1., dt), None);
+    assert_eq!(after(&mut c, 0), repeat);
+    let following = after(&mut c, 30);
+    assert!(following[0] > 0.5);
+    let learned = after(&mut c, 0);
+    assert!(learned[2] > repeat[2]);
+    for p in [learned, after(&mut c, 15), c.weights(false)] {
+        assert!((p.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    }
+    for _ in 0..120 {
+        after(&mut c, 15);
+    }
+    assert!(c.weights(true)[2] < single[2]);
+}
+
+#[test]
 fn clipped_hook_exit_needs_a_real_prior_swing_and_motion() {
     let scene = Scene::fixture(&[]);
     let mut flight = Flight::default();

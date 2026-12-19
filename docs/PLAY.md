@@ -141,8 +141,11 @@ The raw object and frame exports keep their original schema.
   controller and input gate time. Replay records only controller time.
 - `progress` estimates ticks since the last observation. A blank means
   unknown or conflicting motion. The four cadence weights predict a
-  repeat, one tick, two ticks or three or more ticks. Repeats cannot
-  confirm a latch. `age_ms` refers to the last measured pose or marker.
+  repeat, one tick, two ticks or three or more ticks at the next
+  observation. The controller learns separate frequencies after a
+  repeat, a single step and a larger advance. Unknown steps break the
+  sequence. Repeats cannot confirm a latch. `age_ms` refers to the
+  last measured pose or marker.
 - Ground, jump, swing and released-flight weights are estimates. Hook
   confirmation requires measured movement. `hp_lower` carries a short
   conservative estimate through unreadable frames.
@@ -159,7 +162,22 @@ The raw object and frame exports keep their original schema.
   and scene progress, can justify a transfer before the nominal cutoff
   over a gap. The immediate shot must be aligned, the next dispatch
   must be near the vertical limit, and waiting must lose at least 40%
-  of the scenario weight. A repeated image cannot authorize another shot.
+  of the scenario weight. Two large lamp advances with an intervening
+  repeat can also close the angular window before Ade reaches that
+  height if the lamp moves faster than expected.
+- A duplicate between three measured poses can make Ade appear to
+  descend too slowly. When the lamp advances one tick at a time and
+  the next observation has at least a 40% chance of repeating or
+  skipping a tick, the planner checks descent against lamp travel.
+  A repeated image cannot authorize another shot.
+- During healing, two distinct hook positions moving with the lamp
+  can sustain a first grapple through one duplicate within 135 ms of
+  launch. The controller still needs a third distinct contact to latch.
+- Rush lane jumps require at least 9% on the gauge to allow time for
+  takeoff and a grapple. A hook that reaches the normal row just past
+  acquisition range can confirm a Rush catch after two measured moves
+  with the lamp. For half a second after Rush, a lingering lamp over
+  uninterrupted, hazard-free floor cannot trigger another grapple.
 - A shot with a visible pose can switch to `pending-transfer` when
   healing obscures Ade and the projectile is measured. A high hook can
   disappear for up to 50 ms within the first 100 ms of flight. After

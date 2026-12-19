@@ -118,6 +118,10 @@ or focus loss overrides every estimate.
 
 ### Hook travel and healing
 
+The [healing recovery design note](phase-5.5-healing.md) traces the
+live-32 early releases and proposes how to preserve a confirmed swing
+when the pose disappears. It covers existing shots and holds only.
+
 First extend the static CUDA hook search above Y 238 within the recorded
 ascent region. In [run 2](../recordings/live-27/analysis/run-02/hook-colors.csv)
 the hook spanned Y 219–244 at 6139 and 195–220 at 6140. Keep the regular

@@ -114,11 +114,25 @@ pub(in crate::control) fn evaluate(
         return result;
     }
 
-    // Long callbacks can overstate time relative to visible progress.
-    // Near the fit boundary, cross-check using the displacement of the
-    // same chandelier and the measured rolling speed.
+    // A repeated image consumes wall time without advancing the swing.
+    // Cross-check elapsed time against the same chandelier when a long
+    // interval spans only one visible tick of motion.
     let displacement = f64::from(x0 - x);
-    let elapsed = if gap && !result.supported && v * dt > displacement + 3. * e.sigma {
+    let double_step = 1.5 * v * TICK;
+    let single_steps = e.progress == Some(1)
+        && [x0 - x1, x1 - x]
+            .iter()
+            .all(|&dx| (0.5 * v * TICK..double_step).contains(&f64::from(dx)));
+    let repeated = e.last_repeat.is_some_and(|t| a.t < t && t < f.t);
+    let ahead = displacement - v * dt > (v * TICK / 3.).max(3. * e.sigma);
+    let behind = v * dt > displacement + 3. * e.sigma;
+    let delayed = gap
+        && f.face.is_some()
+        && single_steps
+        && repeated
+        && e.cadence[0] + e.cadence[2] + e.cadence[3] >= 0.40
+        && behind;
+    let elapsed = if delayed || (gap && !result.supported && behind) {
         displacement / v
     } else {
         dt
@@ -135,7 +149,16 @@ pub(in crate::control) fn evaluate(
         let face = y + (vertical * time).round() as i32;
         target >= 397 && route::transfer_aligned(target, face, speed)
     };
-    for (ticks, weight) in e.cadence.into_iter().enumerate() {
+    // Just beyond the swing fit, use the observed fast compressed
+    // sequences (live-23 through live-25) if the short local history
+    // understates skip risk. Two single steps preceded each forecast.
+    let compressed = gap && !result.supported && v >= 800. && single_steps && ahead;
+    let weights = if compressed && e.cadence[2] + e.cadence[3] < 27. / 312. {
+        [5., 280., 27., 0.].map(|n| n / 312.)
+    } else {
+        e.cadence
+    };
+    for (ticks, weight) in weights.into_iter().enumerate() {
         let delay = if ticks == 0 {
             2. * TICK
         } else {
@@ -164,19 +187,20 @@ pub(in crate::control) fn evaluate(
     let marker_error = if f.face.is_none() { spread } else { 0. };
     let next = f64::from(y) + marker_error + vy * (INPUT_DELAY + TICK);
     let multi_tick =
-        gap && e.progress.is_some_and(|ticks| ticks >= 2) && f64::from(x1 - x) > 1.5 * v * TICK;
+        gap && e.progress.is_some_and(|ticks| ticks >= 2) && f64::from(x1 - x) > double_step;
+    // A second large displacement can take the lamp past the angular
+    // limit even while Ade is above the absolute height cutoff.
+    let repeated_skip = repeated
+        && ahead
+        && f64::from(x0 - x1) > double_step
+        && !reachable(INPUT_DELAY + 2. * TICK, v, vy);
     let skipped = multi_tick
         && result.wait.lost >= 0.40
-        && next + spread * 10. * (INPUT_DELAY + TICK) >= 425.;
+        && (repeated_skip || next + spread * 10. * (INPUT_DELAY + TICK) >= 425.);
     // Two callbacks can cover more world travel than their timestamps
     // imply. At a marginal speed, a one-third tick discrepancy warrants
     // checking a second tick of descent before deciding to wait.
-    let compressed = gap
-        && !result.supported
-        && e.progress == Some(1)
-        && displacement - v * dt > (v * TICK / 3.).max(3. * e.sigma)
-        && next + vy * TICK >= 425.;
-    let at_limit = next >= 425. || skipped || compressed;
+    let at_limit = next >= 425. || skipped || ((compressed || delayed) && next + vy * TICK >= 425.);
     result.advance = x - (v * TICK).round() as i32 > 610
         && at_limit
         && result.now.lost < 0.25

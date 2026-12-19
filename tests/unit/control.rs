@@ -403,6 +403,71 @@ fn repeated_images_do_not_retime_the_descent_or_bridge_a_pose_loss() {
 }
 
 #[test]
+fn predictive_rush_reserves_time_for_takeoff_and_a_grapple() {
+    let run = |predictive, gauge| {
+        let mut controller = Controller::new(Policy::predictive(predictive));
+        for i in 0..=12 {
+            let x = 740 - i * 10;
+            let mut marks = vec![
+                mark(FLOOR, 209, 751, 591),
+                mark(PLAYER, 291, 301, 541),
+                person(FEET, 586),
+                mark(ANCHOR, x - 5, x + 5, 288),
+            ];
+            for y in [341, 380, 419, 457] {
+                for u in [x - 175, x - 137, x - 98] {
+                    marks.push(mark(GOLD, u - 5, u + 5, y));
+                }
+            }
+            let mut scene = Scene::fixture(&marks);
+            scene.rush = gauge;
+            let d = tick(&mut controller, i, &scene);
+            if i == 12 {
+                return (d.action, d.reason);
+            }
+            assert_eq!(d.action, Action::Wait);
+        }
+        unreachable!()
+    };
+    assert_eq!(run(true, 1), (Action::Wait, "rush-approach"));
+    assert_eq!(run(true, 8), (Action::Wait, "rush-approach"));
+    assert_eq!(run(true, 9), (Action::Jump, "rush-lane"));
+    assert_eq!(run(false, 1), (Action::Jump, "rush-lane"));
+}
+
+#[test]
+fn rush_exit_suppresses_a_first_grapple_only_on_recent_clear_floor() {
+    let attempt = |exit, hazard| {
+        let mut marks = vec![
+            mark(FLOOR, 209, 751, 591),
+            mark(ANCHOR, 495, 505, 288),
+            person(PLAYER, 415),
+            person(FEET, 445),
+        ];
+        if let Some(kind) = hazard {
+            marks.push(mark(kind, 380, 600, 555));
+        }
+        let mut scene = Scene::fixture(&marks);
+        scene.rush = 0;
+        let mut d = Controller::new(Policy::predictive(true)).step(&scene, 0, 0, true);
+        d.frame.motion.speed = Some(1030.);
+        d.frame.t = 0.3;
+        d.evidence.rush_exit = exit;
+        let mut flight = Flight {
+            airborne: true,
+            launch: Some(0.),
+            ..Default::default()
+        };
+        flight.update(&scene, &[d.frame; 3], d, 415).action
+    };
+    assert_eq!(attempt(true, None), Action::Wait);
+    assert_eq!(attempt(false, None), Action::Grapple);
+    for hazard in [GAP, LASER, OBSTACLE] {
+        assert_eq!(attempt(true, Some(hazard)), Action::Grapple);
+    }
+}
+
+#[test]
 fn a_lingering_rush_lamp_is_skipped_only_over_clear_floor() {
     let transfer = |gauge, terrain| {
         let mut controller = Controller::default();

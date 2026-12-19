@@ -407,6 +407,9 @@ impl Controller {
                 Some("no-takeoff")
             } else if !self.rush_jumped
                 && self.flight.launch.is_none()
+                // A Rush lane jump takes about six gauge points to
+                // reach the first grapple. Reserve time for the hook.
+                && (!self.policy.tracking || scene.rush >= 9)
                 && route::rush_takeoff(scene, &self.recent, out.anchor)
             {
                 self.rush_jumped = true;
@@ -598,6 +601,22 @@ impl Flight {
         let (Some(prev), Some(x)) = (b.anchor, f.anchor) else {
             return false;
         };
+        // One repeated healing image may follow two distinct contacts
+        // on this shot. It consumes the original deadline and cannot
+        // supply the third contact needed for attachment.
+        let a = recent[0];
+        if self.evidence.policy.tracking
+            && held <= 0.135
+            && f.t - a.t <= held
+            && f.anchor == b.anchor
+            && f.hook == b.hook
+            && f.healing_y == b.healing_y
+            && f.hook_in_range()
+            && belief::follows_lamp(a, b, 2)
+            && Self::healing_trace(scene, recent).is_some()
+        {
+            return true;
+        }
         // A blink can cover the next observation immediately after
         // dispatch. The lamp keeps moving past the firing boundary.
         let beam = self.laser_jump
@@ -1190,24 +1209,28 @@ impl Flight {
             );
         }
         let clear = estimate.is_some_and(|Landing { clear, .. }| clear);
-        let can_fire =
-            ready && !self.attempted && f.hook.is_none() && speed.is_some() && (out.rush || !clear);
+        // A leftover Rush lamp can outlive the gauge. Flat floor is
+        // safe even if the jump or swing has no fitted landing estimate.
+        let exiting_rush = scene.rush == 0
+            && (self.swing.as_ref().is_some_and(|s| s.during_rush)
+                || (out.evidence.policy.tracking && out.evidence.rush_exit))
+            && f.support.is_some_and(|(l, r)| l <= 220 && r >= 740)
+            && !scene
+                .objects()
+                .iter()
+                .any(|m| matches!(m.kind, GAP | LASER | OBSTACLE));
+        let can_fire = ready
+            && !self.attempted
+            && f.hook.is_none()
+            && speed.is_some()
+            && (out.rush || !clear)
+            && !exiting_rush;
         if let Some(swing) = &self.swing {
             let descending = swing
                 .highest
                 .is_some_and(|y| y <= 305 && tracked_y >= y + 40);
-            // The last Rush lamp can outlive the gauge. A swing outside
-            // the fitted range has no landing estimate even on flat floor.
-            let exiting_rush = swing.during_rush
-                && scene.rush == 0
-                && f.support.is_some_and(|(l, r)| l <= 220 && r >= 740)
-                && !scene
-                    .objects()
-                    .iter()
-                    .any(|m| matches!(m.kind, GAP | LASER | OBSTACLE));
             if can_fire
                 && descending
-                && !exiting_rush
                 && let Some((x, v)) = out.anchor.zip(speed)
             {
                 let aligned = transfer_ready(x, tracked_y, v)

@@ -169,6 +169,15 @@ Live-30 adds five more complete archives with their focus logs. Run
 `cargo test --release --locked --lib phase55_live30 -- --ignored` to
 check the healing holds, the reappearing runner at the edge of a gap,
 the two high-speed misses and the complete 671,975 action sequence.
+
+Live-31 uses all five archives and the original focus logs. Run
+`cargo test --release --locked --lib phase55_live31 -- --ignored` to
+check the gap transfers at 6683 and 11894, the Rush catch and exit in
+run 2, and the first grapple through healing in run 4. The fixture
+compares every other action with the recorded input decisions. A
+different dispatch changes the trajectory, so replay can check when
+the controller would fire but cannot verify a new catch or score.
+
 For survival tests, record five live outcomes. Count HP depletion only
 when the HP trace and final images rule out a fall. A zero reading alone
 does not establish the cause. Count uncertain outcomes against the target.

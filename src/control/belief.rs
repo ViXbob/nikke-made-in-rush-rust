@@ -1,5 +1,6 @@
 //! Causal state for the opt-in planner. Timestamps are in observation
 //! seconds. Repeated measurements cannot renew an estimate or a latch.
+mod cadence;
 mod objects;
 
 use super::{Action, Flight, Policy, next_anchor};
@@ -25,6 +26,7 @@ pub(crate) enum Hook {
 pub(crate) struct Estimate {
     pub policy: Policy,
     pub progress: Option<u8>,
+    pub last_repeat: Option<f64>,
     pub cadence: [f64; 4],
     pub sigma: f64,
     pub modes: [f64; 4],
@@ -38,6 +40,7 @@ pub(crate) struct Estimate {
     pub hp: Option<i32>,
     pub blink: bool,
     pub recent_heal: bool,
+    pub rush_exit: bool,
     pub matches: usize,
     pub missing: usize,
     pub target: Option<u32>,
@@ -111,6 +114,7 @@ impl Axis {
 pub(super) struct Belief {
     objects: Objects,
     previous: Option<Frame>,
+    last_repeat: Option<f64>,
     distinct: Option<Frame>,
     hooks: [Frame; 3],
     horizontal: Axis,
@@ -121,10 +125,11 @@ pub(super) struct Belief {
     hp: Option<(i32, f64)>,
     damage_until: f64,
     healing_until: f64,
+    last_rush: Option<f64>,
     shielded_contact: bool,
     modes: [f64; 4],
     existence: f64,
-    cadence: [f64; 4],
+    cadence: cadence::Cadence,
     target: Option<u32>,
     hook: Hook,
 }
@@ -145,22 +150,42 @@ fn settled(series: &[Frame; 3]) -> bool {
     if !a.hook_in_range() || f.t - a.t > 0.080 {
         return false;
     }
-    series.windows(2).all(|pair| {
-        let [p, q] = [pair[0], pair[1]];
-        let (Some((x, y)), Some((u, v)), Some(l), Some(m)) = (p.hook, q.hook, p.anchor, q.anchor)
-        else {
-            return false;
-        };
-        p.active
-            && q.active
-            && (4..=55).contains(&(x - u))
-            && (4..=55).contains(&(l - m))
-            && (x - u).abs_diff(l - m) <= 5
-            && x.abs_diff(l) <= 75
-            && u.abs_diff(m) <= 75
-            && y.abs_diff(288) <= 2
-            && v.abs_diff(288) <= 2
-    })
+    series
+        .windows(2)
+        .all(|pair| follows_lamp(pair[0], pair[1], 2))
+}
+
+// In Rush the hook center can sit a few pixels above the normal row
+// until after it leaves acquisition range. Prefer ordinary confirmation
+// whenever either prior contact already qualified.
+fn rush_settled(series: &[Frame; 3], start: f64) -> bool {
+    let [a, b, f] = *series;
+    a.t >= start
+        && f.t - start <= 0.210
+        && f.t - a.t <= 0.080
+        && a.hook.is_some_and(|(x, y)| x >= 330 && y < 286)
+        && !b.hook_in_range()
+        && b.hook.is_some_and(|(_, y)| y <= 290)
+        && f.hook.is_some_and(|(x, y)| x < 330 && y.abs_diff(288) <= 2)
+        && follows_lamp(a, b, 4)
+        && follows_lamp(b, f, 4)
+}
+
+pub(super) fn follows_lamp(p: Frame, q: Frame, tolerance: u32) -> bool {
+    let (Some((x, y)), Some((u, v)), Some(l), Some(m)) = (p.hook, q.hook, p.anchor, q.anchor)
+    else {
+        return false;
+    };
+    p.active
+        && q.active
+        && p.t < q.t
+        && (4..=55).contains(&(x - u))
+        && (4..=55).contains(&(l - m))
+        && (x - u).abs_diff(l - m) <= 5
+        && x.abs_diff(l) <= 75
+        && u.abs_diff(m) <= 75
+        && y.abs_diff(288) <= tolerance
+        && v.abs_diff(288) <= tolerance
 }
 
 impl Belief {
@@ -186,39 +211,6 @@ impl Belief {
         // Do not restore full health when the HUD is missing. Past a
         // brief dropout report uncertainty instead of a stale reading.
         (age <= 0.25).then_some((hp - (age * 2.).ceil() as i32).max(0))
-    }
-
-    fn cadence(&mut self, f: Frame, dx: Option<i32>, sigma: f64) -> Option<u8> {
-        let speed = f.motion.speed?;
-        if !(400.0..=1150.0).contains(&speed) {
-            return None;
-        }
-        let tick = speed / 60.;
-        let ticks = |z: i32| (f64::from(z) / tick).round().clamp(0., 3.) as usize;
-        let a = f.motion.step.map(ticks);
-        let b = dx.map(ticks);
-        let measurement = match (a, b) {
-            (Some(a), Some(b)) if a != b => {
-                // Keep conflicting observations as partial evidence.
-                self.cadence[a] += 0.25;
-                self.cadence[b] += 0.25;
-                return None;
-            }
-            _ => b.or(a)?,
-        };
-        self.cadence[measurement] += if b.is_some() { 1. } else { 1. / (1. + sigma) };
-        Some(measurement as u8)
-    }
-
-    fn weights(&self, fast: bool) -> [f64; 4] {
-        // Same-track non-Rush observations in live-23 through live-25.
-        let prior = if fast {
-            [502., 2306., 327., 1.]
-        } else {
-            [1629., 7498., 1577., 64.]
-        };
-        let p = normalize(prior);
-        normalize(std::array::from_fn(|i| 16. * p[i] + self.cadence[i]))
     }
 
     fn observe_hook(
@@ -283,7 +275,10 @@ impl Belief {
                 self.vertical.measure(f.t, y.into(), 4., 1000.);
                 self.hooks.rotate_left(1);
                 self.hooks[2] = *f;
-                latch = settled(&self.hooks);
+                latch = settled(&self.hooks)
+                    || (scene.rush > 0
+                        && flight.swing.is_none()
+                        && shot.is_some_and(|(_, start)| rush_settled(&self.hooks, start)));
                 self.hook =
                     if latch || (flight.swing.is_some() && physics::tracking_hook(&self.hooks)) {
                         Hook::Confirmed
@@ -442,7 +437,7 @@ impl Belief {
         let target = next_anchor(scene);
         let step = frame.motion.step;
         let world = self.objects.observe(scene, frame.t, step, sigma, target);
-        let progress = self.cadence(*frame, world.dx, sigma);
+        let progress = self.cadence.observe(*frame, world.dx, sigma, dt);
         let repeat = self.previous.is_some_and(|p| {
             p.hook == frame.hook
                 && p.face == frame.face
@@ -452,9 +447,12 @@ impl Belief {
                 && p.support == frame.support
                 && (progress == Some(0) || step == Some(0))
         });
-        self.cadence
-            .iter_mut()
-            .for_each(|v| *v *= (-dt.max(0.) / 0.35).exp());
+        if repeat {
+            self.last_repeat = Some(frame.t);
+        }
+        if scene.rush > 0 {
+            self.last_rush = Some(frame.t);
+        }
         let hp = self.health(scene, frame.t, repeat);
         // A shield can be spent on a laser without an HP change. The
         // ensuing invulnerability blink also hides the running pose.
@@ -482,7 +480,10 @@ impl Belief {
         Estimate {
             policy,
             progress,
-            cadence: self.weights(frame.motion.speed.is_some_and(|v| v >= 800.)),
+            last_repeat: self.last_repeat,
+            cadence: self
+                .cadence
+                .weights(frame.motion.speed.is_some_and(|v| v >= 800.)),
             sigma: sigma.max(world.uncertainty),
             modes: self.modes,
             descending,
@@ -495,6 +496,7 @@ impl Belief {
             hp,
             blink,
             recent_heal: frame.t < self.healing_until,
+            rush_exit: scene.rush == 0 && self.last_rush.is_some_and(|t| frame.t - t <= 0.5),
             matches: world.matches,
             missing: world.missing,
             target: world.lamp,
