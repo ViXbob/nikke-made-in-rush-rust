@@ -1,9 +1,9 @@
 # Phase 5.6 calibration and batch replay
 
 Phase 5.6 is an **opt-in** calibration and control experiment. A normal
-invocation still runs Phase 5. The [design](README.md) describes the broader
-research goals. This guide describes what is implemented and how to verify
-it without running the game. The [live results](../play/results.md#phase-56-training-results)
+invocation still runs Phase 5. The [checkpoint design and status](design-and-status.md)
+maps the implementation to the [long-term design](README.md). This guide
+shows how to verify it offline. The [live results](../play/results.md#phase-56-training-results)
 cover the first two batches with learning enabled.
 
 ## Choose a policy

@@ -93,7 +93,8 @@ frames or reads Space.
 | Find the source and run tests | [Development](docs/DEVELOPMENT.md) · [Recording fixtures](docs/FIXTURES.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |
 | Review confirmed swing recovery and gap transfers | [Phase 5.5 designs](docs/phase-5.5/README.md#implemented-behavior) |
-| Fit a model, compare the four modes and reproduce a batch | [Phase 5.6 workflow](docs/phase-5.6/workflow.md) · [Design](docs/phase-5.6/README.md) |
+| Review Phase 5.6 implementation, evidence and remaining work | [Design and status](docs/phase-5.6/design-and-status.md) · [Long-term design](docs/phase-5.6/README.md) |
+| Fit a model, compare the four modes and reproduce a batch | [Phase 5.6 workflow](docs/phase-5.6/workflow.md) |
 
 Use `.\target\release\rush.exe --help` to list commands. Add `--help` after
 a command to see its options.

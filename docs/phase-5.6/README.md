@@ -1,5 +1,10 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
+**Start with the [detailed design and implementation status](design-and-status.md)**
+for the eight findings at checkpoint `adc26bd`, the live-35 healing
+failure and the [remaining work](design-and-status.md#remaining-work-in-priority-order).
+This document retains the long-term specification and acceptance cases.
+
 **Design and acceptance criteria.** The objective is **700,000 points in one run**.
 [Phase 5.5](../phase-5.5/README.md) at checkpoint `02bb9f6` is the
 comparison baseline. The verified [training record](../play/results.md#training-record)
@@ -315,12 +320,12 @@ Require verified airborne history, a current measured target and terrain,
 an unused attempt, no conflicting hook, valid cooldown and a distinct
 observation for any new shot. A prediction cannot supply permission.
 
-Today a transfer may be enabled independently by alignment, a closing
-window, the timing comparison or a rescue. Replace that OR in
-`Flight::airborne_action` with one ranking before beam pruning. During
-migration log the previous choices in shadow so they can be compared
-without forcing or vetoing an evaluated shot. Apply the same evaluation
-to initial grapples and transfers.
+The [current ranking](design-and-status.md#choosing-the-first-action)
+uses alignment, a closing window and the earlier timing comparison as
+a reference. It can override that reference for supported transfers.
+Complete the migration by applying the same comparison to every legal
+initial grapple and transfer before beam pruning. Preserve the earlier
+recommendation in the logs for review.
 
 ### Compare a common first action
 
@@ -364,15 +369,13 @@ until evidence supports a new fit.
 
 ## 8. Continuous learning within one UAC batch
 
-The existing [play loop](../../src/session/play.rs) already runs several
-authorized attempts in one process. Today `play_once` constructs a fresh
-controller, gate and workers and returns `Result<Option<i32>>`.
-Keep that privilege boundary and the current cleanup and error handling.
-
-Introduce a `BatchLearner` in `run`. Pass an immutable
-`Arc<ModelSnapshot>` to each attempt. Return an `AttemptReport` containing
-the stop and gate status, verified training result, reset reason,
-data completeness, metrics and compact per-event sufficient statistics.
+The [play loop](../../src/session/play.rs) owns a single `BatchLearner`
+for the authorized attempts in one process. Each `play_once` receives
+an immutable `Arc<ModelSnapshot>` when learning is enabled, constructs
+a fresh controller, gate and workers, and returns an `AttemptReport`
+and a bounded observation history. The [current validation procedure](design-and-status.md#between-attempts)
+uses these after key-up. Keep that privilege boundary and the existing
+cleanup and error handling.
 
 ### Proposed control flow
 
@@ -515,11 +518,10 @@ later batch automatically or request another UAC prompt.
 | [`src/session/replay/`](../../src/session/replay/mod.rs) | Deterministic pinned-snapshot replay and chronological batch evaluation |
 | [`tests/unit/`](../../tests/unit/) and [`tests/integration/`](../../tests/integration/) | Model, estimator, session, safety, CLI and end-to-end checks |
 
-Proposed CLI capabilities include automatic-run calibration, evaluation
-of a candidate against an incumbent, replay from a batch manifest, and
-opt-in Phase 5.6 operation with frozen, online-only, batch and shadow
-variants. In shadow mode the incumbent drives the key while the candidate
-logs its proposals. Leave the default behavior unchanged until validated.
+The [CLI workflow](workflow.md) covers calibration, evaluation against
+an incumbent, chronological replay and the four opt-in Phase 5.6 modes.
+In shadow mode Phase 5.5 controls input while the candidate logs its
+proposals. Phase 5 remains the default.
 
 ### Versioned records and privacy
 
