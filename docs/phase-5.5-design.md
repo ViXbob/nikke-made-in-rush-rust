@@ -4,12 +4,93 @@
 The comparison baseline is `4e5f0a6fa33f9ce921c91836379774258e4f1ba4`
 on `phase-5-predictive-planning`. This is a local checkpoint of the
 [live-27 build](../recordings/live-27/analysis/session.json), with a one-time exception
-for the early release and the lower score. The benchmark for future commits
-is now [**589,045**](PLAY.md#phase-55-training-results). The goal is
+for the early release and the lower score. Live-28 later reached
+[**589,045**](PLAY.md#phase-55-training-results). The goal is
 **700,000 points in one run**.
 
-Links to live-27 evidence require the local, Git-ignored
-`recordings/live-27/` directory.
+Links to live evidence require the matching local, Git-ignored
+directories under `recordings/`.
+
+## Live-32 design proposals
+
+These two proposals build on checkpoint `4617c13`. They can be tested
+independently. Neither changes the current controller. The
+[live-32 results](../recordings/live-32/analysis/report.md) describe
+the behavior that prompted both proposals.
+
+| Decision | Owner | Design and primary regressions |
+| --- | --- | --- |
+| Should Ade fire, wait or coast? | Transfer planner | [Projectile interception and last-resort shots](phase-5.5-transfers.md) · run 1 at 8959 and run 2 at 6564 |
+| What is Ade doing while the pose is hidden, and should Space stay down? | Flight state machine | [Confirmed swings during healing](phase-5.5-healing.md) · run 4 at 6342 and run 1 at 3801 |
+
+### Shared contract
+
+The state machine owns the current flight and legal input transitions.
+The planner ranks alternatives for that state. Only the session gate
+owns the Windows key. Each callback produces at most one decision.
+
+```mermaid
+flowchart TD
+    A[Current CUDA observations and clocks] --> B{Scene and session valid?}
+    B -->|No| S[Safety release or stop]
+    B -->|Yes| C[Update belief and reconcile flight]
+    C --> D{Existing hold?}
+    D -->|Yes| E[Resolve evidence and release deadline]
+    D -->|No| F{Eligible transfer?}
+    F -->|Yes| G[Compare fire now, wait and coast]
+    F -->|No| H[Ordinary legal actions]
+    E --> I[One decision]
+    G --> I
+    H --> I
+    I --> J[Session gate checks and dispatch]
+    S --> J
+```
+
+1. Check safety and update measured tracks and their ages once. Use
+   `capture_us` for frame identity and ordering, `observed_us` for elapsed
+   time and the Space timeline. Keep the two clocks separate.
+2. Reconcile the previous action with new evidence. Publish a read-only
+   snapshot containing the flight and shot IDs, phase, measured target
+   IDs, pose sources and ages, motion uncertainty, landing support,
+   held key, cooldown, remaining attempt and deadline.
+3. When Space is down, resolve the existing tap or hold. A release
+   consumes the decision. When Space is up, offer only legal new actions.
+   A predicted intercept may support a proposal. Only later measured
+   evidence can confirm a catch.
+4. Apply the chosen transition once. A rejected command, input fault or
+   safety stop cannot leave a fictitious held key or a queued retry.
+   In replay the controller advances from its own decisions. Recorded
+   key edges are evaluation data only.
+
+Use a logical key state in the pure controller. In armed play, reconcile
+the command with the gate's accepted transition before another action.
+A mismatch cancels control. Preview cannot take ownership of a key.
+The gate retains its final checks and may always force key-up regardless
+of the proposed decision.
+
+In run 4 the controller lost its swing at 6342. By 6376 the transfer
+planner lacked the history needed to consider the next lamp. Correct
+the state transition first. In runs 1 and 2 the controller still had
+the swing history, so the shot-selection problem can be isolated.
+
+### Evaluation order
+
+Freeze the [live-32 build and inputs](../recordings/live-32/analysis/session.json).
+The [review index](../recordings/live-32/analysis/regression-cases.csv)
+contains 27 cases. Run the baseline, each change alone, then both.
+Within the transfer change compare the intercept model with and without
+the last-resort rule. First evaluate proposals alongside baseline actions,
+then replay each candidate with its own action history. Report the first
+divergence and whether a different decision came from changed evidence,
+legality or ranking. Treat subsequent observations as the recorded path.
+
+Preserve the current CSV and recording formats. Put additional diagnostics
+in optional local files joined by run, frame, both timestamps and decision
+ID. Check both manual recordings and every replayable automated history,
+including live-32. Require balanced input, unchanged safety stops and a
+review of every displaced confirmed shot. Track controller time separately
+from GPU work, logging and dispatch. Keep the 4 ms processing p99 target
+with recording enabled. Live scores require a separately requested test.
 
 The first release should answer three questions on every critical frame.
 
@@ -159,6 +240,9 @@ so an unknown or zero reading cannot silently grant 100 HP. Keep the
 result card and score verifier independent. Defer general counter OCR.
 
 ## 4. Model the cost of waiting
+
+The [transfer proposal](phase-5.5-transfers.md) specifies the moving
+target model, candidate generation and fallback when coasting is fatal.
 
 Separate physical legality from timing preferences in
 [route.rs](../src/control/route.rs) and the controller. A new shot
