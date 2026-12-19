@@ -87,7 +87,8 @@ frames or reads Space.
 | Predict a landing or repeat the two-run calibration | [Physics](docs/PHYSICS.md) |
 | Find the source and run tests | [Development](docs/DEVELOPMENT.md) · [Recording fixtures](docs/FIXTURES.md) |
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |
-| Review the proposed transfer and healing changes | [Phase 5.5 designs](docs/phase-5.5/README.md#live-32-design-proposals) |
+| Review confirmed swing recovery and gap transfers | [Phase 5.5 designs](docs/phase-5.5/README.md#implemented-behavior) |
+| Plan data-driven calibration and learning across attempts | [Phase 5.6 design](docs/phase-5.6/README.md) |
 
 Use `.\target\release\rush.exe --help` to list commands. Add `--help` after
 a command to see its options.

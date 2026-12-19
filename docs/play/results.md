@@ -20,6 +20,7 @@ are local. The card is saved at the start of the following attempt.
 | [Live-30](../../recordings/live-30/analysis/report.md) | 3 | **671,975** | [Record run](#training-record) |
 | [Live-31](../../recordings/live-31/analysis/report.md) | 3 | 595,445 | Three HP-depletion endings in five runs |
 | [Live-32](../../recordings/live-32/analysis/report.md) | 5 | 528,160 | Two missed gap transfers and one early release during healing |
+| [Live-33](../../recordings/live-33/analysis/report.md) | 3 | 463,580 | Last-resort catch, early healing release and high-speed gap |
 
 Live-28 scored 483,215, 145,615 and **589,045** in training. The third
 run reached 4,099 m and 8,021 coin points. Its extra transfer at 10461
@@ -33,13 +34,21 @@ In live-32, CUDA replay matched 44,266 observations and 800,688 tracked
 objects. The previous controller would have jumped at 1% Rush in run 2.
 The new controller waited. All other input sequences were unchanged.
 The [design notes](../phase-5.5/README.md#live-32-design-proposals)
-describe the two remaining control problems.
+describe the two control problems investigated after that batch.
+
+Live-33 scored 352,860, 409,370 and **463,580**. The first run confirmed
+the last-resort transfer at frame 8500. The second run exposed an early
+release at frame 1097 on an identical image after 17,101 µs. Checkpoint
+`02bb9f6` retains that regression for the
+[Phase 5.6 acceptance cases](../phase-5.6/README.md#live-33-acceptance-matrix).
+Replay reproduced all 29,010 actions and all 540,095 detected objects.
+These three recordings remain separate from the fixed 44-run suite.
 
 ## Replay results
 
-The [current regression](../FIXTURES.md) checks 44 complete live runs
-against the controller at `8e1226a`. On the same 375,651 observations,
-the two policies produced the following baseline decisions.
+The [regression suite](../FIXTURES.md) checks 44 complete live runs.
+At the historical baseline `8e1226a`, the two policies produced the
+following decisions on the same 375,651 observations.
 
 | Policy | Jump | Grapple | Transfer | Release | Frames differing from the original action |
 | --- | ---: | ---: | ---: | ---: | ---: |

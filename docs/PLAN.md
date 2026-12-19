@@ -258,10 +258,25 @@ exceeded 400,000. The best fell 12,790 points short of 500,000.
 
 The [Phase 5.5 design](phase-5.5/README.md) describes how to track Ade
 and nearby objects through brief detection gaps and estimate the risk
-of missing a transfer while waiting for another frame. The proposals for
+of missing a transfer while waiting for another frame. The designs for
 [intercepting a chandelier](phase-5.5/transfers.md) and
 [recovering a swing during healing](phase-5.5/healing.md) build on the
 [latest recorded results](play/results.md#phase-55-training-results).
+
+### Phase 5.6 — Data-driven calibration and learning across attempts
+
+The [Phase 5.6 design](phase-5.6/README.md) proposes fitting a versioned
+model offline, adapting estimates within each attempt and passing
+validated timing and uncertainty adjustments between attempts in one
+authorized batch. Every attempt starts with a fresh controller and
+input gate. A common planner compares firing, waiting and coasting.
+
+Start in shadow mode. Keep the [44-run regression suite](FIXTURES.md)
+and check the three live-33 runs separately. The
+[acceptance cases](phase-5.6/README.md#11-required-validation-and-acceptance-cases)
+cover repeated images, healing, high-speed landings and hook identity.
+Require reproducible decisions, bounded updates and rollback before
+enabling learning in live play.
 
 ### Phase 6 — High-score optimization
 
