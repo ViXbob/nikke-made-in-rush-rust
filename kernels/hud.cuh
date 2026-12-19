@@ -260,7 +260,8 @@ __device__ int event_menu(View v) {
 }
 
 extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
-    View v{pixels, w, h};
+    s += blockIdx.y;
+    View v{frame_pixels(pixels, w, h), w, h};
     __shared__ unsigned columns[128];
     int i = threadIdx.x;
     __shared__ bool results;

@@ -38,8 +38,10 @@ suite never silently substitutes clip data or skips a missing run.
 
 The default `RUSH_REPLAY_MODE=auto` checks each run independently.
 With `--nocapture`, each attempt reports `fresh CUDA` or `cached scenes`.
-On a miss the runner decodes every image, runs CUDA, checks the frame
-sequence and saves normalized scenes and both timestamps. The
+On a miss the runner decodes every image and uses the same
+[offline batches](REPLAY.md#offline-batching) as the CLI. Each test
+worker owns its own CUDA stream. The runner checks the frame sequence
+and saves normalized scenes and both timestamps. The
 [test-only cache](../tests/unit/control/live/cache.rs) uses one compressed
 file per attempt in `recordings/.cache/live-scenes/`. The 44 entries
 use about 29 MB. Git ignores them.

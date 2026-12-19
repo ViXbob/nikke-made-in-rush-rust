@@ -1,5 +1,6 @@
 //! Commands and statistics shared by live capture and offline replay.
 mod archive;
+pub(crate) mod batch;
 mod checks;
 mod csv;
 mod live;

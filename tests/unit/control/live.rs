@@ -2,7 +2,7 @@
 //! detections and the recorded focus flag. Actions are checked after stepping.
 use super::*;
 use crate::recording::Replay;
-use crate::vision::{Detector, Input};
+use crate::session::batch::{BatchReplay, DEFAULT_BATCH};
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 
@@ -120,8 +120,6 @@ fn replay_session(session: usize) -> Result<()> {
         Ok("fresh") => true,
         _ => anyhow::bail!("RUSH_REPLAY_MODE must be auto or fresh"),
     };
-    let mut gpu = None;
-    let mut pixels = Vec::new();
     let mut cases = transfer::Cases::default();
     let mut attempts = 0;
     for &(_, run, frames, objects) in RUNS.iter().filter(|r| r.0 == session) {
@@ -144,10 +142,10 @@ fn replay_session(session: usize) -> Result<()> {
             "fresh CUDA"
         };
         eprintln!("{name} · {frames} frames · {source}");
-        if cached.is_none() && gpu.is_none() {
-            pixels.resize(physics::REFERENCE.bytes(), 0);
-            gpu = Some(Detector::new(physics::REFERENCE, None)?);
-        }
+        let mut batches = cached
+            .is_none()
+            .then(|| BatchReplay::new(physics::REFERENCE, DEFAULT_BATCH))
+            .transpose()?;
         let mut lines = csv.lines();
         let header: Vec<_> = lines
             .next()
@@ -194,11 +192,12 @@ fn replay_session(session: usize) -> Result<()> {
             let (t, o, s) = if let Some(bytes) = &mut cached {
                 cache::decode(bytes).with_context(|| format!("{name} bad cached frame {i}"))?
             } else {
-                let sample = video
-                    .next(Some(&mut pixels))
-                    .with_context(|| format!("{name} decode frame {i}"))?
+                let (sample, scene, _) = batches
+                    .as_mut()
+                    .unwrap()
+                    .next(&mut video)
+                    .with_context(|| format!("{name} decode batch at frame {i}"))?
                     .with_context(|| format!("{name} missing image {i}"))?;
-                let scene = gpu.as_mut().unwrap().detect(Input::Replay(&pixels), None)?;
                 let (t, o) = (sample.timestamp_us, sample.observed_us);
                 cache::encode(&mut encoded, t, o, &scene);
                 (t, o, scene)
@@ -285,7 +284,10 @@ fn replay_session(session: usize) -> Result<()> {
         if let Some(rest) = cached {
             ensure!(rest.is_empty(), "{name} extra cached frames");
         } else {
-            ensure!(video.next(None)?.is_none(), "{name} extra archive frames");
+            ensure!(
+                batches.as_mut().unwrap().next(&mut video)?.is_none(),
+                "{name} extra archive frames"
+            );
             // A read-only fixture directory must still support a full replay.
             if let Err(e) = cache.store(&encoded) {
                 eprintln!("{name} could not save the optional scene cache: {e:#}");

@@ -191,6 +191,7 @@ unsafe extern "C" {
         h: i32,
         source: *mut c_void,
         ptx: *const u8,
+        batch: i32,
         out: *mut *mut c_void,
     ) -> *const c_char;
     fn rush_destroy(device: *mut c_void);
@@ -230,6 +231,10 @@ fn check(error: *const c_char) -> Result<()> {
 
 impl Detector {
     pub fn new(size: Size, frame: Option<&Frame<'_>>) -> Result<Self> {
+        Self::create(size, frame, 0)
+    }
+
+    fn create(size: Size, frame: Option<&Frame<'_>>, batch: i32) -> Result<Self> {
         let size = size.validate()?;
         let source = frame.map_or(ptr::null_mut(), |f| f.as_raw_texture().as_raw());
         let mut detector = Self {
@@ -244,6 +249,7 @@ impl Detector {
                 size.height as i32,
                 source,
                 ptx.as_ptr(),
+                batch,
                 &mut detector.handle,
             )
         })?;
@@ -279,6 +285,9 @@ impl Detector {
         Ok(scene)
     }
 }
+
+mod batch;
+pub(crate) use batch::BatchDetector;
 
 pub enum Input<'a> {
     Live(&'a Frame<'a>),

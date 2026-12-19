@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 
-use super::{KeyStats, p99};
+use super::{
+    KeyStats,
+    batch::{BatchReplay, DEFAULT_BATCH},
+    p99,
+};
 use crate::recording::{self, Replay};
 use crate::tracking::Tracker;
 use crate::view::{Info, Viewer};
@@ -19,6 +23,13 @@ use crate::vision::{Detector, Input, kind};
 #[derive(Args)]
 pub struct ReplayOptions {
     file: PathBuf,
+    /// Images per offline CUDA submission (1-32, default 16). Use 1 for serial replay.
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u32).range(1..=32),
+        conflicts_with_all = ["frame", "realtime", "step", "preview"]
+    )]
+    batch_size: Option<u32>,
     /// Use the Phase 5.5 policy for decision replay.
     #[arg(long, requires = "decisions")]
     phase55: bool,
@@ -66,7 +77,20 @@ pub struct ReplayOptions {
 pub fn run(options: ReplayOptions) -> Result<()> {
     let mut file = Replay::open(&options.file)?;
     let size = file.format.size;
-    let mut detector = Detector::new(size, None)?;
+    let capacity = if options.frame.is_some() || options.realtime || options.step || options.preview
+    {
+        1
+    } else {
+        options.batch_size.map_or(DEFAULT_BATCH, |n| n as usize)
+    };
+    let mut batches = (capacity > 1)
+        .then(|| BatchReplay::new(size, capacity))
+        .transpose()?;
+    // A repeatability check deliberately compares against an independent
+    // single-image dispatch, including for the last partial batch.
+    let mut detector = (capacity == 1 || options.verify_scene)
+        .then(|| Detector::new(size, None))
+        .transpose()?;
     if let Some(path) = &options.annotated {
         let ext = if options.frame.is_some() {
             "png"
@@ -89,7 +113,11 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         .then(|| Viewer::new(options.preview, movie))
         .transpose()?;
     let mut recording_start = None;
-    let mut rgba = vec![0; size.bytes()];
+    let mut single = if batches.is_none() {
+        vec![0; size.bytes()]
+    } else {
+        Vec::new()
+    };
     let mut tracker = Tracker::default();
     let mut timings = Vec::new();
     let mut coverage = [0usize; kind::KIND_COUNT];
@@ -103,13 +131,22 @@ pub fn run(options: ReplayOptions) -> Result<()> {
     let mut keys = KeyStats::default();
     let mut first = None;
     let (mut checked, mut hits, mut changed) = (0, 0, 0);
+    let started = Instant::now();
     loop {
         let select = options.frame.is_none_or(|n| n == index);
-        let Some(sample) = file
-            .next(select.then_some(&mut rgba))
-            .with_context(|| format!("read frame {index}"))?
-        else {
-            break;
+        let (sample, batched, rgba) = if let Some(batch) = &mut batches {
+            let Some((sample, scene, pixels)) = batch.next(&mut file)? else {
+                break;
+            };
+            (sample, Some(scene), pixels)
+        } else {
+            let Some(sample) = file
+                .next(select.then_some(&mut single))
+                .with_context(|| format!("read frame {index}"))?
+            else {
+                break;
+            };
+            (sample, None, single.as_slice())
         };
         let elapsed = sample.timestamp_us - *recording_start.get_or_insert(sample.timestamp_us);
         if !select {
@@ -125,18 +162,31 @@ pub fn run(options: ReplayOptions) -> Result<()> {
             );
             thread::sleep(Duration::from_micros(offset).saturating_sub(start.elapsed()));
         }
-        let before = Instant::now();
-        let scene = detector.detect(Input::Replay(&rgba), None)?;
-        if checked > 0 {
-            timings.push(before.elapsed().as_micros() as u64);
-        }
+        let scene = match batched {
+            Some(scene) => scene,
+            None => {
+                let before = Instant::now();
+                let scene = detector
+                    .as_mut()
+                    .unwrap()
+                    .detect(Input::Replay(rgba), None)?;
+                if checked > 0 {
+                    timings.push(before.elapsed().as_micros() as u64);
+                }
+                scene
+            }
+        };
         if options.verify_scene {
             ensure!(
                 scene.overflow == 0,
                 "detection buffer full in frame {index}"
             );
             ensure!(
-                scene == detector.detect(Input::Replay(&rgba), None)?,
+                scene
+                    == detector
+                        .as_mut()
+                        .unwrap()
+                        .detect(Input::Replay(rgba), None)?,
                 "CUDA scene changed on repeat at frame {index}"
             );
         }
@@ -151,7 +201,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
             if let Some(d) = decision {
                 info = info.with_decision(d, false);
             }
-            v.draw(&rgba, size, &scene, info, offset, still)?;
+            v.draw(rgba, size, &scene, info, offset, still)?;
         }
         for (k, total) in coverage.iter_mut().enumerate().skip(1) {
             *total += usize::from(scene.find(k as i32).is_some());
@@ -164,7 +214,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         keys.observe(&sample);
         output.write(index, &sample, &scene, &tracker, matches)?;
         if let Some(path) = &options.png {
-            recording::save_png(path, size, &rgba)?;
+            recording::save_png(path, size, rgba)?;
         }
         if options.frame.is_some() {
             break;
@@ -205,10 +255,17 @@ pub fn run(options: ReplayOptions) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        println!(
-            "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
-            p99(timings)
-        );
+        if batches.is_some() {
+            println!(
+                "Batched replay ({capacity} frames per submission): {:.1} frames/s including decode and output",
+                checked as f64 / started.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "Replay CUDA p99 {:.3} ms including upload and readback (warm-up excluded)",
+                p99(timings)
+            );
+        }
     }
     if options.verify_scene {
         println!("Identical CUDA scene results on both passes of {checked} frames.");

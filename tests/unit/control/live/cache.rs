@@ -27,6 +27,8 @@ static PIPELINE: LazyLock<u64> = LazyLock::new(|| {
         include_bytes!("../../../../native/interop.cpp"),
         include_bytes!("../../../../kernels/terrain.h"),
         include_bytes!("../../../../src/vision.rs"),
+        include_bytes!("../../../../src/vision/batch.rs"),
+        include_bytes!("../../../../src/session/batch.rs"),
         include_bytes!("../../../../src/recording.rs"),
         include_bytes!("../../../../src/recording/delta.rs"),
         include_bytes!("../../../../build.rs"),

@@ -38,16 +38,17 @@ __device__ bool lower_rim(const uchar4* p, int w, int band) {
            base.x < 125 && base.y < 132;
 }
 
+// Grid Y indexes independent images. Live calls always use a depth of one.
+__device__ const uchar4* frame_pixels(const uchar4* pixels, int w, int h) {
+    return pixels + blockIdx.y * w * h;
+}
+
 // Each block finds the longest nearly continuous platform lip in one row.
 extern "C" __global__ void find_rows(const uchar4* pixels, int w, int h, Edge* rows) {
     extern __shared__ unsigned char mask[];
-    const int y = blockIdx.x;
-    // Only search the calibrated floor band. Rush transitions produce
-    // similar horizontal streaks at unrelated heights.
-    if (y < h * 77 / 100 || y >= h * 81 / 100) {
-        if (!threadIdx.x) rows[y] = {};
-        return;
-    }
+    pixels = frame_pixels(pixels, w, h);
+    rows += blockIdx.y * h;
+    const int y = first_row(h) + blockIdx.x;
     for (int x = threadIdx.x; x < w; x += blockDim.x) {
         // The rims are 15 pixels apart at a 740-pixel capture height.
         const int band = max(4, (h + 25) / 50);
@@ -69,11 +70,18 @@ extern "C" __global__ void find_rows(const uchar4* pixels, int w, int h, Edge* r
     rows[y] = best;
 }
 
-extern "C" __global__ void best_row(const Edge* rows, int h, Edge* best) {
-    Edge winner{};
-    for (int y = 0; y < h; ++y)
-        if (rows[y].support > winner.support) winner = rows[y];
-    *best = winner;
+extern "C" __global__ void best_row(const Edge* rows, int h, Scene* best) {
+    // A single warp scans just the calibrated band. Give ties to the
+    // earliest row, exactly as in the original ascending scan.
+    rows += blockIdx.y * h;
+    int key = 0;
+    for (int y = first_row(h) + threadIdx.x; y < end_row(h); y += 32) {
+        int hits = rows[y].support;
+        if (hits) key = max(key, (hits << 16) | (65535 - y));
+    }
+    int winner = __reduce_max_sync(0xffffffff, key);
+    if (threadIdx.x == 0)
+        best[blockIdx.y].edge = winner ? rows[65535 - (winner & 65535)] : Edge{};
 }
 
 #include "scene.cuh"
