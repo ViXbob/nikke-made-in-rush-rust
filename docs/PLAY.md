@@ -533,14 +533,17 @@ Track IDs restart each attempt. A missing detection ends a track.
   `runs.csv` for the outcome. The separate result check happens after
   play ends.
 
-A worker writes the files on a separate thread. If the disk fails or the
-queue fills, the player stops and reports an incomplete export. The
-queue holds 240 observations for CSVs alone or 60 with image data.
+The capture callback queues up to 240 observations for CSVs alone or 60
+with image data. The annotation worker forwards each image to a dedicated
+CPU encoder with a six-frame queue. Optional clips share those pixels.
+If the disk fails or the capture queue fills, the player stops and reports
+an incomplete export.
 
 ### Full-frame detector regression
 
-The zero-based `frame` index directly selects an image. Each image is
-compressed separately with LZ4. Use `--no-frames` to keep just the CSVs
+The zero-based `frame` index selects an image. New archives use
+[lossless delta compression](DEVELOPMENT.md#frame-timing-and-storage)
+with one keyframe every 60 frames. Use `--no-frames` to keep just the CSVs
 and any requested clips. At 60 FPS a minute of 960 × 740 RGBA takes
 about 10.2 GB before compression. Keep the archive local because the
 NIKKE window may include account information.

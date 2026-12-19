@@ -3,12 +3,12 @@ use crate::recording::{Format, Replay, Sample};
 use crate::vision::Size;
 use std::fs;
 
-fn packet(i: usize) -> Packet {
+fn packet(i: usize) -> Arc<Packet> {
     let size = Size {
         width: 128,
         height: 128,
     };
-    Packet {
+    Arc::new(Packet {
         format: Format { size, source: size },
         sample: Sample {
             timestamp_us: i as u64 * 20_000,
@@ -16,7 +16,7 @@ fn packet(i: usize) -> Packet {
             ..Sample::default()
         },
         rgba: vec![i as u8; size.bytes()],
-    }
+    })
 }
 
 #[test]
@@ -62,7 +62,10 @@ fn clips_keep_timestamps_merge_hits_and_flush_a_short_tail() -> Result<()> {
         let mut pixels = vec![0; replay.format.size.bytes()];
         for i in start..=end {
             let expected = packet(i);
-            assert_eq!(replay.next(Some(&mut pixels))?, Some(expected.sample));
+            assert_eq!(
+                replay.next(Some(&mut pixels))?.as_ref(),
+                Some(&expected.sample)
+            );
             assert_eq!(pixels, expected.rgba);
         }
         assert_eq!(replay.next(None)?, None);
@@ -100,7 +103,7 @@ fn ending_clip_is_bounded_and_does_not_extend_the_hp_preroll() -> Result<()> {
     let path = dir.join("ending-000030.rush");
     let mut replay = Replay::open(&path)?;
     for i in 30..=130 {
-        assert_eq!(replay.next(None)?, Some(packet(i).sample));
+        assert_eq!(replay.next(None)?.as_ref(), Some(&packet(i).sample));
     }
     assert_eq!(replay.next(None)?, None);
     drop(replay);
@@ -131,7 +134,7 @@ fn ending_clip_restarts_after_a_break_in_gameplay() -> Result<()> {
     clips.finish()?;
     let path = dir.join("ending-000002.rush");
     let mut replay = Replay::open(&path)?;
-    assert_eq!(replay.next(None)?, Some(packet(2).sample));
+    assert_eq!(replay.next(None)?.as_ref(), Some(&packet(2).sample));
     assert_eq!(replay.next(None)?, None);
     drop(replay);
     fs::remove_file(path)?;

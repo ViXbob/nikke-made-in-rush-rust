@@ -24,6 +24,11 @@ annotations. Replay runs as fast as possible by default. `--step` prints
 the detections for each frame and waits for Enter or `q`. Use `--realtime`
 to preserve the recorded intervals.
 
+Replay reads `RUSH0001` and `RUSH0002` LZ4 files and `RUSH0003`
+delta + Zstandard files automatically. Selecting a frame in a new recording
+skips older groups and decodes at most 59 preceding images. Repeated
+images still have their own frame index, timestamps and input data.
+
 ## Verify detections
 
 - `--verify` compares the platform edge and supporting pixel count with

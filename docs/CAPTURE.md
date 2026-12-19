@@ -59,6 +59,9 @@ mismatch above, it stops immediately and explains how to proceed.
 
 At 960 × 740 and 60 FPS, budget up to 172 MB/s before compression.
 Allow about 2.1 GB for 12 seconds or 31 GB for three minutes.
+The [CPU recording worker](DEVELOPMENT.md#frame-timing-and-storage)
+compresses frames losslessly using deltas and Zstandard. Actual size
+depends on how much the image changes between frames.
 
 ```powershell
 .\target\release\rush.exe capture --seconds 12 --record recordings\run01.rush --wait-for-space

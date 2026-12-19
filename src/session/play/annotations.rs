@@ -1,7 +1,8 @@
-//! Live observations, lossless frame archive and optional clips. Disk I/O runs on the worker.
+//! Live observations and optional clips. The full archive has its own CPU worker.
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,8 +13,8 @@ use super::damage::{ClipOptions, Clips};
 use super::restart::Button;
 use crate::control::{Decision, fresh};
 use crate::physics::REFERENCE;
-use crate::recording::{Packet, Recorder, create_output};
-use crate::session::csv;
+use crate::recording::Packet;
+use crate::session::{archive::Archive, csv};
 use crate::space::Change;
 use crate::tracking::Tracker;
 use crate::vision::{Scene, kind};
@@ -179,7 +180,10 @@ impl Frame {
     }
 }
 
-pub(super) struct Writer(JoinHandle<Result<()>>);
+pub(super) struct Writer {
+    annotations: JoinHandle<Result<()>>,
+    archive: Option<Archive>,
+}
 
 impl Writer {
     pub fn start(
@@ -203,27 +207,25 @@ impl Writer {
         } else {
             240
         });
-        let path = dir.join("frames.rush");
-        let worker = thread::Builder::new()
+        let (images, archive) = save_frames
+            .then(|| Archive::start::<Arc<Packet>>(dir.join("frames.rush")))
+            .transpose()?
+            .unzip();
+        let annotations = thread::Builder::new()
             .name("annotations".into())
             .spawn(move || {
                 let mut tracker = Tracker::default();
-                let mut archive = None;
                 let mut count = 0;
                 let mut marks = 0;
-                for frame in rx {
-                    // Keep the same zero-based index even across startup, lost
-                    // poses, focus changes and results. Only clips filter pixels.
-                    if save_frames {
-                        let packet = frame.packet.as_ref().context("missing live frame pixels")?;
-                        let recorder = match &mut archive {
-                            Some(recorder) => recorder,
-                            None => archive.insert(Recorder::new(
-                                BufWriter::new(create_output(&path)?),
-                                packet.format,
-                            )?),
-                        };
-                        recorder.append(packet)?;
+                for mut frame in rx {
+                    let packet = frame.packet.take().map(Arc::new);
+                    // Backpressure here preserves CSV indices. Only this worker
+                    // can wait for compression, never the capture callback.
+                    if let Some(images) = &images {
+                        let image = packet.as_ref().context("missing live frame pixels")?;
+                        images
+                            .send(Arc::clone(image))
+                            .map_err(|_| anyhow::anyhow!("recording worker stopped"))?;
                     }
                     tracker.update(&frame.scene, REFERENCE, frame.capture_us);
                     csv::write_objects(&mut objects, count, frame.capture_us, &tracker)?;
@@ -234,7 +236,7 @@ impl Writer {
                             && frame.scene.fragments >= 0
                             && frame.scene.total_score < 0
                             && fresh(frame.capture_us, frame.processed_us);
-                        clips.observe(count, frame.scene.hp, frame.packet.filter(|_| gameplay))?;
+                        clips.observe(count, frame.scene.hp, packet.filter(|_| gameplay))?;
                     }
                     count += 1;
                     marks += tracker.tracks.len();
@@ -245,22 +247,29 @@ impl Writer {
                 }
                 objects.flush()?;
                 frames.flush()?;
-                if let Some(archive) = archive {
-                    archive.finish()?;
-                }
                 if let Some(clips) = clips {
                     clips.finish()?;
                 }
                 println!("Saved {count} annotated frames and {marks} objects.");
                 Ok(())
             })?;
-        Ok((tx, Self(worker)))
+        Ok((
+            tx,
+            Self {
+                annotations,
+                archive,
+            },
+        ))
     }
 
     pub fn finish(self) -> Result<()> {
-        self.0
-            .join()
-            .map_err(|_| anyhow::anyhow!("live annotation writer panicked"))?
+        // Drain both queues even if one writer failed. Report the original
+        // archive error before a secondary channel-disconnected error.
+        let result = self.annotations.join();
+        if let Some(archive) = self.archive {
+            archive.finish()?;
+        }
+        result.map_err(|_| anyhow::anyhow!("live annotation writer panicked"))?
     }
 }
 

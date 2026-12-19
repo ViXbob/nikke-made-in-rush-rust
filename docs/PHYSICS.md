@@ -27,7 +27,7 @@ still be outside the viewport at the time of prediction.
 ## Refit and validate
 
 Use two independent [manual runs](CAPTURE.md#record-a-full-run) in
-`RUSH0002` format with Space timing and a 960 × 740 analysis layout.
+`RUSH0002` or `RUSH0003` format with Space timing and a 960 × 740 analysis layout.
 Each run needs at least three isolated jumps and five complete grapples
 with scroll measurements. Vary hook positions and speeds. Substitute
 your input filenames as needed and choose fresh output names.

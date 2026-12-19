@@ -96,7 +96,7 @@ delivery intervals.
 | Scheduling | Windows capture callbacks, timestamp-based 60 FPS pacing, and a bounded Rust channel for recording |
 | Input | Record manual Space transitions through Windows Raw Input. Use scan codes for jump and grapple, F8 to arm and F12 to stop. A separate [training mode](PLAY.md#automatic-training-restart) can click the verified restart button and arm the new run. |
 | Debugging and configuration | Current CLI and native preview, with `egui`, `tracing`, `serde` and TOML proposed for later phases |
-| Recording | Lossless LZ4 blocks of normalized RGBA pixels, frame timestamps, and timestamped Space events |
+| Recording | Lossless RGBA deltas compressed with Zstandard on a CPU worker, frame timestamps and timestamped Space events |
 
 ### GPU data flow
 

@@ -1,4 +1,5 @@
 //! Commands and statistics shared by live capture and offline replay.
+mod archive;
 mod checks;
 mod csv;
 mod live;

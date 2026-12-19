@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Args;
@@ -51,7 +52,7 @@ pub(super) struct Clips {
     options: ClipOptions,
     dir: PathBuf,
     index: BufWriter<File>,
-    history: VecDeque<(usize, Packet)>,
+    history: VecDeque<(usize, Arc<Packet>)>,
     previous: [i32; 2],
     active: Option<Clip>,
     hits: usize,
@@ -91,7 +92,7 @@ impl Clips {
         Ok(())
     }
 
-    pub fn observe(&mut self, frame: usize, hp: i32, packet: Option<Packet>) -> Result<()> {
+    pub fn observe(&mut self, frame: usize, hp: i32, packet: Option<Arc<Packet>>) -> Result<()> {
         let Some(packet) = packet else {
             // A result screen can be the last callback. Preserve only
             // preceding gameplay and never bridge a break on resumption.

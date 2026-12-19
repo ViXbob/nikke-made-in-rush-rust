@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct Options {
-    /// Manual RUSH0002 recording with Space events.
+    /// Manual RUSH0002 or RUSH0003 recording with Space events.
     first: PathBuf,
     /// Separate recording at the same layout and settings.
     second: PathBuf,

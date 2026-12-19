@@ -152,7 +152,11 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
 fn lossless_archive_matches_every_row_across_gameplay_boundaries() -> Result<()> {
     use crate::recording::Format;
     let dir = PathBuf::from(format!("recordings/test-full-{}", std::process::id()));
-    let (tx, writer) = Writer::start(&dir, ClipOptions::default(), true)?;
+    let clips = ClipOptions {
+        ending_clip: true,
+        ..Default::default()
+    };
+    let (tx, writer) = Writer::start(&dir, clips, true)?;
     let mut controller = Controller::default();
     let format = Format {
         source: REFERENCE,
@@ -197,6 +201,49 @@ fn lossless_archive_matches_every_row_across_gameplay_boundaries() -> Result<()>
     assert!(replay.next(None)?.is_none());
     drop(replay);
     fs::remove_file(file)?;
+    // Only frame 1 is eligible for the clip. Both workers shared that packet.
+    let ending = dir.join("ending-000001.rush");
+    let mut clip = Replay::open(&ending)?;
+    let sample = clip.next(Some(&mut pixels))?.unwrap();
+    assert_eq!(sample.timestamp_us, 1_016_667);
+    assert!(pixels.iter().all(|&p| p == 1));
+    assert!(clip.next(None)?.is_none());
+    drop(clip);
+    fs::remove_file(ending)?;
+    fs::remove_file(dir.join("clips.csv"))?;
+    remove_attempt(&dir)
+}
+
+#[test]
+fn archive_failure_reaches_the_live_writer_without_overwriting() -> Result<()> {
+    let dir = PathBuf::from(format!(
+        "recordings/test-full-failure-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("frames.rush");
+    crate::recording::create_output(&path)?.write_all(b"keep")?;
+    let (tx, writer) = Writer::start(&dir, ClipOptions::default(), true)?;
+    let mut f = observation(&mut Controller::default(), Scene::fixture(&[]), 1, 2, true);
+    f.packet = Some(Packet {
+        format: crate::recording::Format {
+            source: REFERENCE,
+            size: REFERENCE,
+        },
+        sample: Sample::default(),
+        rgba: vec![0; REFERENCE.bytes()],
+    });
+    f.submit(&tx)?;
+    drop(tx);
+    assert!(
+        writer
+            .finish()
+            .unwrap_err()
+            .to_string()
+            .contains("will not overwrite")
+    );
+    assert_eq!(fs::read(&path)?, b"keep");
+    fs::remove_file(path)?;
     remove_attempt(&dir)
 }
 

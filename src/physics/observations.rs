@@ -275,7 +275,7 @@ pub(crate) fn label(frames: &[Frame], presses: &[Press]) -> Vec<Trial> {
 
 pub(super) fn read(path: &Path) -> Result<Run> {
     let mut replay = Replay::open(path)?;
-    ensure!(!replay.legacy, "RUSH0002 Space events required");
+    ensure!(!replay.legacy, "RUSH0002 or RUSH0003 Space events required");
     ensure!(
         replay.format.size == REFERENCE,
         "physics requires the calibrated 960 x 740 layout"

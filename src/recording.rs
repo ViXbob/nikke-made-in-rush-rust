@@ -1,17 +1,22 @@
-//! Versioned local recordings. Each frame is independently compressed, so
-//! frame selection can skip payloads without decoding the rest of the run.
+//! Versioned local recordings. All versions share the same frame clocks and edges.
+mod delta;
+
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
+use lz4_flex::block::{decompress_into, get_maximum_output_size};
 
 pub use crate::space::Change;
 use crate::vision::{Edge, Size};
 
 const LEGACY: &[u8; 8] = b"RUSH0001";
-const MAGIC: &[u8; 8] = b"RUSH0002";
+const LZ4: &[u8; 8] = b"RUSH0002";
+const MAGIC: &[u8; 8] = b"RUSH0003";
+// Migrated RUSH0001 recordings append POLL0001 after the zero terminator.
+// Their frame layout is v3, but polling could never confirm a Space release.
+const POLLING_TRAILER: &[u8; 12] = b"\0\0\0\0POLL0001";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
@@ -59,21 +64,21 @@ pub fn save_png(path: &Path, size: Size, pixels: &[u8]) -> Result<()> {
 pub struct Recorder<W> {
     out: W,
     format: Format,
-    compressed: Vec<u8>,
+    encoder: delta::Encoder,
 }
 
 impl<W: Write> Recorder<W> {
     pub fn new(mut out: W, format: Format) -> Result<Self> {
+        let encoder = delta::Encoder::new(format.size.validate()?.bytes())?;
         out.write_all(MAGIC)?;
         for s in [format.source, format.size] {
             out.write_all(&s.width.to_le_bytes())?;
             out.write_all(&s.height.to_le_bytes())?;
         }
-        let compressed = vec![0; get_maximum_output_size(format.size.bytes())];
         Ok(Self {
             out,
             format,
-            compressed,
+            encoder,
         })
     }
 
@@ -82,10 +87,11 @@ impl<W: Write> Recorder<W> {
             packet.format == self.format && packet.rgba.len() == self.format.size.bytes(),
             "recording dimensions changed"
         );
-        let size = compress_into(&packet.rgba, &mut self.compressed)?;
         let sample = &packet.sample;
         let edge = sample.edge;
-        self.out.write_all(&(size as u32).to_le_bytes())?;
+        let count = u16::try_from(sample.changes.len()).context("too many Space events")?;
+        let payload = self.encoder.encode(&packet.rgba)?;
+        self.out.write_all(&(payload.len() as u32).to_le_bytes())?;
         self.out.write_all(&sample.timestamp_us.to_le_bytes())?;
         self.out.write_all(&sample.observed_us.to_le_bytes())?;
         self.out.write_all(&[match sample.space {
@@ -96,13 +102,12 @@ impl<W: Write> Recorder<W> {
         for value in [edge.left, edge.right, edge.y, edge.support] {
             self.out.write_all(&value.to_le_bytes())?;
         }
-        let count = u16::try_from(sample.changes.len()).context("too many Space events")?;
         self.out.write_all(&count.to_le_bytes())?;
         for change in &sample.changes {
             self.out.write_all(&change.at_us.to_le_bytes())?;
             self.out.write_all(&[u8::from(change.down)])?;
         }
-        self.out.write_all(&self.compressed[..size])?;
+        self.out.write_all(payload)?;
         Ok(())
     }
 
@@ -125,7 +130,9 @@ pub struct Replay<R> {
     reader: R,
     pub format: Format,
     compressed: Vec<u8>,
+    delta: Option<delta::Decoder>,
     last: Option<u64>,
+    /// Space came from the original polling recorder, including after migration.
     pub legacy: bool,
 }
 
@@ -139,7 +146,10 @@ impl<R: Read + Seek> Replay<R> {
     fn new(mut reader: R) -> Result<Self> {
         let magic = read::<8>(&mut reader)?;
         let legacy = &magic == LEGACY;
-        ensure!(legacy || &magic == MAGIC, "unknown recording format");
+        ensure!(
+            legacy || &magic == LZ4 || &magic == MAGIC,
+            "unknown recording format"
+        );
         let mut read_size = || -> Result<Size> {
             Ok(Size {
                 width: u32::from_le_bytes(read(&mut reader)?),
@@ -154,11 +164,24 @@ impl<R: Read + Seek> Replay<R> {
                 || Size::proportional(source.width, source.height)? == size,
             "invalid recording geometry"
         );
-        let compressed = vec![0; get_maximum_output_size(size.bytes())];
+        let (delta, capacity, legacy) = if &magic == MAGIC {
+            let first_frame = reader.stream_position()?;
+            reader.seek(SeekFrom::End(-(POLLING_TRAILER.len() as i64)))?;
+            let polled = &read(&mut reader)? == POLLING_TRAILER;
+            reader.seek(SeekFrom::Start(first_frame))?;
+            (
+                Some(delta::Decoder::new(size.bytes())?),
+                delta::bound(size.bytes()),
+                polled,
+            )
+        } else {
+            (None, get_maximum_output_size(size.bytes()), legacy)
+        };
         Ok(Self {
             reader,
             format: Format { source, size },
-            compressed,
+            compressed: vec![0; capacity],
+            delta,
             last: None,
             legacy,
         })
@@ -192,7 +215,7 @@ impl<R: Read + Seek> Replay<R> {
             support: coord()?,
         };
         let mut changes = Vec::new();
-        if !self.legacy {
+        if self.delta.is_some() || !self.legacy {
             let count = u16::from_le_bytes(read(r)?);
             for _ in 0..count {
                 let at_us = u64::from_le_bytes(read(r)?);
@@ -204,11 +227,14 @@ impl<R: Read + Seek> Replay<R> {
                 changes.push(Change { at_us, down });
             }
         }
-        if let Some(pixels) = rgba {
-            ensure!(
-                pixels.len() == self.format.size.bytes(),
-                "wrong frame buffer size"
-            );
+        ensure!(
+            rgba.as_ref()
+                .is_none_or(|p| p.len() == self.format.size.bytes()),
+            "wrong frame buffer size"
+        );
+        if let Some(delta) = &mut self.delta {
+            delta.read_frame(r, length, &mut self.compressed, rgba)?;
+        } else if let Some(pixels) = rgba {
             r.read_exact(&mut self.compressed[..length])?;
             let decoded = decompress_into(&self.compressed[..length], pixels)?;
             ensure!(decoded == pixels.len(), "incomplete RGBA payload");

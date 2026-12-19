@@ -21,6 +21,7 @@ nikke-coin-rush-rust/
 │   ├── capture.rs     # Window selection, D3D11 frames and timestamps
 │   ├── space.rs       # Focused Space events
 │   ├── recording.rs   # Recording format, reader and writer
+│   ├── recording/     # RUSH0003 delta codec
 │   ├── vision.rs      # Rust interface to the CUDA detector
 │   ├── tracking.rs    # Track associations and frame velocities
 │   ├── view.rs        # Preview and annotated video interface
@@ -99,18 +100,55 @@ Live p99 measures callback entry through readback and tracking, including
 pixel readback when requested. Replay p99 measures the first CUDA pass,
 including upload, readback and sorting. Both exclude warm-up, drawing,
 encoding, Windows frame delivery, background writes and game reaction.
-A bounded writer queue drops recording packets if storage falls behind.
 
-New `RUSH0002` files store source and analysis dimensions, frame times,
-Space state and events, the legacy platform edge, and independent lossless
-LZ4 blocks. If a recording frame drops, its events carry forward to
-the next saved frame. Allow recording to finish so the writer can close
-the file.
+Manual capture and the full live archive each use a dedicated CPU worker
+with room for six queued frames. The worker reuses the previous image,
+scratch buffers and Zstandard context. Manual capture drops packets on
+overflow and carries their Space events to the next saved frame. In play,
+the annotation worker waits for archive capacity. If the capture queue
+fills, play stops and reports an incomplete export. The capture callback
+never waits for compression. Let the workers drain before closing the program.
+
+New recordings and clips use `RUSH0003`. The [reader](../src/recording.rs)
+also accepts independent LZ4 blocks from `RUSH0001` and `RUSH0002`.
+Version 3 retains the version 2 dimensions, timestamps, Space state and
+events, and platform edge. The little-endian payload length includes
+one tag byte. Zero still ends the recording. A migrated version 1 file
+has an optional eight-byte `POLL0001` marker after the zero terminator.
+It retains the old distinction between an undetected press and a confirmed
+release. Its records still have the version 3 event count.
+
+| Tag | Image payload |
+| --- | --- |
+| `K` | Frame 0 and every 60th frame use a zero reference. |
+| `D` | Changed pixels use the preceding image as the reference. |
+| `R` | The previous image repeats. The tag is the entire payload. |
+
+For `K` and `D`, the [codec](../src/recording/delta.rs) subtracts the reference
+RGBA bytes modulo 256 and stores four planes in order, ΔG, ΔR − ΔG,
+ΔB − ΔG and ΔA. Each block is compressed with Zstandard level 1 and a
+checksum. Repeated images keep separate timestamps and inputs. When
+skipping frames, replay keeps only file offsets and lengths for the
+current group, so selecting a single image decodes at most 60 frames.
 
 ## Local recordings
 
 The full suite uses the four recordings below and the live fixtures listed here.
 All recordings stay local and are excluded from Git.
+
+The CPU recording regression needs
+`recordings/live-23/run-04/frames.rush` in either version 2 or version 3
+and about 5 GB of temporary space.
+It feeds all 10,603 frames through the archive worker, checks every
+decoded RGBA byte and sample against the original, checks selected frames,
+and removes the temporary archive on success. The original 13.38 GB
+recording took 4.90 GB with version 3.
+
+```powershell
+cargo test --release --locked --lib live_23_run_04_lossless_replay -- --ignored --nocapture
+```
+
+The full suite includes the recording regression and the gameplay tests.
 
 ```powershell
 cargo test --release --locked -- --include-ignored

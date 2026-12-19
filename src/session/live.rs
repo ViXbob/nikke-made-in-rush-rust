@@ -1,24 +1,19 @@
-//! Capture pacing, input sampling, preview and the recording worker.
-use std::io::BufWriter;
+//! Capture pacing, input sampling and preview.
 use std::path::PathBuf;
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    mpsc::{self, TrySendError},
-};
-use std::thread;
+use std::sync::{Arc, Mutex, OnceLock, mpsc::TrySendError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
 use clap::Args;
 
 use crate::capture;
-use crate::recording::{self, Format, Packet, Recorder, Sample};
+use crate::recording::{Format, Packet, Sample};
 use crate::space::Reader;
 use crate::tracking::Tracker;
 use crate::view::{self, Info, PreviewFrame};
 use crate::vision::{Detector, Edge, Input, Size};
 
-use super::{KeyStats, p99};
+use super::{archive::Archive, p99};
 
 #[derive(Args)]
 pub struct CaptureOptions {
@@ -127,27 +122,6 @@ impl Stats {
     }
 }
 
-fn write_recording(path: PathBuf, packets: mpsc::Receiver<Packet>) -> Result<()> {
-    let Ok(first) = packets.recv() else {
-        return Ok(());
-    };
-    let mut keys = KeyStats::default();
-    keys.observe(&first.sample);
-    let file = recording::create_output(&path)?;
-    let mut writer = Recorder::new(BufWriter::new(file), first.format)?;
-    writer.append(&first)?;
-    let mut count = 1;
-    for packet in packets {
-        keys.observe(&packet.sample);
-        writer.append(&packet)?;
-        count += 1;
-    }
-    writer.finish()?;
-    println!("Saved {count} frames to {}", path.display());
-    keys.report(false);
-    Ok(())
-}
-
 pub fn run(options: CaptureOptions) -> Result<()> {
     let window = capture::game_window()?;
     let duration = Duration::from_secs(options.seconds.into());
@@ -159,8 +133,8 @@ pub fn run(options: CaptureOptions) -> Result<()> {
         if !options.video_only {
             input = Some(Reader::new(window)?);
         }
-        let (tx, rx) = mpsc::sync_channel(6);
-        worker = Some(thread::spawn(move || write_recording(path, rx)));
+        let (tx, archive) = Archive::start::<Packet>(path)?;
+        worker = Some(archive);
         sender = Some(tx);
     }
     let stats = Arc::new(Mutex::new(Stats::default()));
@@ -325,10 +299,8 @@ pub fn run(options: CaptureOptions) -> Result<()> {
             .join()
             .map_err(|_| anyhow::anyhow!("preview worker panicked"))??;
     }
-    if let Some(handle) = worker {
-        handle
-            .join()
-            .map_err(|_| anyhow::anyhow!("recording worker panicked"))??;
+    if let Some(archive) = worker {
+        archive.finish()?;
     }
     outcome?;
     let stats = std::mem::take(&mut *stats.lock().unwrap());
