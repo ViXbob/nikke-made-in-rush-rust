@@ -19,10 +19,10 @@ cargo test --release --locked
 
 The default suite needs CUDA and runs with NIKKE closed. With the four
 manual recordings and [live fixtures](docs/DEVELOPMENT.md#local-recordings)
-from runs 10, 12, 13, 16, 17, 18, 19, 21, 22, 23, 24, 25 and 26, run
+from runs 10, 12, 13, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26 and 27, run
 `cargo test --release --locked -- --include-ignored`.
 For just the four manual recordings, append
-`--skip control::transfer_tests:: --skip live_23_run_04_lossless_replay`.
+`--skip control::transfer_tests:: --skip control::phase55_tests:: --skip live_23_run_04_lossless_replay`.
 
 ## Implementation
 
@@ -41,7 +41,7 @@ For just the four manual recordings, append
 
 - Before every commit, check for regressions on both recorded runs and
   the latest live data. Require a verified live score above the previous
-  committed best (currently 576,695). Keep changes uncommitted if either
+  committed best (currently 589,045). Keep changes uncommitted if either
   check fails. Only start live play when requested.
 - Test [automatic play](docs/PLAY.md) on both recordings first. Keep
   `src/control/` independent of manual key data and Windows input.

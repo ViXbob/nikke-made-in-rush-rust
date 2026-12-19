@@ -1,9 +1,13 @@
 //! Causal Space policy shared by replay, live preview and live control.
 //! Recorded key transitions are never inputs to this module.
+mod belief;
 mod history;
 mod planner;
 mod route;
 
+#[cfg(test)]
+#[path = "../../tests/unit/phase55.rs"]
+mod phase55_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/control.rs"]
 mod tests;
@@ -17,6 +21,27 @@ use route::{Landing, next_anchor, project, takeoff, transfer_ready};
 
 pub(crate) const STALE_US: u64 = 100_000;
 const MAX_SWING_HOLD: f64 = 0.820;
+
+/// Separate switches support paired replay and single-feature ablation.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Policy {
+    pub tracking: bool,
+    pub timing: bool,
+    pub shadow: bool,
+}
+
+impl Policy {
+    pub fn predictive(enabled: bool) -> Self {
+        Self {
+            tracking: enabled,
+            timing: enabled,
+            shadow: false,
+        }
+    }
+    fn active(self) -> bool {
+        self.tracking || self.timing || self.shadow
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -60,6 +85,10 @@ pub(crate) struct Decision {
     pub anchor: Option<i32>,
     pub landing: Option<(i32, bool)>,
     pub plan: Option<planner::Plan>,
+    pub evidence: belief::Estimate,
+    pub comparison: planner::window::Comparison,
+    pub deadline: Option<f64>,
+    pub timing_us: [u64; 3],
 }
 
 impl Decision {
@@ -166,6 +195,10 @@ impl Swing {
 
 #[derive(Default)]
 struct Flight {
+    evidence: belief::Estimate,
+    // Keep the reference time used to fit the swing, even when we
+    // must wait another tick for a distinct confirmation measurement.
+    fit_sample: Option<Frame>,
     launch: Option<f64>,
     laser_jump: bool,
     airborne: bool,
@@ -178,6 +211,8 @@ struct Flight {
 
 #[derive(Default)]
 pub(crate) struct Controller {
+    policy: Policy,
+    belief: belief::Belief,
     scroll: Scroll,
     history: history::History,
     previous: Option<(u64, u64)>,
@@ -193,7 +228,32 @@ pub(crate) fn fresh(capture: u64, now: u64) -> bool {
 }
 
 impl Controller {
+    pub fn new(policy: Policy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+
     pub fn step(&mut self, scene: &Scene, capture: u64, observed: u64, focused: bool) -> Decision {
+        let mut decision = self.decide(scene, capture, observed, focused);
+        decision.evidence.policy = self.policy;
+        decision.deadline = self.flight.held.map(|(action, start)| {
+            start
+                + if action == Action::Jump {
+                    0.1
+                } else if let Some(s) = self.flight.swing.as_ref() {
+                    s.hold_time(start, decision.rush)
+                } else if self.flight.healing_transfer {
+                    0.135
+                } else {
+                    0.260
+                }
+        });
+        decision
+    }
+
+    fn decide(&mut self, scene: &Scene, capture: u64, observed: u64, focused: bool) -> Decision {
         let stale = !fresh(capture, observed)
             || self
                 .previous
@@ -215,6 +275,25 @@ impl Controller {
             self.history.reset_pose();
         }
         let estimate = self.history.observe(&mut frame, shield);
+        let evidence = if self.policy.active()
+            && !stale
+            && frame.active
+            && scene.overflow == 0
+            && scene.total_score < 0
+        {
+            let sigma = self.scroll.residual(frame.motion.speed.unwrap_or(0.));
+            self.belief
+                .observe(scene, &mut frame, &self.flight, sigma, self.policy)
+        } else {
+            belief::Estimate::default()
+        };
+        self.flight.evidence = evidence;
+        if evidence.policy.tracking
+            && evidence.exit
+            && let Some(s) = &mut self.flight.swing
+        {
+            s.hook_at_edge = true;
+        }
         self.still = if frame.motion.step == Some(0) {
             self.still + 1
         } else {
@@ -231,6 +310,10 @@ impl Controller {
             anchor: next_anchor(scene),
             landing: None,
             plan: None,
+            evidence,
+            comparison: Default::default(),
+            deadline: None,
+            timing_us: [0; 3],
         };
         let hazards = self.history.hazards(scene, frame);
         let scene = hazards.as_ref().unwrap_or(scene);
@@ -241,6 +324,13 @@ impl Controller {
         // After a close shot keep tracking its lamp past firing range.
         if frame.hook.is_none() && out.anchor.is_some() {
             self.recent[2].anchor = out.anchor;
+        }
+        if self.policy.tracking && self.flight.swing.is_none() {
+            if frame.hook.is_none_or(|(_, y)| y.abs_diff(288) > 2) {
+                self.flight.fit_sample = None;
+            } else if physics::attached(&self.recent) {
+                self.flight.fit_sample.get_or_insert(frame);
+            }
         }
         // A missed pose resets Flight. Re-arm a Rush jump only after
         // seeing Ade leave the floor, or on the next Rush.
@@ -293,6 +383,22 @@ impl Controller {
                 && route::rush_lane(scene)
             {
                 return self.flight.jump_tap(out, start);
+            }
+            if evidence.policy.tracking
+                && self.flight.healing_transfer
+                && evidence.projectile
+                && let Some((Action::Transfer, start)) = self.flight.held
+                && frame.hook.is_some_and(|(_, y)| y < 238)
+            {
+                out.comparison =
+                    planner::window::projectile(scene, frame, evidence, frame.t - start);
+                if out.comparison.advance
+                    && self.flight.airborne
+                    && self.flight.swing.is_none()
+                    && Flight::healing_trace(scene, &self.recent).is_some()
+                {
+                    return out.set(State::Grappling, Action::Hold, "pending-transfer");
+                }
             }
             if let Some(reason) = self.flight.occluded_hold(scene, &self.recent) {
                 return out.set(State::Grappling, Action::Hold, reason);
@@ -357,6 +463,7 @@ impl Controller {
             // expires old samples itself. Require a fresh pose after every loss.
             if reason != "lost-player" {
                 self.scroll = Scroll::default();
+                self.belief = belief::Belief::default();
                 self.history = history::History::default();
                 self.still = 0;
             }
@@ -370,13 +477,30 @@ impl Controller {
 }
 
 impl Flight {
+    fn attached(&self, recent: &[Frame; 3]) -> bool {
+        if self.evidence.policy.tracking {
+            self.evidence.latch
+        } else {
+            physics::attached(recent)
+        }
+    }
     fn latch(&mut self, f: Frame) {
         self.airborne = true;
+        let origin = self
+            .fit_sample
+            .take()
+            .filter(|a| {
+                f.t - a.t <= 0.080
+                    && a.hook
+                        .zip(f.hook)
+                        .is_some_and(|(u, v)| (0..=55).contains(&(u.0 - v.0)))
+            })
+            .unwrap_or(f);
         self.swing = Some(Swing {
-            confirmed: f.t,
-            prediction: f
+            confirmed: origin.t,
+            prediction: origin
                 .hook
-                .zip(f.motion.speed)
+                .zip(origin.motion.speed)
                 .and_then(|((x, _), v)| physics::trajectory(v, Some(x))),
             highest: f.face.map(|p| p.1),
             hook_at_edge: false,
@@ -491,7 +615,7 @@ impl Flight {
             if !self.airborne || Self::hook_timeout(held, recent) {
                 return None;
             }
-            let attached = physics::attached(recent);
+            let attached = self.attached(recent);
             if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
                 return Some("pending-grapple");
             }
@@ -531,7 +655,19 @@ impl Flight {
             }
         }
         let swing = self.swing.as_mut()?;
-        if swing.apex_flash(scene, recent, start) {
+        // A newly visible cross can overlap the last real foot. Treat the
+        // observation as a pose at the transition, retaining the raw cross
+        // for the independent three-sample descent.
+        let mut apex = *recent;
+        if self.evidence.policy.tracking
+            && let (Some((_, foot)), Some(y), Some(now)) = (b.feet, b.healing_y, f.healing_y)
+            && b.face.is_some()
+            && foot.abs_diff(y) <= 30
+            && (0..=35).contains(&(y - now))
+        {
+            apex[1].healing_y = None;
+        }
+        if swing.apex_flash(scene, &apex, start) {
             swing.following_heal = true;
             return Some("healing-swing");
         }
@@ -701,6 +837,7 @@ impl Flight {
             out.set(State::Jumping, action, why)
         } else {
             self.attempted = true;
+            self.fit_sample = None;
             self.swing = None;
             out.set(State::Grappling, action, why)
         }
@@ -747,10 +884,7 @@ impl Flight {
         }
         // After an occlusion a low latch can reappear at floor height over
         // a gap. Three settled hook samples restore the swing, never a hold.
-        if (self.airborne || f.support.is_none())
-            && self.swing.is_none()
-            && physics::attached(recent)
-        {
+        if (self.airborne || f.support.is_none()) && self.swing.is_none() && self.attached(recent) {
             self.latch(f);
         }
 
@@ -880,7 +1014,13 @@ impl Flight {
                 let closing = new_pose
                     && ((!healing && planner::closing_transfer(scene, recent, x, v))
                         || planner::closing_transfer(scene, &swing.descent, x, v));
-                let shot = (aligned || closing).then_some(Action::Transfer);
+                // Consider a legal immediate shot before applying the
+                // nominal range gate. Waiting may skip the entire window.
+                if new_pose && out.evidence.policy.active() {
+                    out.comparison = planner::window::evaluate(scene, &swing.descent, out, x, v);
+                }
+                let advance = out.evidence.policy.timing && out.comparison.advance;
+                let shot = (aligned || closing || advance).then_some(Action::Transfer);
                 if swing.prediction.is_some() && !healing {
                     out.plan = planner::airborne(
                         scene,
@@ -897,6 +1037,8 @@ impl Flight {
                         "healing-transfer"
                     } else if closing {
                         "closing-transfer"
+                    } else if advance && !aligned {
+                        "window-transfer"
                     } else {
                         "next-chandelier"
                     };

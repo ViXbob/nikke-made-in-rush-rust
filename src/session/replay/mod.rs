@@ -19,6 +19,15 @@ use crate::vision::{Detector, Input, kind};
 #[derive(Args)]
 pub struct ReplayOptions {
     file: PathBuf,
+    /// Use the Phase 5.5 policy for decision replay.
+    #[arg(long, requires = "decisions")]
+    phase55: bool,
+    /// Original frames.csv for a live archive. Verify both clocks and read only focus.
+    #[arg(long, requires = "decisions", value_name = "CSV")]
+    focus_log: Option<PathBuf>,
+    /// Save beliefs and risks. With --phase55 also compare a Phase 5 shadow controller.
+    #[arg(long, requires = "decisions", value_name = "CSV")]
+    diagnostics: Option<PathBuf>,
     /// Read only this zero-based frame.
     #[arg(long, conflicts_with_all = ["step", "realtime"])]
     frame: Option<usize>,
@@ -88,7 +97,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
     let mut decisions = options
         .decisions
         .as_deref()
-        .map(|path| decisions::Decisions::open(path, size))
+        .map(|path| decisions::Decisions::open(path, size, &options))
         .transpose()?;
     let mut index = 0;
     let mut keys = KeyStats::default();

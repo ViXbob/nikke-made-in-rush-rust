@@ -103,6 +103,22 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
 }
 
 impl Scroll {
+    /// Pixel error about the nearest whole tick. An image repeat carries
+    /// timing information but is not a new sample of translation error.
+    pub(crate) fn residual(&self, speed: f64) -> f64 {
+        let tick = speed / 60.;
+        let mut sum = 0.;
+        let mut n = 0;
+        for &(_, _, dx) in self.history.iter().rev().take(24) {
+            if dx > 0 && tick > 0. {
+                let error = f64::from(dx) - tick * (f64::from(dx) / tick).round().max(1.);
+                sum += error.clamp(-4., 4.).powi(2);
+                n += 1;
+            }
+        }
+        ((sum + 4.) / f64::from(n + 1)).sqrt().max(0.5)
+    }
+
     /// Causal estimate over the trailing 600 ms. Keep unsmoothed steps
     /// separately so a landing can be checked against later image motion.
     pub fn update(&mut self, marks: &[Mark], time: f64) -> Motion {

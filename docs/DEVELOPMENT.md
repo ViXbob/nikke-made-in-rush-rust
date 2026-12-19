@@ -133,6 +133,20 @@ current group, so selecting a single image decodes at most 60 frames.
 
 ## Local recordings
 
+The Phase 5.5 fixture uses the five `recordings/live-27/run-XX/`
+directories with their original `frames.rush` and `frames.csv` files.
+It checks the mixed healing pose, projectile above the chandelier, a
+clipped hook, red HP, triple rabbits and the missed transfer windows.
+Run it offline with the CUDA release build.
+
+```powershell
+cargo test --release --locked --lib phase55_live27_regressions -- --ignored
+```
+
+Use the [diagnostic replay](PLAY.md#phase-55-replay-and-diagnostics)
+to compare policies on a full run. Clip-only replays lack the approach
+history. Check all available automated histories before live testing.
+
 The full suite uses the four recordings below and the live fixtures listed here.
 All recordings stay local and are excluded from Git.
 

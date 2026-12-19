@@ -62,3 +62,77 @@ pub(super) fn write_objects(
     }
     Ok(())
 }
+
+pub(super) const DIAGNOSTICS: &str = concat!(
+    "frame,capture_us,observed_us,capture_age_us,detect_sync_us,policy_us,gate_us,action,reason,old_action,old_reason,deadline_us,",
+    "progress,p_repeat,p_one,p_two,p_many,scroll_sigma,ground,jump,swing,released,descending,estimated_feet,age_ms,spread,",
+    "hook,latch,edge_exit,hp_lower,blink,matched,missing,lamp_id,ambiguous,projectile,choice,scenarios,supported,advance,",
+    "now_risk,wait_risk,now_loss,wait_loss,now_value,wait_value"
+);
+
+pub(super) fn write_diagnostics(
+    out: &mut impl Write,
+    index: usize,
+    capture: u64,
+    observed: u64,
+    d: &crate::control::Decision,
+    old: Option<&crate::control::Decision>,
+) -> Result<()> {
+    let [gpu, policy, gate] = d.timing_us;
+    let age = i128::from(observed) - i128::from(capture);
+    write!(
+        out,
+        "{index},{capture},{observed},{age},{gpu},{policy},{gate},{:?},{},",
+        d.action, d.reason
+    )?;
+    if let Some(p) = old {
+        write!(out, "{:?},{},", p.action, p.reason)?;
+    } else {
+        write!(out, ",,")?;
+    }
+    let e = d.evidence;
+    let num = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or_default();
+    write!(
+        out,
+        "{},{},",
+        num(d.deadline.map(|v| (v * 1e6).round() as i64)),
+        num(e.progress.map(i64::from))
+    )?;
+    for x in e.cadence.into_iter().chain([e.sigma]).chain(e.modes) {
+        write!(out, "{x:.6},")?;
+    }
+    write!(
+        out,
+        "{},{},{:.2},{:.2},{:?},{},{},{},{},{},{},{},{},{},",
+        e.descending,
+        num(e.height.map(|y| y.round() as i64)),
+        e.age * 1e3,
+        e.spread,
+        e.hook,
+        e.latch,
+        e.exit,
+        num(e.hp.map(i64::from)),
+        e.blink,
+        e.matches,
+        e.missing,
+        num(e.target.map(i64::from)),
+        e.ambiguous,
+        e.projectile
+    )?;
+    let c = d.comparison;
+    writeln!(
+        out,
+        "{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.4},{:.4}",
+        c.reason,
+        c.scenarios,
+        c.supported,
+        c.advance,
+        c.now.fatal,
+        c.wait.fatal,
+        c.now.lost,
+        c.wait.lost,
+        c.now.value,
+        c.wait.value
+    )?;
+    Ok(())
+}

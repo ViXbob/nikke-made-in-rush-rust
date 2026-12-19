@@ -295,12 +295,17 @@ fn orange_hp_is_left_aligned_and_distinct_from_rush() -> Result<()> {
         (146, [254, 121, 0, 255], 50),
         (124, [254, 121, 0, 255], 42),
         (12, [254, 121, 0, 255], 4),
+        (41, [255, 0, 0, 255], 14),
+        (37, [255, 0, 0, 255], 13),
+        (0, [255, 0, 0, 255], 0),
         (279, [105, 168, 254, 255], -1),
     ] {
-        let bar = &mut pixels[4 * (960 * 108 + 334)..][..292 * 4];
-        bar.fill(0);
-        bar.as_chunks_mut::<4>().0[..width].fill(color);
-        bar[287 * 4..][..4].copy_from_slice(&[254, 121, 0, 255]);
+        for y in 106..=110 {
+            let bar = &mut pixels[4 * (960 * y + 334)..][..292 * 4];
+            bar.fill(0);
+            bar.as_chunks_mut::<4>().0[..width].fill(color);
+            bar[287 * 4..][..4].copy_from_slice(&[254, 121, 0, 255]);
+        }
         let s = gpu.detect(Input::Replay(&pixels), None)?;
         assert_eq!((s.hp, s.rush), (hp, if hp < 0 { 100 } else { -1 }));
     }
@@ -368,10 +373,12 @@ fn healing_marks_need_two_crosses_and_do_not_supply_a_face_or_feet() -> Result<(
         pixels[4 * (y * 960 + x)..][..4].fill(255);
     }
     pixels[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
-    pixels[4 * (108 * 960 + 334)..][..146 * 4]
-        .as_chunks_mut::<4>()
-        .0
-        .fill([0, 132, 254, 255]);
+    for y in 106..=110 {
+        pixels[4 * (y * 960 + 334)..][..146 * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([0, 132, 254, 255]);
+    }
     // Use a neutral background so no incidental black pixels count as ink.
     for row in &mut pixels.as_chunks_mut::<{ 960 * 4 }>().0[320..490] {
         row[214 * 4..357 * 4].fill(90);
@@ -550,5 +557,33 @@ fn synthetic_cuda_components_and_terrain() -> Result<()> {
     span(&scene, FLOOR, 209, 420);
     span(&scene, GAP, 420, 610);
     span(&scene, FLOOR, 610, 751);
+    Ok(())
+}
+
+#[test]
+fn health_needs_connected_fill_and_hook_rejects_upper_band_clutter() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut p = vec![0; SIZE.bytes()];
+    for (x, y) in [(484, 53), (565, 53), (464, 45)] {
+        p[4 * (y * 960 + x)..][..4].fill(255);
+    }
+    p[4 * (53 * 960 + 425)..][..4].copy_from_slice(&[205, 168, 52, 255]);
+    let mut line = |y: usize, start: usize, end: usize, color: [u8; 4]| {
+        p.as_chunks_mut::<4>().0[960 * y + start..960 * y + end].fill(color);
+    };
+    for y in 106..=110 {
+        line(y, 370, 415, [255, 0, 0, 255]);
+    }
+    line(108, 334, 370, [255, 0, 0, 255]);
+    for y in 196..222 {
+        line(y, 478, 506, [60, 63, 107, 255]);
+    }
+    let empty = gpu.detect(Input::Replay(&p), None)?;
+    assert!(empty.find(HOOK).is_none());
+    assert_ne!(empty.hp, 14);
+    for y in 106..=110 {
+        p.as_chunks_mut::<4>().0[960 * y + 334..960 * y + 626].fill([150, 150, 150, 255]);
+    }
+    assert_eq!(gpu.detect(Input::Replay(&p), None)?.hp, -1);
     Ok(())
 }

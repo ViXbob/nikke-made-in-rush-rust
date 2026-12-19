@@ -1,0 +1,482 @@
+//! Causal state for the opt-in planner. Timestamps are in observation
+//! seconds. Repeated measurements cannot renew an estimate or a latch.
+mod objects;
+
+use super::{Action, Flight, Policy, next_anchor};
+use crate::physics::{self, Frame};
+use crate::vision::{Scene, kind::*};
+use objects::{Objects, missed};
+
+#[cfg(test)]
+#[path = "../../tests/unit/belief.rs"]
+mod tests;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Hook {
+    #[default]
+    Idle,
+    Flying,
+    Settling,
+    Confirmed,
+    Gone,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Estimate {
+    pub policy: Policy,
+    pub progress: Option<u8>,
+    pub cadence: [f64; 4],
+    pub sigma: f64,
+    pub modes: [f64; 4],
+    pub descending: bool,
+    pub height: Option<f64>,
+    pub age: f64,
+    pub spread: f64,
+    pub hook: Hook,
+    pub latch: bool,
+    pub exit: bool,
+    pub hp: Option<i32>,
+    pub blink: bool,
+    pub matches: usize,
+    pub missing: usize,
+    pub target: Option<u32>,
+    pub ambiguous: bool,
+    pub projectile: bool,
+}
+
+// A scalar position/velocity filter with a symmetric 2x2 covariance.
+// For Ade the coordinates are residuals about the current fitted curve.
+#[derive(Default, Clone, Copy)]
+struct Axis {
+    t: f64,
+    x: f64,
+    v: f64,
+    xx: f64,
+    xv: f64,
+    vv: f64,
+}
+
+impl Axis {
+    fn at(self, t: f64, process: f64) -> Self {
+        let dt = (t - self.t).max(0.);
+        Self {
+            t,
+            x: self.x + self.v * dt,
+            v: self.v,
+            xx: self.xx + dt * (2. * self.xv + dt * self.vv) + process * dt,
+            xv: self.xv + dt * self.vv,
+            vv: self.vv + dt * process * 3600.,
+        }
+    }
+
+    fn measure(&mut self, t: f64, x: f64, noise: f64, process: f64) {
+        if self.xx == 0. || t - self.t > 0.1 || t <= self.t {
+            *self = Self {
+                t,
+                x,
+                xx: noise,
+                vv: 1_000_000.,
+                ..Self::default()
+            };
+            return;
+        }
+        let p = self.at(t, process);
+        let residual = x - p.x;
+        let innovation = p.xx + noise;
+        if residual.abs() > 5. * innovation.sqrt() + 24. {
+            *self = Self {
+                t,
+                x,
+                xx: noise,
+                vv: 1_000_000.,
+                ..Self::default()
+            };
+            return;
+        }
+        let k = p.xx / innovation;
+        let gain = p.xv / innovation;
+        *self = Self {
+            t,
+            x: p.x + k * residual,
+            v: p.v + gain * residual,
+            xx: (1. - k) * p.xx,
+            xv: (1. - k) * p.xv,
+            vv: (p.vv - gain * p.xv).max(1.),
+        };
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Belief {
+    objects: Objects,
+    previous: Option<Frame>,
+    distinct: Option<Frame>,
+    hooks: [Frame; 3],
+    horizontal: Axis,
+    vertical: Axis,
+    pose: Axis,
+    curve: u8,
+    cross_offset: Option<f64>,
+    hp: Option<(i32, f64)>,
+    damage_until: f64,
+    modes: [f64; 4],
+    existence: f64,
+    cadence: [f64; 4],
+    target: Option<u32>,
+    hook: Hook,
+}
+
+fn normalize(p: [f64; 4]) -> [f64; 4] {
+    let s = p.iter().sum::<f64>();
+    if s > 0. { p.map(|v| v / s) } else { [0.25; 4] }
+}
+
+// Distinct observations can be two ticks apart on both sides of a
+// latch. Enforce the speed bound per leg and verify relative motion
+// against the same lamp for spans outside the ordinary fit.
+fn settled(series: &[Frame; 3]) -> bool {
+    if physics::attached(series) {
+        return true;
+    }
+    let [a, _, f] = *series;
+    if !a.hook_in_range() || f.t - a.t > 0.080 {
+        return false;
+    }
+    series.windows(2).all(|pair| {
+        let [p, q] = [pair[0], pair[1]];
+        let (Some((x, y)), Some((u, v)), Some(l), Some(m)) = (p.hook, q.hook, p.anchor, q.anchor)
+        else {
+            return false;
+        };
+        p.active
+            && q.active
+            && (4..=55).contains(&(x - u))
+            && (4..=55).contains(&(l - m))
+            && (x - u).abs_diff(l - m) <= 5
+            && x.abs_diff(l) <= 75
+            && u.abs_diff(m) <= 75
+            && y.abs_diff(288) <= 2
+            && v.abs_diff(288) <= 2
+    })
+}
+
+impl Belief {
+    fn health(&mut self, scene: &Scene, t: f64, repeat: bool) -> Option<i32> {
+        if scene.hp >= 0 && scene.rush < 0 && !repeat {
+            if let Some((prev, seen)) = self.hp
+                && t - seen <= 0.080
+                && scene.hp > 0
+                && prev - scene.hp >= 5
+            {
+                self.damage_until = t + 2.;
+            }
+            self.hp = Some((scene.hp, t));
+        }
+        let (hp, seen) = self.hp?;
+        let age = t - seen;
+        // Do not restore full health when the HUD is missing. Past a
+        // brief dropout report uncertainty instead of a stale reading.
+        (age <= 0.25).then_some((hp - (age * 2.).ceil() as i32).max(0))
+    }
+
+    fn cadence(&mut self, f: Frame, dx: Option<i32>, sigma: f64) -> Option<u8> {
+        let speed = f.motion.speed?;
+        if !(400.0..=1150.0).contains(&speed) {
+            return None;
+        }
+        let tick = speed / 60.;
+        let ticks = |z: i32| (f64::from(z) / tick).round().clamp(0., 3.) as usize;
+        let a = f.motion.step.map(ticks);
+        let b = dx.map(ticks);
+        let measurement = match (a, b) {
+            (Some(a), Some(b)) if a != b => {
+                // Keep conflicting observations as partial evidence.
+                self.cadence[a] += 0.25;
+                self.cadence[b] += 0.25;
+                return None;
+            }
+            _ => b.or(a)?,
+        };
+        self.cadence[measurement] += if b.is_some() { 1. } else { 1. / (1. + sigma) };
+        Some(measurement as u8)
+    }
+
+    fn weights(&self, fast: bool) -> [f64; 4] {
+        // Same-track non-Rush observations in live-23 through live-25.
+        let prior = if fast {
+            [502., 2306., 327., 1.]
+        } else {
+            [1629., 7498., 1577., 64.]
+        };
+        let p = normalize(prior);
+        normalize(std::array::from_fn(|i| 16. * p[i] + self.cadence[i]))
+    }
+
+    fn observe_hook(
+        &mut self,
+        scene: &Scene,
+        f: &mut Frame,
+        flight: &Flight,
+        apply: bool,
+    ) -> (bool, bool, bool) {
+        let shot = flight
+            .held
+            .filter(|(a, _)| matches!(a, Action::Grapple | Action::Transfer));
+        let age = shot.map(|(_, t)| f.t - t);
+        let last = self.hooks[2];
+        let mut best = None;
+        let mut projectile = false;
+        for m in scene.objects().iter().filter(|m| m.kind == HOOK) {
+            let (x, y) = m.center();
+            let mut cost = 0;
+            let mut rising = false;
+            if let Some((u, v)) = last.hook {
+                let elapsed = f.t - last.t;
+                rising = age.is_some_and(|a| a <= 0.100)
+                    && elapsed <= 0.055
+                    && (1..=80).contains(&(x - u))
+                    && (1..=55).contains(&(v - y))
+                    && f.anchor.is_some_and(|lamp| x < lamp)
+                    && ((x - u) * 27 - (v - y) * 38).abs() <= 500;
+                let px = self.horizontal.at(f.t, 1800.);
+                let py = self.vertical.at(f.t, 1000.);
+                cost = (f64::from(x) - px.x).abs() as i32 + (f64::from(y) - py.x).abs() as i32;
+                // A repeat may keep an observed shot alive for its original
+                // deadline. It must never count as another rising sample.
+                let repeated = (x, y) == (u, v)
+                    && self.hook == Hook::Flying
+                    && age.is_some_and(|a| a <= 0.100)
+                    && elapsed <= 0.05
+                    && f.anchor == last.anchor
+                    && f.healing_y == last.healing_y;
+                if y < 238 && !repeated && (!rising || cost > 100) {
+                    continue;
+                }
+            } else if y < 238 {
+                continue;
+            }
+            if x >= 330 && y.abs_diff(288) <= 2 && f.anchor.is_some_and(|u| u.abs_diff(x) <= 75) {
+                cost /= 2;
+            }
+            if best.is_none_or(|(score, _)| cost < score) {
+                best = Some((cost, (x, y)));
+                projectile = rising;
+            }
+        }
+        if apply {
+            f.hook = best.map(|(_, p)| p);
+        }
+        let mut exit = false;
+        let mut latch = false;
+        if let Some((x, y)) = f.hook {
+            if last.hook != f.hook {
+                self.horizontal.measure(f.t, x.into(), 4., 1800.);
+                self.vertical.measure(f.t, y.into(), 4., 1000.);
+                self.hooks.rotate_left(1);
+                self.hooks[2] = *f;
+                latch = settled(&self.hooks);
+                self.hook =
+                    if latch || (flight.swing.is_some() && physics::tracking_hook(&self.hooks)) {
+                        Hook::Confirmed
+                    } else if y.abs_diff(288) <= 2 {
+                        Hook::Settling
+                    } else {
+                        Hook::Flying
+                    };
+            } else if f.t - last.t <= 0.050 && age.is_some_and(|a| a <= 0.100) {
+                projectile = self.hook == Hook::Flying;
+            }
+        } else {
+            if let (Some((x, y)), Some(lamp), Some(next)) = (last.hook, last.anchor, f.anchor) {
+                let dx = lamp - next;
+                // Component is about 28 px wide. Projecting its center
+                // outside the viewport leaves too few columns to detect.
+                exit = flight.swing.is_some()
+                    && physics::tracking_hook(&self.hooks)
+                    && f.t - last.t <= 0.065
+                    && (1..=55).contains(&dx)
+                    && y.abs_diff(288) <= 2
+                    && x.abs_diff(lamp) <= 75
+                    && x - dx <= 210;
+            }
+            self.hook = if shot.is_some() && age.is_some_and(|v| v <= 0.060) {
+                Hook::Flying
+            } else if last.hook.is_some() || flight.swing.is_some() {
+                Hook::Gone
+            } else {
+                Hook::Idle
+            };
+            self.hooks = [Frame::default(); 3];
+            self.horizontal = Axis::default();
+            self.vertical = Axis::default();
+        }
+        (latch, exit, projectile)
+    }
+
+    fn curve(f: Frame, flight: &Flight) -> (u8, f64) {
+        if let Some(s) = &flight.swing
+            && let Some((p, _)) = s.prediction
+        {
+            return (2, p.feet_y(f.t - s.confirmed));
+        }
+        if let Some(t) = flight.launch
+            && let Some((p, _)) = f.motion.speed.and_then(|v| physics::trajectory(v, None))
+        {
+            return (1, p.feet_y(f.t - t));
+        }
+        (0, 0.)
+    }
+
+    fn observe_pose(
+        &mut self,
+        f: Frame,
+        flight: &Flight,
+        blink: bool,
+        repeat: bool,
+        latched: bool,
+    ) -> (Option<f64>, f64, f64, bool) {
+        let (curve, model) = Self::curve(f, flight);
+        if self.curve != curve {
+            self.pose = Axis::default();
+            self.curve = curve;
+        }
+        // Choose one height. The crosses, face and feet move together.
+        let feet = f.feet.map(|p| f64::from(p.1));
+        let cross = f.healing_y.map(f64::from);
+        if !repeat
+            && let (Some(a), Some(b)) = (feet, cross)
+            && (a - b).abs() <= 65.
+        {
+            self.cross_offset = Some(
+                self.cross_offset
+                    .map_or(a - b, |k| k * 0.75 + (a - b) * 0.25),
+            );
+        } else if cross.is_none() {
+            self.cross_offset = None;
+        }
+        let measurement = feet
+            .or_else(|| f.face.map(|p| f64::from(p.1 + 35)))
+            .or_else(|| cross.map(|c| c + self.cross_offset.unwrap_or(21.)));
+        if !repeat {
+            if let Some(y) = measurement {
+                let variance = if feet.is_some() {
+                    36.
+                } else if f.face.is_some() {
+                    144.
+                } else {
+                    625.
+                };
+                self.pose.measure(f.t, y - model, variance, 2200.);
+                self.existence = 0.995;
+            } else {
+                self.existence = missed(
+                    self.existence,
+                    if blink || f.hook.is_some() {
+                        0.20
+                    } else {
+                        0.92
+                    },
+                );
+            }
+        }
+        let age = if self.pose.xx > 0. {
+            (f.t - self.pose.t).max(0.)
+        } else {
+            1.
+        };
+        let p = self.pose.at(f.t, 2200.);
+        let y = (age <= 0.080 && self.existence > 0.2).then_some(p.x + model);
+        let descending = self.distinct.is_some_and(|d| match (d.face, f.face) {
+            (Some((_, a)), Some((_, b))) => b > a,
+            _ => d.healing_y.zip(f.healing_y).is_some_and(|(a, b)| b > a),
+        });
+        if !repeat {
+            // State order is ground, jump, swing, released flight.
+            // The control state sets transition priors, never a latch.
+            let mut prior = self.modes.map(|v| v * 0.7 + 0.01);
+            let mode = if flight.swing.is_some() && flight.held.is_none() {
+                3
+            } else if latched || flight.swing.is_some() {
+                2
+            } else if flight.launch.is_some() || flight.airborne {
+                1
+            } else {
+                0
+            };
+            prior[mode] += 0.30;
+            if f.grounded() {
+                prior[0] += 0.75;
+            }
+            let likelihood = if latched {
+                [0., 0.02, 1., 0.01]
+            } else if f.grounded() {
+                [1., 0.08, 0.01, 0.08]
+            } else if measurement.is_some() && f.feet.is_none_or(|p| p.1 < 565) {
+                [0.01, 1., 1., 1.]
+            } else {
+                [1.; 4]
+            };
+            self.modes = normalize(std::array::from_fn(|i| prior[i] * likelihood[i]));
+        }
+        (y, age, p.xx.sqrt(), descending)
+    }
+
+    pub fn observe(
+        &mut self,
+        scene: &Scene,
+        frame: &mut Frame,
+        flight: &Flight,
+        sigma: f64,
+        policy: Policy,
+    ) -> Estimate {
+        let dt = self.previous.map_or(0., |p| frame.t - p.t);
+        let target = next_anchor(scene);
+        let step = frame.motion.step;
+        let world = self.objects.observe(scene, frame.t, step, sigma, target);
+        let progress = self.cadence(*frame, world.dx, sigma);
+        let repeat = self.previous.is_some_and(|p| {
+            p.hook == frame.hook
+                && p.face == frame.face
+                && p.feet == frame.feet
+                && p.healing_y == frame.healing_y
+                && p.anchor == frame.anchor
+                && p.support == frame.support
+                && (progress == Some(0) || step == Some(0))
+        });
+        self.cadence
+            .iter_mut()
+            .for_each(|v| *v *= (-dt.max(0.) / 0.35).exp());
+        let hp = self.health(scene, frame.t, repeat);
+        let blink = frame.t < self.damage_until;
+        let (latch, exit, projectile) = self.observe_hook(scene, frame, flight, policy.tracking);
+        let (height, age, spread, descending) =
+            self.observe_pose(*frame, flight, blink, repeat, latch);
+        let switched = self.target.zip(world.lamp).is_some_and(|(a, b)| a != b);
+        self.target = world.lamp;
+        self.previous = Some(*frame);
+        if !repeat {
+            self.distinct = Some(*frame);
+        }
+        Estimate {
+            policy,
+            progress,
+            cadence: self.weights(frame.motion.speed.is_some_and(|v| v >= 800.)),
+            sigma: sigma.max(world.uncertainty),
+            modes: self.modes,
+            descending,
+            height,
+            age,
+            spread,
+            hook: self.hook,
+            latch,
+            exit,
+            hp,
+            blink,
+            matches: world.matches,
+            missing: world.missing,
+            target: world.lamp,
+            ambiguous: world.alternate.is_some() || switched,
+            projectile,
+        }
+    }
+}

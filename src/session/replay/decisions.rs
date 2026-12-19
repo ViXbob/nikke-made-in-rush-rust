@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
-use crate::control::{Action, Controller, Decision, State};
+use crate::control::{Action, Controller, Decision, Policy, State};
 use crate::physics::{self, Frame, Press};
 use crate::recording::{self, Sample};
 use crate::session::{csv, p99};
@@ -14,6 +14,9 @@ use crate::vision::{Scene, Size};
 
 pub(super) struct Decisions {
     policy: Controller,
+    shadow: Option<Controller>,
+    trace: Option<BufWriter<File>>,
+    focus: Option<Vec<(u64, u64, bool)>>,
     csv: BufWriter<File>,
     frames: Vec<Frame>,
     manual: Vec<Press>,
@@ -27,11 +30,25 @@ pub(super) struct Decisions {
 }
 
 impl Decisions {
-    pub fn open(path: &Path, size: Size) -> Result<Self> {
+    pub fn open(path: &Path, size: Size, options: &super::ReplayOptions) -> Result<Self> {
         ensure!(
             size == physics::REFERENCE,
             "decisions require the calibrated 960 x 740 layout"
         );
+        let focus = options.focus_log.as_deref().map(read_focus).transpose()?;
+        let trace = options
+            .diagnostics
+            .as_deref()
+            .map(|p| csv::create(p, csv::DIAGNOSTICS))
+            .transpose()?;
+        let mut policy = Policy::predictive(options.phase55);
+        policy.shadow = trace.is_some() && !options.phase55;
+        let shadow = (trace.is_some() && options.phase55).then(|| {
+            Controller::new(Policy {
+                shadow: true,
+                ..Policy::default()
+            })
+        });
         let mut csv = BufWriter::new(recording::create_output(path)?);
         writeln!(
             csv,
@@ -39,7 +56,10 @@ impl Decisions {
             csv::PLAN
         )?;
         Ok(Self {
-            policy: Controller::default(),
+            policy: Controller::new(policy),
+            trace,
+            shadow,
+            focus,
             csv,
             frames: Vec::new(),
             manual: Vec::new(),
@@ -55,14 +75,38 @@ impl Decisions {
 
     pub fn observe(&mut self, scene: &Scene, sample: &Sample) -> Result<Decision> {
         let i = self.frames.len();
+        let focused = if let Some(log) = &self.focus {
+            let Some(&(capture, observed, focus)) = log.get(i) else {
+                anyhow::bail!("missing focus row {i}")
+            };
+            ensure!(
+                (capture, observed) == (sample.timestamp_us, sample.observed_us),
+                "recording and focus clocks differ at frame {i}"
+            );
+            focus
+        } else {
+            sample.space.is_some()
+        };
         let start = Instant::now();
-        let d = self.policy.step(
-            scene,
-            sample.timestamp_us,
-            sample.observed_us,
-            sample.space.is_some(),
-        );
-        self.control_us.push(start.elapsed().as_micros() as u64);
+        let mut d = self
+            .policy
+            .step(scene, sample.timestamp_us, sample.observed_us, focused);
+        d.timing_us[1] = start.elapsed().as_micros() as u64;
+        self.control_us.push(d.timing_us[1]);
+        if let Some(log) = &mut self.trace {
+            let prior = self
+                .shadow
+                .as_mut()
+                .map(|p| p.step(scene, sample.timestamp_us, sample.observed_us, focused));
+            csv::write_diagnostics(
+                log,
+                i,
+                sample.timestamp_us,
+                sample.observed_us,
+                &d,
+                prior.as_ref(),
+            )?;
+        }
         if d.action.press() {
             ensure!(!self.held, "duplicate press at frame {i}");
             self.presses.push((
@@ -159,6 +203,12 @@ impl Decisions {
     }
 
     pub fn finish(mut self) -> Result<()> {
+        if let Some(log) = &mut self.trace {
+            log.flush()?;
+        }
+        if let Some(log) = &self.focus {
+            ensure!(log.len() == self.frames.len(), "extra focus rows");
+        }
         self.csv.flush()?;
         println!(
             "Controller p99: {:.3} ms",
@@ -178,6 +228,9 @@ impl Decisions {
             );
         }
         self.check_landings();
+        if self.focus.is_some() {
+            return Ok(());
+        }
         let manual = physics::label(&self.frames, &self.manual);
         let mut comparable = 0;
         let mut releases = 0;
@@ -234,4 +287,35 @@ impl Decisions {
         );
         Ok(())
     }
+}
+
+// Read only identity, time and focus. Live archives intentionally omit Space.
+fn read_focus(path: &Path) -> Result<Vec<(u64, u64, bool)>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut lines = text.lines();
+    ensure!(
+        lines
+            .next()
+            .is_some_and(|s| s.starts_with("frame,capture_us,observed_us,processed_us,focused,")),
+        "invalid live focus header"
+    );
+    lines
+        .enumerate()
+        .map(|(i, row)| {
+            let mut parts = row.split(',');
+            let mut field = || {
+                parts
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing focus column on frame {i}"))
+            };
+            ensure!(
+                field()?.parse::<usize>()? == i,
+                "unexpected frame index {i}"
+            );
+            let c = field()?.parse()?;
+            let t = field()?.parse()?;
+            field()?;
+            Ok((c, t, field()?.parse()?))
+        })
+        .collect()
 }

@@ -399,9 +399,30 @@ fn live_annotations_on_recordings() -> Result<()> {
             fs::remove_file(dir.join(row[0]))?;
         }
         assert_eq!(heals, expected_heals);
+        // Both recordings end with a fall and an empty, visible HP bar.
+        // Zero fragments used to make the HUD reader report Rush here.
+        let (fall, before) = if name == "real-01" {
+            ("5355", "70")
+        } else {
+            ("7893", "36")
+        };
+        let terminal = rows_by_event.clone().find(|r| r[3] == fall).unwrap();
+        assert!(terminal[0].starts_with("damage-"));
+        assert_eq!(&terminal[5..], &[before, "0"]);
+        let mut recording = Replay::open(&dir.join(terminal[0]))?;
+        for _ in 0..terminal[4].parse::<usize>()? {
+            recording.next(None)?.unwrap();
+        }
+        let sample = recording.next(Some(&mut pixels))?.unwrap();
+        assert_eq!(sample.timestamp_us, counts[fall.parse::<usize>()?].0);
+        let scene = detector.detect(Input::Replay(&pixels), None)?;
+        assert_eq!((scene.hp, scene.rush), (0, -1));
+        assert!(scene.find(kind::GAP).is_some());
+        drop(recording);
+        fs::remove_file(dir.join(terminal[0]))?;
         assert_eq!(
             clips.lines().count(),
-            1 + heals.len() + usize::from(hit.is_some())
+            2 + heals.len() + usize::from(hit.is_some())
         );
         if let Some(hit) = hit {
             let row = rows_by_event.find(|r| r[0].starts_with("damage-")).unwrap();

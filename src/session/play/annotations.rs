@@ -196,6 +196,7 @@ impl Writer {
             &format!("{HEADER},{},objects,overflow", csv::PLAN),
         )?;
         let mut objects = csv::objects(&dir.join("objects.csv"))?;
+        let trace_path = dir.join("diagnostics.csv");
         let mut clips = options
             .enabled()
             .then(|| Clips::new(dir, options))
@@ -215,6 +216,7 @@ impl Writer {
             .name("annotations".into())
             .spawn(move || {
                 let mut tracker = Tracker::default();
+                let mut trace = None;
                 let mut count = 0;
                 let mut marks = 0;
                 for mut frame in rx {
@@ -230,6 +232,19 @@ impl Writer {
                     tracker.update(&frame.scene, REFERENCE, frame.capture_us);
                     csv::write_objects(&mut objects, count, frame.capture_us, &tracker)?;
                     frame.write(&mut frames, count, &tracker)?;
+                    if count == 0 && frame.decision.evidence.policy.tracking {
+                        trace = Some(csv::create(&trace_path, csv::DIAGNOSTICS)?);
+                    }
+                    if let Some(log) = &mut trace {
+                        csv::write_diagnostics(
+                            log,
+                            count,
+                            frame.capture_us,
+                            frame.observed_us,
+                            &frame.decision,
+                            None,
+                        )?;
+                    }
                     if let Some(clips) = &mut clips {
                         let gameplay = frame.focused
                             && !frame.starting
@@ -247,6 +262,9 @@ impl Writer {
                 }
                 objects.flush()?;
                 frames.flush()?;
+                if let Some(mut log) = trace {
+                    log.flush()?;
+                }
                 if let Some(clips) = clips {
                     clips.finish()?;
                 }

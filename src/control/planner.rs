@@ -1,5 +1,6 @@
 //! Receding-horizon control. Branch at input and contact events, in
 //! seconds relative to the newest frame. Never queue a predicted key.
+pub(crate) mod window;
 mod world;
 
 use super::{Action, Decision, route};
@@ -117,7 +118,7 @@ impl<'a> Search<'a> {
         let mut frontier = vec![Node {
             stage,
             t: 0.,
-            outcome: Outcome::new(self.world.scene),
+            outcome: Outcome::initial(self.world.scene, self.current.evidence),
             first: None,
             depth: 0,
             timing_cost: 0.,
@@ -274,7 +275,11 @@ impl<'a> Search<'a> {
         let mut coast = n;
         if coast.first.is_none() {
             coast.choose(Action::Wait, 0.);
-            if self.shot.is_some() {
+            if self.current.evidence.policy.timing && self.current.comparison.advance {
+                // The explicit scenarios already price the missed window.
+                let cmp = self.current.comparison;
+                coast.timing_cost += (cmp.now.value - cmp.wait.value).max(0.);
+            } else if self.shot.is_some() {
                 coast.timing_cost += MISSED_WINDOW;
             }
         }

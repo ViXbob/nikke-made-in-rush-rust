@@ -1,0 +1,151 @@
+use super::*;
+use crate::vision::Mark;
+
+fn pose(i: i32, x: i32) -> Frame {
+    let mut frame = Frame {
+        active: true,
+        t: 1. + f64::from(i) / 60.,
+        face: Some((285, 390)),
+        feet: Some((285, 426)),
+        hook: Some((x, 288)),
+        anchor: Some(x + 50),
+        ..Default::default()
+    };
+    frame.motion.speed = Some(900.);
+    frame.motion.step = Some(15);
+    frame
+}
+
+#[test]
+fn repeats_never_supply_the_third_latch_or_reduce_pose_error() {
+    let mut belief = Belief::default();
+    let scene = Scene::fixture(&[]);
+    let flight = Flight::default();
+    let observe = |b: &mut Belief, i: i32, x: i32, step: i32| {
+        let mut f = pose(i, x);
+        f.motion.step = Some(step);
+        b.observe(
+            &scene,
+            &mut f,
+            &flight,
+            1.,
+            Policy {
+                shadow: true,
+                ..Policy::default()
+            },
+        )
+    };
+    assert!(!observe(&mut belief, 0, 431, 15).latch);
+    let b = observe(&mut belief, 1, 416, 15);
+    let repeat = observe(&mut belief, 2, 416, 0);
+    assert!(!b.latch && !repeat.latch);
+    assert_eq!(repeat.modes, b.modes);
+    assert!(repeat.spread > b.spread && repeat.age > 0.);
+    let e = observe(&mut belief, 3, 386, 30);
+    assert!(e.latch);
+    assert!((e.modes.iter().sum::<f64>() - 1.).abs() < 1e-9);
+}
+
+#[test]
+fn skipped_ticks_require_hook_and_lamp_to_move_together() {
+    let mut h = [pose(0, 431), pose(2, 398), pose(4, 365)];
+    assert!(settled(&h));
+    h[1].anchor = Some(425);
+    assert!(!settled(&h));
+    h[1] = pose(2, 398);
+    h[2].t += 0.12;
+    assert!(!settled(&h));
+}
+
+#[test]
+fn clipped_hook_exit_needs_a_real_prior_swing_and_motion() {
+    let scene = Scene::fixture(&[]);
+    let mut flight = Flight::default();
+    let mut belief = Belief::default();
+    flight.latch(pose(0, 420));
+    for (i, x) in [274, 258, 241, 241].into_iter().enumerate() {
+        let mut f = pose(i as i32, x);
+        belief.observe_hook(&scene, &mut f, &flight, false);
+    }
+    let mut f = pose(4, 208);
+    f.hook = None;
+    let (_, exit, _) = belief.observe_hook(&scene, &mut f, &flight, false);
+    assert!(exit);
+    assert!(!belief.observe_hook(&scene, &mut f, &flight, false).1);
+    assert!(f.hook.is_none());
+}
+
+#[test]
+fn out_of_band_object_needs_an_existing_shot_and_a_plausible_path() {
+    let high = |x: i32| {
+        Scene::fixture(&[Mark {
+            kind: HOOK,
+            left: x - 17,
+            right: x + 18,
+            top: 216,
+            bottom: 249,
+            quality: 98,
+        }])
+    };
+    for (x, age, accept) in [(476, 0.065, true), (570, 0.065, false), (476, 0.110, false)] {
+        let mut b = Belief::default();
+        let mut f = pose(0, 439);
+        f.hook = Some((439, 258));
+        f.anchor = Some(569);
+        b.observe_hook(&high(x), &mut f, &Flight::default(), false);
+        let mut next = pose(1, x);
+        next.anchor = Some(556);
+        let flight = Flight {
+            held: Some((Action::Transfer, next.t - age)),
+            ..Flight::default()
+        };
+        let (_, _, rising) = b.observe_hook(&high(x), &mut next, &flight, true);
+        assert_eq!(rising, accept);
+        assert_eq!(next.hook.is_some(), accept);
+    }
+    let mut f = pose(0, 476);
+    Belief::default().observe_hook(&high(476), &mut f, &Flight::default(), true);
+    assert!(f.hook.is_none());
+}
+
+#[test]
+fn absent_measurements_decay_faster_in_clear_view_and_expire() {
+    assert!(missed(0.9, 0.1) > missed(0.9, 0.95));
+    assert!(missed(1., 1.).is_finite());
+    let mut b = Belief::default();
+    let mut s = Scene::fixture(&[]);
+    s.hp = 14;
+    assert_eq!(b.health(&s, 1., false), Some(14));
+    s.hp = -1;
+    assert_eq!(b.health(&s, 1.03, false), Some(13));
+    assert_eq!(b.health(&s, 1.4, false), None);
+    s.hp = 0;
+    assert_eq!(b.health(&s, 1.5, false), Some(0));
+}
+
+#[test]
+fn hidden_lamp_keeps_identity_without_becoming_a_target() {
+    let mut objects = Objects::default();
+    let lamp = |x| {
+        Scene::fixture(&[Mark {
+            kind: ANCHOR,
+            left: x - 40,
+            right: x + 40,
+            top: 282,
+            bottom: 298,
+            ..Default::default()
+        }])
+    };
+    let known = objects.observe(&lamp(600), 1., Some(15), 1., Some(600));
+    let loss = objects.observe(&Scene::fixture(&[]), 1.017, Some(15), 1., None);
+    assert_eq!((loss.lamp, loss.missing), (None, 1));
+    let found = objects.observe(&lamp(570), 1.034, Some(15), 1., Some(570));
+    assert_eq!(found.lamp, known.lamp);
+    assert_eq!(found.dx, None);
+    assert_ne!(
+        objects
+            .observe(&lamp(555), 1.140, Some(15), 1., Some(555))
+            .lamp,
+        found.lamp
+    );
+}

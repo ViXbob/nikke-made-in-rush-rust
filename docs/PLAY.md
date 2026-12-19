@@ -109,6 +109,52 @@ input limits, focus checks and release deadlines still apply.
 
 ## Replay results
 
+### Phase 5.5 replay and diagnostics
+
+Use `--phase55` with `play` or with `replay --decisions` to enable the
+[tracking and timing policy](phase-5.5-design.md). Without the flag the
+Phase 5 controller still uses the same updated CUDA detector. The wider
+hook search and red health gauge apply to both modes.
+
+For automated play archives, pass the original `frames.csv` so replay
+can validate the frame index and both clocks and use the recorded focus
+flag. The policy never reads recorded key states or previous decisions.
+Omit `--focus-log` for manual recordings. Use fresh output paths.
+
+```powershell
+.\target\release\rush.exe replay recordings\live-27\run-02\frames.rush --focus-log recordings\live-27\run-02\frames.csv --phase55 --decisions recordings\candidate.csv --diagnostics recordings\candidate-timing.csv
+```
+
+With `--diagnostics` alone alongside `--decisions`, the Phase 5 policy
+continues to act and the estimator runs in shadow. Adding `--phase55`
+compares the independent candidate and Phase 5 actions on the same
+measurements. After their first differing press or release the recording
+cannot establish how the alternative would have played out.
+
+During live play `--phase55` adds `diagnostics.csv` to each saved
+attempt. Join it to `frames.csv` by frame for actual key timestamps.
+The raw object and frame exports keep their original schema.
+
+- `capture_age_us` is signed and can be negative for timestamps from
+  different Windows clocks. `detect_sync_us` includes GPU detection,
+  synchronization and readback. `policy_us` and `gate_us` report
+  controller and input gate time. Replay records only controller time.
+- `progress` estimates ticks since the last observation. A blank means
+  unknown or conflicting motion. The four cadence weights predict a
+  repeat, one tick, two ticks or three or more ticks. Repeats cannot
+  confirm a latch. `age_ms` refers to the last measured pose or marker.
+- Ground, jump, swing and released-flight weights are estimates. Hook
+  confirmation requires measured movement. `hp_lower` carries a short
+  conservative estimate through unreadable frames.
+- For a transfer, `now` and `wait` compare dispatch with the next usable
+  observation. For a projectile they compare holding and releasing.
+  The risk and window-loss columns summarize geometric scenarios. They
+  do not predict an actual attachment rate. `supported=false` can also
+  mark a timing decision whose speed interval only partly overlaps
+  the calibrated fit. `scenarios=0` means no comparison ran.
+
+### Manual replay results
+
 The controller sees only current and earlier CUDA detections, timestamps
 and whether NIKKE had focus. Space state and key transitions are excluded
 from the policy. Once the trace is complete, the scorer pairs each
@@ -179,6 +225,16 @@ measure the outcome of alternate inputs, attachment success or an
 automatic score.
 
 ## Live results
+
+### Phase 5.5 training results
+
+Live-28 scored 483,215, 145,615 and **589,045** in training. The third
+run reached 4,099 m and 8,021 coin points. Its extra transfer at 10461
+attached at 10469. The NEW RECORD banner prevented automatic verification
+and ended the batch. The screenshot and an offline digit check confirmed
+the score. The second run exposed a release during healing over a laser
+at frame 3626. The batch processed 99% of armed observations within
+3.624 ms with recording enabled.
 
 The first test stopped after one 105 ms Space tap. Windows accepted the
 virtual-key event, but Ade stayed on the ground. With scan codes, the

@@ -304,22 +304,30 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
             }
         fragments += blue > 12;
     }
-    int hp = 0, boost = 0;
+    int hp = 0, boost = 0, dark = 0;
     for (int x = 334; x < 626; ++x) {
         uchar4 p = v(x, 108);
-        // At half health the same gauge switches from blue to orange.
-        bool blue = p.z > 183 && p.y > 85 && p.x < 32;
-        bool orange = p.x > 205 && p.y >= 90 && p.y <= 155 && p.z < 40;
-        // A moving fragment can cross the empty gauge during a Rush wipe.
-        // Count the fill only while it is connected to the left end.
-        if (x - 334 <= hp + 1) hp += blue || orange;
+        // Sample across the slanted left edge. A detached flash or an
+        // isolated red line on the backdrop cannot start a health bar.
+        if (x - 334 <= hp + 1) {
+            int fill = 0;
+            for (int dy = -2; dy <= 2; dy += 2) {
+                uchar4 q = v(x, 108 + dy);
+                bool blue = q.z > 183 && q.y > 85 && q.x < 32;
+                bool orange = q.x > 205 && q.y >= 90 && q.y <= 155 && q.z < 40;
+                bool red = q.x > 195 && q.y < 58 && q.z < 56;
+                fill += blue || orange || red;
+            }
+            hp += fill >= 2;
+        }
+        dark += p.x < 48 && p.y < 42 && p.z < 50;
         boost += p.z > 180 && p.y > 105 && p.x >= 32 && p.x < 155;
     }
     s->fragments = fragments;
-    if (boost > 12 || (!fragments && (v(320, 108).y > 215 || hp == 0))) {
+    if (boost > 12 || (!fragments && v(320, 108).y > 215)) {
         s->rush = min(100, (boost * 100 + 139) / 279);
         s->fragments = 4;
-    } else {
+    } else if (hp > 0 || dark >= 285) {
         s->hp = (hp * 100 + 146) / 292;
     }
 }

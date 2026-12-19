@@ -33,7 +33,7 @@ __device__ int pigment(uchar4 p, int y) {
     if (r > 171 && g < 45 && b < 42) return MAGNET;
     // Green outline around the chocolate bar. Its red wrapper is checked below.
     if (r < 53 && g > 85 && b > 30 && 2 * b > g - 48 && 2 * b < g + 30) return CHOCOLATE;
-    if (y >= 238 && y <= 347 && r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
+    if (y >= TOP && y <= 347 && r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
     return 0;
 }
 
@@ -142,6 +142,11 @@ extern "C" __global__ void pickups(const uchar4* pixels, int w, int h, Scene* s,
         if (wrapper >= 12)
             add(s, CHOCOLATE, x - 20, y - 19, x + 21, y + 20, 50 + wrapper);
     } else if (c.kind == HOOK && width >= 16 && width <= 34 && height >= 14 && height <= 33) {
+        // A long throw passes above the lamp before settling. Away from
+        // the usual band require a compact projectile in its flight lane.
+        if (y < 238 && (x < 325 || x > 686 || width < 21 || height < 18 ||
+                       c.count < 290 || c.count > 565 || c.count * 10 > width * height * 9))
+            return;
         add(s, HOOK, x - 17, y - 16, x + 18, y + 17, 45 + c.count / 9);
     }
 }

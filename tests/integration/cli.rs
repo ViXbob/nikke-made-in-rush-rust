@@ -82,6 +82,9 @@ fn input_is_exclusive_to_play_and_decisions_require_a_sequence() {
             "0",
         ],
         &["replay", "missing.rush", "--restart"],
+        &["replay", "missing.rush", "--phase55"],
+        &["replay", "missing.rush", "--focus-log", "unused.csv"],
+        &["replay", "missing.rush", "--diagnostics", "unused.csv"],
         &[
             "replay",
             "missing.rush",

@@ -24,8 +24,15 @@ struct Missing {
     misses: u8,
 }
 
-fn moves_with_world(kind: i32) -> bool {
+pub(crate) fn moves_with_world(kind: i32) -> bool {
     matches!(kind, ANCHOR | OBSTACLE) || is_pickup(kind)
+}
+
+// Shared geometry for annotation and control. Velocities here are signed
+// image displacement, so a landmark moving left has a negative drift.
+pub(crate) fn world_cost(dx: i32, dy: i32, drift: i32, scale: impl Fn(i32) -> i32) -> Option<i32> {
+    let error = (dx - drift).abs();
+    (dy.abs() <= scale(6) && dx <= scale(3) && error <= scale(30)).then_some(error + 2 * dy.abs())
 }
 
 impl Tracker {
@@ -66,10 +73,10 @@ impl Tracker {
                 let cost = if world {
                     // An array of identical coins can be only 38 px apart.
                     // Limit association to the measured horizontal motion.
-                    if dy.abs() > scale(6) || dx > scale(3) || (dx - drift).abs() > scale(30) {
+                    let Some(cost) = world_cost(dx, dy, drift, scale) else {
                         continue;
-                    }
-                    (dx - drift).abs() + dy.abs() * 2
+                    };
+                    cost
                 } else {
                     if dx.abs() > scale(85) || dy.abs() > scale(96) {
                         continue;

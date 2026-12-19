@@ -26,6 +26,9 @@ use restart::{Restart, Step};
 
 #[derive(Args, Clone)]
 pub struct PlayOptions {
+    /// Use Phase 5.5 tracking and timing. Save diagnostics with annotations.
+    #[arg(long)]
+    phase55: bool,
     /// Seconds per attempt, including preview and arming time.
     #[arg(long, default_value_t = 180, value_parser = clap::value_parser!(u32).range(1..=600))]
     seconds: u32,
@@ -186,7 +189,7 @@ fn play_once(
         keyboard::send(scan, down)
     })));
     let output = Arc::clone(&guard);
-    let mut controller = Controller::default();
+    let mut controller = Controller::new(crate::control::Policy::predictive(options.phase55));
     let mut cadence = Cadence::default();
     let mut stats = Stats::default();
     let mut tracker = Tracker::default();
@@ -256,12 +259,16 @@ fn play_once(
                 return Ok(false);
             }
             let mut pixels = (preview.is_some() || save_pixels).then(|| vec![0; size.bytes()]);
+            let gpu_start = capture::clock_us();
             let scene = detector
                 .as_mut()
                 .unwrap()
                 .detect(Input::Live(frame), pixels.as_deref_mut())?;
+            let gpu_end = capture::clock_us();
             let focused = capture::focused(window);
-            let decision = controller.step(&scene, timestamp, observed, focused);
+            let policy_start = capture::clock_us();
+            let mut decision = controller.step(&scene, timestamp, observed, focused);
+            let policy_end = capture::clock_us();
             let mut clicked = None;
             let mut gate = output.lock().unwrap();
             let was_armed = gate.armed();
@@ -319,6 +326,11 @@ fn play_once(
             let stopped = gate.stop.is_some();
             let last_key = gate.last_key;
             let processed_us = capture::clock_us();
+            decision.timing_us = [
+                gpu_end - gpu_start,
+                policy_end - policy_start,
+                processed_us - policy_end,
+            ];
             drop(gate);
             // Keep startup, occlusion and terminal observations even on early returns.
             // Only enqueue after dispatch and after releasing the watchdog lock.

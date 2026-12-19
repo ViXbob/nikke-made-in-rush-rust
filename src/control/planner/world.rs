@@ -17,6 +17,18 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
+    pub(super) fn initial(scene: &Scene, evidence: crate::control::belief::Estimate) -> Self {
+        let mut o = Self::new(scene);
+        if evidence.policy.tracking {
+            // Treat unsupported health as vulnerable to the next hit.
+            o.hp = f64::from(
+                evidence
+                    .hp
+                    .unwrap_or(if scene.hp >= 0 { scene.hp } else { 1 }),
+            );
+        }
+        o
+    }
     pub fn new(scene: &Scene) -> Self {
         Self {
             seen: 0,

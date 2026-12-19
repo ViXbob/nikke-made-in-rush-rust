@@ -1,0 +1,221 @@
+//! One decision under shared timing and motion hypotheses. These are
+//! estimates of geometric window survival, not probabilities of a latch.
+use super::{INPUT_DELAY, Outcome, TICK, TRANSFER_DELAY, TRANSFER_OFFSET, route};
+use crate::control::Decision;
+use crate::physics::{self, Frame, ROOT_X};
+use crate::vision::{Scene, kind::*};
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Score {
+    pub fatal: f64,
+    pub lost: f64,
+    pub value: f64,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Comparison {
+    pub now: Score,
+    pub wait: Score,
+    pub reason: &'static str,
+    pub advance: bool,
+    pub supported: bool,
+    pub scenarios: u8,
+}
+
+impl Score {
+    fn add(&mut self, weight: f64, reachable: bool, lethal: bool, value: f64, damage: f64) {
+        if !reachable {
+            self.lost += weight;
+            if lethal {
+                self.fatal += weight;
+                return;
+            }
+        }
+        self.value += weight * (value - if reachable { 0. } else { damage });
+    }
+}
+
+pub(in crate::control) fn evaluate(
+    scene: &Scene,
+    samples: &[Frame; 3],
+    d: Decision,
+    x: i32,
+    v: f64,
+) -> Comparison {
+    let mut result = Comparison {
+        reason: "no-evidence",
+        ..Default::default()
+    };
+    let [a, b, f] = *samples;
+    let e = d.evidence;
+    if d.rush
+        || !d.frame.active
+        || d.frame.hook.is_some()
+        || d.anchor != Some(x)
+        || f.t != d.frame.t
+        || f.anchor != Some(x)
+        || e.target.is_none()
+        || e.ambiguous
+        || e.progress == Some(0)
+        || e.age > 0.07
+        || e.modes[0] > 0.25
+    {
+        return result;
+    }
+    let gap = scene
+        .objects()
+        .iter()
+        .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= x);
+    let laser = route::laser_crossing(scene, x) && !d.shield;
+    if !(gap || laser) {
+        result.reason = "no-hazard";
+        return result;
+    }
+    let height = |p: Frame| {
+        if f.face.is_some() {
+            p.face.map(|q| q.1)
+        } else {
+            p.healing_y
+        }
+    };
+    let (Some(y0), Some(y1), Some(y), Some(x0), Some(x1)) =
+        (height(a), height(b), height(f), a.anchor, b.anchor)
+    else {
+        return result;
+    };
+    if f.face.is_none()
+        && (!route::healing_descent(scene, samples, Some(x))
+            || samples.iter().any(|p| p.face.is_some() || p.feet.is_some()))
+    {
+        return result;
+    }
+    let dt = f.t - a.t;
+    if !(0.015..=0.080).contains(&dt)
+        || !(1..=55).contains(&(x0 - x1))
+        || !(1..=55).contains(&(x1 - x))
+        || y0 >= y1
+        || y1 >= y
+        || !(400..=730).contains(&x)
+    {
+        result.reason = "motion";
+        return result;
+    }
+    let hook = x - (v * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
+    result.supported = physics::trajectory(v, Some(hook)).is_some();
+    // Do not extrapolate a swing outside its fit. A marginal speed can
+    // still have an in-support timing scenario. Require overlap with the
+    // measured speed interval and the observed high-speed neighborhood.
+    let dv = (e.sigma / dt).clamp(4., 32.);
+    let overlap = v <= 989. && physics::trajectory(v - dv, Some(hook)).is_some();
+    if !result.supported && !overlap {
+        result.reason = "outside-fit";
+        return result;
+    }
+
+    let vy = (f64::from(y - y0) / dt).min(1100.);
+    let spread = (e.spread + e.sigma).clamp(3., 14.);
+    let base = Outcome::initial(scene, e).utility();
+    let fatal = gap || (laser && e.hp.is_some_and(|hp| hp <= 10));
+    let damage = if laser { 48. } else { 0. };
+    // Same first action for all outcomes. Repeat implies waiting for
+    // the next distinct image. INPUT_DELAY already includes dispatch.
+    let reachable = |time: f64, speed: f64, vertical: f64| {
+        let target = x - (speed * time).round() as i32;
+        let face = y + (vertical * time).round() as i32;
+        target >= 397 && route::transfer_aligned(target, face, speed)
+    };
+    for (ticks, weight) in e.cadence.into_iter().enumerate() {
+        let delay = if ticks == 0 {
+            2. * TICK
+        } else {
+            ticks as f64 * TICK
+        };
+        for (z, w) in [(-1., 0.2), (0., 0.6), (1., 0.2)] {
+            let speed = v + dv * z;
+            let vertical = vy + z * spread * 10.;
+            let dispatch = INPUT_DELAY + z * 0.002;
+            let now = reachable(dispatch, speed, vertical);
+            let wait = reachable(dispatch + delay, speed, vertical);
+            result.now.add(weight * w, now, fatal, base, damage);
+            result.wait.add(weight * w, wait, fatal, base, damage);
+            result.scenarios += 1;
+        }
+    }
+    let safer = result.now.fatal + 0.08 < result.wait.fatal;
+    let similar = (result.now.fatal - result.wait.fatal).abs() <= 0.08;
+    let better = similar && result.now.value > result.wait.value + 4.;
+    // Inside the normal band the beam still accounts for the full route.
+    // Outside it, only advance a shot if the next ordinary tick cannot
+    // enter normal range and dispatch remains robust to timing error.
+    // The nominal next dispatch must itself reach the limit. Keep
+    // subpixel precision here, so a value at the edge cannot round
+    // down and hide the risk of one more tick of descent.
+    let marker_error = if f.face.is_none() { spread } else { 0. };
+    let at_limit = f64::from(y) + marker_error + vy * (INPUT_DELAY + TICK) >= 425.;
+    result.advance = x - (v * TICK).round() as i32 > 610
+        && at_limit
+        && result.now.lost < 0.25
+        && reachable(INPUT_DELAY, v, vy)
+        && (safer || better);
+    result.reason = if result.advance {
+        "window-closing"
+    } else {
+        "compare"
+    };
+    result
+}
+
+/// Compare continuing a measured projectile with releasing over a
+/// visible hazard. Deadline checks stay in Flight even for an ideal fit.
+pub(in crate::control) fn projectile(
+    scene: &Scene,
+    f: Frame,
+    e: crate::control::belief::Estimate,
+    held: f64,
+) -> Comparison {
+    let mut cmp = Comparison {
+        reason: "projectile-rejected",
+        ..Default::default()
+    };
+    let (Some(lamp), Some((x, y)), Some(v)) = (f.anchor, f.hook, f.motion.speed) else {
+        return cmp;
+    };
+    let gap = scene
+        .objects()
+        .iter()
+        .any(|m| m.kind == GAP && m.left <= ROOT_X && m.right >= lamp);
+    let beam = route::laser_crossing(scene, lamp) && scene.find(BUBBLE).is_none();
+    if !e.projectile
+        || e.ambiguous
+        || e.target.is_none()
+        || held > 0.100
+        || y >= 238
+        || x >= lamp
+        || !(gap || beam)
+    {
+        return cmp;
+    }
+    let base = Outcome::initial(scene, e).utility();
+    let fatal = gap || e.hp.is_none_or(|hp| hp <= 10);
+    let damage = if beam { 48. } else { 0. };
+    // Use the observed 38 px/tick hook speed and a closing lamp.
+    // Even a predicted intercept must leave time for measured settling.
+    let travel = f64::from((lamp - x - 75).max(0)) / (38. / TICK + v);
+    for (ticks, w) in e.cadence.into_iter().enumerate() {
+        let next = if ticks == 0 { 2. } else { ticks as f64 };
+        let remaining = travel.max(next * TICK);
+        cmp.now
+            .add(w, held + remaining <= 0.135, fatal, base, damage);
+        cmp.wait.add(w, false, fatal, base, damage);
+        cmp.scenarios += 1;
+    }
+    cmp.supported = true;
+    cmp.advance =
+        cmp.now.lost < 0.5 && (cmp.now.fatal < cmp.wait.fatal || cmp.now.value > cmp.wait.value);
+    cmp.reason = if cmp.advance {
+        "hold-projectile"
+    } else {
+        "release-projectile"
+    };
+    cmp
+}
