@@ -8,23 +8,29 @@ use serde::Serialize;
 pub(super) const METHOD: &str = "transfer-lag-jeffreys-v2";
 
 #[derive(Clone, Copy, PartialEq)]
-struct Point {
-    lamp: i32,
-    x: i32,
-    y: i32,
+pub(super) struct Point {
+    pub lamp: i32,
+    pub x: i32,
+    pub y: i32,
 }
 
-struct Pair {
-    target: i32,
-    speed: f64,
-    a: Point,
-    b: Point,
+pub(super) struct Pair {
+    pub target: i32,
+    pub speed: f64,
+    pub a: Point,
+    pub b: Point,
 }
 
 // Use two simultaneous hook/lamp observations to exclude a settling
 // mark. Both can be later than slot zero. A repeated observation supplies
 // no motion. The sample interval ends before key-up, even for a miss.
-fn pair(run: &Attempt, ds: &[Decision], press: usize, end: usize, first: usize) -> Option<Pair> {
+pub(super) fn pair(
+    run: &Attempt,
+    ds: &[Decision],
+    press: usize,
+    end: usize,
+    first: usize,
+) -> Option<Pair> {
     let origin = &run.inputs[press];
     let target = recovery::lamp(&origin.scene)?;
     let speed = ds[press].frame.motion.speed?;
@@ -81,7 +87,7 @@ impl Geometry {
     // Require two distinct measurements of the same lag. Reject
     // half-step ambiguities and out-of-range responses instead of
     // assigning their weight to the nearest supported bucket.
-    fn estimate(&self, pair: &Pair) -> Option<(usize, bool)> {
+    pub(super) fn estimate(&self, pair: &Pair) -> Option<(usize, bool)> {
         let step = pair.speed / 60.;
         let estimate = |p: Point| {
             let world = f64::from(pair.target - p.lamp);

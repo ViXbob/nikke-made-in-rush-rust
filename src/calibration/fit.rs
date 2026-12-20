@@ -1,5 +1,6 @@
-//! Fit only on whole, earlier sessions. Use gate timestamps exclusively
-//! in this offline labeler. Reports identify censored flights separately.
+//! The historical fit uses whole, earlier sessions. Opt-in launch geometry
+//! uses the complete manifest with leave-one-session-out estimates.
+//! Gate timestamps belong exclusively to offline labeling.
 use super::corpus::{self, Attempt, Edge, Manifest};
 use crate::{
     control::{Action, Controller, Decision, Policy},
@@ -13,6 +14,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Serialize;
+mod launch;
 mod recovery;
 mod transfer;
 use std::{
@@ -32,6 +34,9 @@ pub struct Fit {
     /// Last training session. The following session tunes the prior.
     #[arg(long,default_value_t=29,value_parser=clap::value_parser!(u32).range(28..=30))]
     train_through: u32,
+    /// Refit only the transfer launch trajectory across every session in the manifest.
+    #[arg(long)]
+    launch_geometry: bool,
 }
 
 pub(super) fn quantile(v: &[f64], q: f64) -> f64 {
@@ -862,6 +867,10 @@ pub fn fit(opts: Fit) -> Result<()> {
     identity.update(transfer::METHOD.as_bytes());
     let mut motion = super::motion::Review::default();
     let mut hazards = super::hazards::Review::default();
+    let mut launches = launch::Samples::default();
+    if opts.launch_geometry {
+        identity.update(launch::METHOD.as_bytes());
+    }
     for labels in [
         super::motion::LANDINGS,
         super::motion::CONTACTS,
@@ -871,7 +880,7 @@ pub fn fit(opts: Fit) -> Result<()> {
         include_str!("landings.csv"),
         recovery::GEOMETRY,
     ] {
-        // Held-out reviews can change the report, never a trained ID.
+        // These reviewed labels belong to the historical split only.
         for (i, line) in labels.lines().enumerate() {
             if i == 0
                 || line
@@ -907,6 +916,9 @@ pub fn fit(opts: Fit) -> Result<()> {
             .map(|p| c.step(&p.scene, p.capture, p.observed, p.focus))
             .collect::<Vec<_>>();
         motion.add(&run, &ds)?;
+        if opts.launch_geometry {
+            launches.observe(&run, &ds);
+        }
         let split = if s <= opts.train_through {
             history.push(transitions(&ds));
             events(&run, &ds, &mut train, &mut log)?;
@@ -923,7 +935,7 @@ pub fn fit(opts: Fit) -> Result<()> {
                 "validation"
             }
         };
-        if s <= opts.train_through + 1 {
+        if opts.launch_geometry || s <= opts.train_through + 1 {
             identity.update(archive.archive_blake3.as_bytes());
             identity.update(archive.observations_blake3.as_bytes());
             identity.update(archive.scenes_blake3.as_bytes());
@@ -989,7 +1001,7 @@ pub fn fit(opts: Fit) -> Result<()> {
     let row = median(&train.row);
     let jump = median(&train.jump);
     let swing = median(&train.swing);
-    let launch = median(&train.launch_y);
+    let launch_dy = median(&train.launch_y);
     let damage = median(&train.damage);
     let weights = payouts(&train.scores)?;
     ensure!(
@@ -1025,6 +1037,10 @@ pub fn fit(opts: Fit) -> Result<()> {
         scroll_error: quantile(&train.scroll, 0.95),
     };
     let transfer = train.transfer.report(&geometry);
+    let launch = opts
+        .launch_geometry
+        .then(|| launches.fit(&geometry, output))
+        .transpose()?;
     let (hook_dy, y_error) = transfer_rise(&train.transfers, hook_dx, x_error)?;
     let widths = recovery::widths(opts.train_through)?;
     let recovery = train.recovery.fit(hook_dx, x_error)?;
@@ -1039,7 +1055,8 @@ pub fn fit(opts: Fit) -> Result<()> {
     let body = hazards.fit(opts.train_through)?;
     let motion_fit = motion.fit(opts.train_through);
     let m = ModelSnapshot {
-        schema: model::VERSION,
+        schema: if opts.launch_geometry { 10 } else { 9 },
+        shots: None,
         detector: model::detector(),
         size: [960, 740],
         training: identity.finalize().to_hex().to_string(),
@@ -1087,12 +1104,13 @@ pub fn fit(opts: Fit) -> Result<()> {
             row_error: error(&train.row, row, 0.99),
             transfer_x_max: quantile(&train.transfer_x, 1.),
             launch_dx: geometry.launch_dx,
-            launch_dy: launch,
-            launch_spread: error(&train.launch_y, launch, 0.9),
+            launch_dy,
+            launch_spread: error(&train.launch_y, launch_dy, 0.9),
             first_ticks: train
                 .first
                 .map(|v| f64::from(v) / f64::from(train.first.iter().sum::<u32>())),
             transfer_ticks: Some(transfer.fit()?),
+            launch: launch.as_ref().map(|(model, _)| *model),
             response_us: std::array::from_fn(|i| median(&train.response[i])),
             settle_us: quantile(&train.settle, 0.99),
             tap_visibility_us: quantile(&train.response[0], 0.975),
@@ -1127,6 +1145,7 @@ pub fn fit(opts: Fit) -> Result<()> {
         .map(|c| serde_json::json!({"source":c,"error":c.error(weights)}))
         .collect::<Vec<_>>();
     let report = serde_json::json!({
+        "launch_geometry":launch.map(|(_, report)| report),
         "transfer_ticks":{
             "method":transfer::METHOD,
             "training":transfer,

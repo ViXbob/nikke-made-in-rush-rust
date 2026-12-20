@@ -2,7 +2,11 @@
 //! origin is the observation. The first visible sample includes response
 //! latency, so do not add the jump input delay or the old settling delay.
 use super::ROOT_X;
+use super::launch::{Fit, Pose};
 use crate::vision::{Scene, kind::ANCHOR};
+
+pub(crate) mod probability;
+pub mod shot;
 
 /// Associate a *measured* old lamp with a new box. A lamp that moved
 /// against the scroll, or multiple compatible boxes, cannot determine
@@ -70,6 +74,12 @@ pub(crate) struct Intercept {
     pub unsupported: bool,
     pub ticks: f64,
     pub separation: f64,
+    /// Signed clearance from the early and late edges of the swept
+    /// envelope. Positive values lie outside. None means time ran out.
+    pub excess: Option<[f64; 2]>,
+    pub height_error: f64,
+    pub steps_to_lamp: f64,
+    pub center_error: [f64; 2],
 }
 
 // Relative to the measured chandelier marker, including the extent of
@@ -119,6 +129,70 @@ fn launch(y: f64) -> (f64, f64, f64) {
     (-50., -93., 22.)
 }
 
+pub(crate) fn baseline(p: Pose) -> (f64, f64) {
+    let shift = (p.lag - 1) as f64 * p.descent;
+    legacy(p.face + shift, p.feet + shift)
+}
+
+fn legacy(face: f64, feet: f64) -> (f64, f64) {
+    let (dy, offset, rise) = launch(face);
+    let y = face + dy + 0.25 * (feet + offset - face - dy).clamp(-16., 16.);
+    (y, rise)
+}
+
+struct Ray {
+    y: f64,
+    rise: f64,
+    seen: bool,
+    fitted: bool,
+    sampled: bool,
+}
+
+pub(crate) fn calibrated(
+    lamp: (i32, i32),
+    speed: f64,
+    pose: Pose,
+    first: f64,
+    available: f64,
+    model: crate::model::Profile,
+    fit: Fit,
+) -> Intercept {
+    shifted(lamp, speed, pose, [first, available], model, fit, 0.)
+}
+
+/// Re-evaluate the whole path at a signed multiple of the observed
+/// trajectory residual, including its possible time of interception.
+pub(crate) fn shifted(
+    lamp: (i32, i32),
+    speed: f64,
+    pose: Pose,
+    [first, available]: [f64; 2],
+    model: crate::model::Profile,
+    fit: Fit,
+    residual: f64,
+) -> Intercept {
+    let (y, rise) = fit.predict(pose);
+    let margin = fit.error[fit.phase(pose.face)];
+    let y = y + residual * margin;
+    let [top, bottom] = fit.height;
+    let ray = Ray {
+        y,
+        rise,
+        seen: (top - margin..=bottom + margin).contains(&y),
+        fitted: (fit.face[0]..=fit.face[1]).contains(&pose.face) && pose.lag <= 2,
+        sampled: (top..=bottom).contains(&y),
+    };
+    let mut path = intersect(lamp, speed, ray, first, available, Some(model));
+    path.height_error = (y - y.clamp(top, bottom)).abs() / margin.max(1.);
+    // At the lamp's X, the hook may have cleared the top even when
+    // the earlier swept path grazed the outer rectangle. Normalize
+    // both vertical tails by the measured launch error for this pose.
+    let center = y - f64::from(lamp.1) - rise * path.steps_to_lamp;
+    path.center_error =
+        [CORE[2] - center, center - CORE[3]].map(|error| error.max(0.) / margin.max(1.));
+    path
+}
+
 /// Simulate a straight outward segment, terminated before any snap to a
 /// settled hook. The slab solution is the union of consecutive tick sweeps.
 #[cfg(test)]
@@ -141,23 +215,51 @@ pub(crate) fn project(
     available: f64,
     learned: Option<(u32, crate::model::Profile)>,
 ) -> Intercept {
-    let (dy, offset, rise) = launch(face);
-    // The shoe line varies more than the face in a rotating pose.
-    // Keep their joint estimate within the measured alignment error.
-    let y = face + dy + 0.25 * (feet + offset - face - dy).clamp(-16., 16.);
-    let step = speed / 60.;
-    let (offset, vx, vy) = learned.map_or((76., 38., rise), |(schema, p)| {
+    if !face.is_finite() || !feet.is_finite() {
+        return Intercept::default();
+    }
+    let (y, rise) = legacy(face, feet);
+    let rise = learned.map_or(rise, |(schema, p)| {
         // launch() already conditions the slope on face height. In v6
         // hook_dy describes the mix of observed transfer poses. Adding
         // its shift again biases every trajectory as visibility changes.
         // Preserve the original centering only for pinned older policies.
-        let vertical = if schema >= 6 {
+        if schema >= 6 {
             rise
         } else {
             rise + p.hook_dy - 28.
-        };
-        (p.launch_dx, p.hook_dx, vertical)
+        }
     });
+    let upper_error = learned
+        .and_then(|(_, p)| p.measured)
+        .map_or(0., |fit| fit.outward_error[1]);
+    let ray = Ray {
+        y,
+        rise,
+        seen: (260. - upper_error..=375.).contains(&y),
+        fitted: (311.0..=413.).contains(&face),
+        sampled: y >= 260.,
+    };
+    intersect(lamp, speed, ray, first, available, learned.map(|(_, p)| p))
+}
+
+fn intersect(
+    lamp: (i32, i32),
+    speed: f64,
+    ray: Ray,
+    first: f64,
+    available: f64,
+    profile: Option<crate::model::Profile>,
+) -> Intercept {
+    let Ray {
+        y,
+        rise: vy,
+        seen,
+        fitted,
+        sampled,
+    } = ray;
+    let step = speed / 60.;
+    let (offset, vx) = profile.map_or((76., 38.), |p| (p.launch_dx, p.hook_dx));
     let origin = [
         f64::from(ROOT_X - lamp.0) + offset + step * first,
         y - f64::from(lamp.1),
@@ -167,8 +269,8 @@ pub(crate) fn project(
     let mut result = Intercept::default();
     if end < 0.
         || !end.is_finite()
-        || !face.is_finite()
-        || !feet.is_finite()
+        || !y.is_finite()
+        || !vy.is_finite()
         || !first.is_finite()
         || first < 1.
         || !available.is_finite()
@@ -183,6 +285,17 @@ pub(crate) fn project(
     let [x, relative_y] = origin;
     let [l, r, t, b] = OUTER;
     let [dx, vy] = travel;
+    // The two diagonal constraints follow from eliminating time between
+    // x + dx*t and y + vy*t at the top-left and bottom-right corners.
+    // The remaining constraints clip the segment to its available time.
+    let high = ((-vy * (l - x) + dx * (t - relative_y)) / (dx - vy))
+        .max(t - relative_y)
+        .max(l - x - dx * end);
+    let low = ((-vy * (x - r) + dx * (relative_y - b)) / (dx - vy))
+        .max(x - r)
+        .max(relative_y + vy * end - b);
+    result.excess = Some([high, low]);
+    result.steps_to_lamp = -x / dx;
     result.separation = [
         0.,
         end,
@@ -196,17 +309,7 @@ pub(crate) fn project(
         (l - a).max(a - r).max(t - bottom).max(bottom - b).max(0.)
     })
     .fold(f64::INFINITY, f64::min);
-    // The first usable outbound center on measured gap transfers
-    // ranged from Y 260 to 375. Do not extend the empirical launch region
-    // merely because the infinite line would intersect the lamp.
-    // A rotating sprite can place the projected first sample slightly
-    // above the visible training envelope. A measured rise residual
-    // supports a marginal crossing there, never a core one.
-    let upper_error = learned
-        .and_then(|(_, p)| p.measured)
-        .map_or(0., |fit| fit.outward_error[1]);
-    let seen = (260. - upper_error..=375.).contains(&y);
-    let fitted = (311.0..=413.).contains(&face);
+    // Residuals can extend marginal support but never grant core credit.
     result.unsupported = !seen || !fitted;
     if seen && let Some((at, _)) = segment(origin, travel, OUTER, end) {
         result.hit = Hit::Marginal;
@@ -215,7 +318,7 @@ pub(crate) fn project(
         // inside the inner region.
         if let Some((a, b)) = segment(origin, travel, CORE, end) {
             result.swept_inner = true;
-            if y >= 260. && a.ceil() <= b && fitted {
+            if sampled && a.ceil() <= b && fitted {
                 result.hit = Hit::Core;
             }
         }

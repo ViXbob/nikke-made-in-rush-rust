@@ -1,5 +1,88 @@
 # Phase 5.6 design and implementation status
 
+**Schema 14 · future transfer opportunities**
+
+The [WAIT comparison](numeric-rules.md#schema-14-wait-risk) now charges
+the chance of reaching the fatal coast without an executable shot.
+Online and Batch recover the recorded transfers in live-34 run 3 at
+10285 and live-38 run 3 at 10989. The controller holds through the
+recorded latches at 10296 and 10999. Frozen recovers the first and
+already fired at the second. The overlap rule keeps the existing
+window-transfer proposal in both cases. Schema 12 timing protections
+remain disabled.
+
+Against schema 13 the [78-run check](workflow.md#schema-14-wait-risk)
+found no displaced presses, lost confirmations or changed stops in
+any mode. Ten historical guard failures persist across modes, all
+present in schema 13. Relative to schema 12, Online and Batch still
+displace 11 confirmed press frames each and Frozen displaces six.
+The strict historical check therefore remains unsuccessful.
+
+**Schema 13 · transfer timing**
+
+The [current comparison](numeric-rules.md#schema-13-transfer-timing)
+can advance an upcoming launch or defer an existing one. Independent
+last-resort and marginal rescues retain their reasons when the models
+agree. The fitted probabilities and forward landing check are unchanged.
+
+The 78-run strict comparison against schema 12 **failed**. Online and
+Batch each displaced 13 confirmed press frames, with 10 earlier shots
+and three deferrals. Frozen displaced seven. There were no changed
+stops. In Online replay, live-34 run 3 and live-38 run 3 still had no
+replacement press at the original confirmation frames 10296 and 10999.
+In live-33 run 3 the earlier press released one frame before the
+recorded confirmation. The recorded hook can still appear after a
+different input, so it cannot validate the new timing. The three
+live-42 rescue decisions below remain unchanged from schema 12.
+
+**Schema 12 · paired gap risk and forward landings**
+
+The [paired comparison](numeric-rules.md#schema-12-gap-comparison)
+uses the same delay and trajectory variations for both choices.
+The forward landing check excludes negative travel. In the
+[78-run comparison](workflow.md#schema-12-gap-comparison), the first
+transfer in each six-frame sequence was as follows for Online and Batch.
+
+| Variant | live-42 run 4 | Run 7 | Run 10 |
+| --- | ---: | ---: | ---: |
+| Schema 11 | None | None | None |
+| Paired only | 10169 | 11585 | 10006 |
+| Forward only | None | 11586 | None |
+| Both | 10169 | 11585 | 10006 |
+
+All three variants preserved every previously confirmed catch and stop
+in Frozen, Online and Batch. Frozen already fired at 10006 in run 10.
+The paired variants also restored the recorded catch at 10689 in run 1
+for Frozen. The original footage shows no shot at the three new rescue
+times. Contact and survival there require new live evidence.
+
+**Schema 11 · response and attachment probabilities**
+
+The [shot predictor](numeric-rules.md#schema-11-shot-probabilities) and
+the measured fatal-gap comparison use the same probability model.
+The [retrospective check](workflow.md#schema-11-shot-probabilities)
+includes the five manual runs. Among the 6,755 scored shots, false
+MISS predictions fell from 27 to 1 and false HIT predictions rose
+from 11 to 13. Only 19 recorded misses had a visible lamp. These
+estimates describe selected shots and have limited support for shots
+the historical controller declined.
+
+All 78 complete automatic controller replays retained the same actions
+as schema 10. At live-42 run 6 frames 13018 and 13253, nominal SHOT loss
+fell from 100% to 6.71% and 4.50% respectively. Both were held catches.
+The overlap rule still selects WAIT at the three late opportunities
+in runs 4, 7 and 10. No new live score was measured.
+
+**Schema 10 · launch geometry**
+
+The [launch calibration](numeric-rules.md#schema-10-launch-geometry)
+uses all 78 attempts through live-42. Leaving out one session at a time
+reduced the 95th percentile of maximum endpoint error from 8.58 to
+4.52 px versus the previous projection. The [decision checks](workflow.md#schema-10-launch-geometry)
+still show WAIT in live-42 runs 4, 7 and 10. The uncertainty ranges
+overlap at the critical decisions. Improved trajectory accuracy alone
+did not recover these opportunities.
+
 **Schema 9 · transfer risk**
 
 The [fatal-gap comparison](numeric-rules.md#schema-9-transfer-risk)

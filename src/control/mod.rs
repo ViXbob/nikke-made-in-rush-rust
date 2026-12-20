@@ -183,6 +183,7 @@ impl Controller {
     }
 
     fn decide(&mut self, scene: &Scene, capture: u64, observed: u64, focused: bool) -> Decision {
+        let previous = self.previous;
         let stale = !fresh(capture, observed)
             || self
                 .previous
@@ -211,7 +212,16 @@ impl Controller {
             None
         };
         let scene = filtered.as_ref().unwrap_or(scene);
-        let (mut out, estimate) = self.observe(scene, observed, focused, stale);
+        let timing = previous
+            .filter(|_| !stale)
+            .map(|(c, o)| crate::physics::Timing {
+                capture_offset_us: capture as i64 - observed as i64,
+                interval_us: observed - o,
+                capture_interval_us: capture - c,
+                progress: None,
+                previous_progress: self.flight.evidence.progress,
+            });
+        let (mut out, estimate) = self.observe(scene, observed, focused, stale, timing);
         let frame = out.frame;
         // Repeats consume observation time, but cannot renew hazard
         // tracks or count as separate failed detections.
@@ -269,6 +279,7 @@ impl Controller {
         observed: u64,
         focused: bool,
         stale: bool,
+        timing: Option<crate::physics::Timing>,
     ) -> (Decision, history::Estimate) {
         let mut frame = Frame::new(scene, observed as f64 * 1e-6, focused, &mut self.scroll);
         let shield = scene.find(BUBBLE).is_some();
@@ -297,7 +308,17 @@ impl Controller {
             if evidence.policy.active()
                 && (scene.find(FLOOR).is_some() || scene.find(GAP).is_some())
             {
-                evidence.learned = Some(estimator.observe(frame, &evidence, scene.rush > 0));
+                let mut learned = estimator.observe(frame, &evidence, scene.rush > 0);
+                if let Some(fit) = &estimator.base.shots
+                    && scene.rush < 0
+                {
+                    let timing = timing.map(|t| crate::physics::Timing {
+                        progress: evidence.progress,
+                        ..t
+                    });
+                    learned.transfer = Some(fit.transfer(learned.speed, timing));
+                }
+                evidence.learned = Some(learned);
             } else {
                 estimator.reset();
             }

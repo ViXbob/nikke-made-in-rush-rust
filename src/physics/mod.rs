@@ -5,6 +5,7 @@ pub(crate) mod descent;
 pub(crate) mod fast;
 mod fit;
 pub(crate) mod forecast;
+pub(crate) mod launch;
 mod motion;
 mod observations;
 pub(crate) mod projectile;
@@ -14,6 +15,10 @@ pub use calibration::{Options, calibrate};
 pub(crate) use motion::Scroll;
 pub(crate) use observations::{
     Action, Frame, Press, REFERENCE, ROOT_X, attached, label, tracking_hook,
+};
+pub use projectile::{
+    probability::Timing,
+    shot::{ProjectileForecast, ProjectileInput, ShotKind, ShotPredictor, forecast_shot},
 };
 
 use anyhow::{Result, ensure};

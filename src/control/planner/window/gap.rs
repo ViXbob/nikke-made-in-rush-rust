@@ -8,8 +8,17 @@ use physics::{
     projectile::{self, Hit},
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Opportunity {
+    #[default]
+    Ready,
+    Rescue,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Coverage {
+    pub(super) opportunity: Opportunity,
     pub core: f64,
     pub possible: f64,
     pub unknown: f64,
@@ -19,10 +28,12 @@ pub(crate) struct Coverage {
     // Outbound contact and the subsequent swing have different support.
     // Preserve both even when the legacy comparison abstains.
     pub(super) shot: risk::Shot,
+    pub(super) after_multiple: Option<risk::Shot>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Assessment {
+    pub closing: bool,
     pub risk: Option<risk::Pair>,
     pub coast: route::Coast,
     pub now: Coverage,
@@ -45,6 +56,7 @@ pub(crate) struct Assessment {
 // outward sample. Counts use non-Rush gap transfers in live-23..30.
 const RESPONSE: [(usize, f64); 3] = [(1, 287. / 452.), (2, 141. / 452.), (3, 24. / 452.)];
 const BAND: f64 = 0.08;
+pub(super) const MAX_POSE_AGE: f64 = 0.070;
 
 impl Coverage {
     // Can waiting recover any response that is already lost? Compare
@@ -80,6 +92,7 @@ impl Coverage {
 }
 
 struct Descent {
+    multiple: bool,
     lamp: (i32, i32),
     speed: f64,
     y: f64,
@@ -92,6 +105,63 @@ struct Descent {
 }
 
 impl Descent {
+    /// A future contact is usable only if the lamp is still tracked,
+    /// the pose is descending and the controller can issue a transfer.
+    /// Use only the current flight. A later recorded hook belongs to
+    /// the original input and must never enter this forecast.
+    fn opportunity(&self, wait: usize, score: &Coverage, rescue: bool) -> Opportunity {
+        let step = wait as f64;
+        let x = self.lamp.0 - (self.speed * step / 60.).round() as i32;
+        let y = self.forecast(wait);
+        let dy = y - self.forecast(wait - 1);
+        if x <= ROOT_X + 100 || dy <= 0. || self.remaining - step < 1. {
+            return Opportunity::Unavailable;
+        }
+        let face = y.round() as i32;
+        if route::transfer_ready(x, face, self.speed) {
+            return Opportunity::Ready;
+        }
+        let Some(m) = self.learned else {
+            return Opportunity::Unavailable;
+        };
+        let dispatch = super::reachable(x, face, super::INPUT_DELAY, self.speed, dy * 60.);
+        let closing = x > route::TRANSFER_X
+            && !super::reachable(
+                x,
+                face,
+                super::INPUT_DELAY + super::TICK,
+                self.speed,
+                dy * 60.,
+            );
+        let in_reach = rescue && f64::from(x) <= super::super::rank::rescue_reach(m);
+        if dispatch && (closing || (in_reach && score.possible > 0.)) {
+            Opportunity::Ready
+        } else if in_reach && (score.possible > 0. || score.shot.plausible()) {
+            // Outside the ordinary window a fresh measurement could
+            // still justify a rescue. Keep it in the sensitivity range.
+            Opportunity::Rescue
+        } else {
+            Opportunity::Unavailable
+        }
+    }
+
+    /// Preserve a plausible upcoming ordinary launch. A measured swing
+    /// can also close outside the ordinary horizontal band. Otherwise
+    /// project to the first distinct step that can enter it.
+    fn closing(&self) -> bool {
+        // If the lamp can enter the band within the measured scroll
+        // residual, preserve that opportunity. Rounding an observed
+        // 16.3 px step down must not turn it into a two-tick wait.
+        let error = self.learned.map_or(0., |m| m.profile.scroll_error);
+        let distance = f64::from(self.lamp.0 - route::TRANSFER_X) - error;
+        let ticks = if physics::swing_supported(self.speed) {
+            1.
+        } else {
+            (distance * 60. / self.speed).ceil().max(1.)
+        };
+        ticks >= self.remaining || self.forecast(ticks as usize) > f64::from(route::TRANSFER_Y)
+    }
+
     fn forecast(&self, ticks: usize) -> f64 {
         // Recent measured descent corrects the fitted local slope. Blend
         // back toward the calibrated curve for the longer tail.
@@ -108,11 +178,25 @@ impl Descent {
 
     fn at(&self, scene: &Scene, wait: usize, out: &mut Assessment) -> Coverage {
         let mut score = Coverage::default();
+        let limits = self
+            .learned
+            .and_then(|m| m.transfer)
+            .filter(|t| t.paired())
+            .map(|t| {
+                if wait == 0 {
+                    [risk::timing_limits(t.now, t.support[usize::from(self.multiple)]); 2]
+                } else {
+                    std::array::from_fn(|i| risk::timing_limits(t.future[i], t.support[i]))
+                }
+            });
         let response = self.learned.map_or(RESPONSE, |m| {
             std::array::from_fn(|i| (i + 1, m.profile.first_ticks[i]))
         });
         for (first, weight) in response {
             let launch = wait + first - 1;
+            let available = self.remaining.min(wait as f64 + 0.135 * 60.);
+            // Preserve the reference rescue comparison for overlapping
+            // risk intervals. Its visibility weights include missed slots.
             let y = self.forecast(launch);
             let hit = projectile::project(
                 self.lamp,
@@ -120,7 +204,7 @@ impl Descent {
                 y,
                 self.feet + y - self.y,
                 (launch + 1) as f64,
-                self.remaining.min(wait as f64 + 0.135 * 60.),
+                available,
                 self.learned.map(|m| (m.schema, m.profile)),
             );
             if first == 1 && wait == 0 {
@@ -129,8 +213,85 @@ impl Descent {
             let coast = (hit.hit != Hit::Miss)
                 .then(|| self.continuation(scene, wait, hit.ticks))
                 .flatten();
-            if let Some(ticks) = self.learned.and_then(|m| m.profile.transfer_ticks) {
-                score.shot.observe(ticks[first - 1], hit, coast);
+            if let Some(m) = self.learned
+                && let Some(ticks) = m.profile.transfer_ticks
+            {
+                let (path, landing) = if m.schema >= 10
+                    && let Some(fit) = m.profile.launch
+                {
+                    // The fitted lag is relative to the decision pose.
+                    let face = self.forecast(wait);
+                    let pose = physics::launch::Pose {
+                        face,
+                        feet: self.feet + face - self.y,
+                        descent: self.dy,
+                        lag: first,
+                    };
+                    let path = projectile::calibrated(
+                        self.lamp,
+                        self.speed,
+                        pose,
+                        (launch + 1) as f64,
+                        available,
+                        m.profile,
+                        fit,
+                    );
+                    let landing = (path.hit != Hit::Miss)
+                        .then(|| self.continuation(scene, wait, path.ticks))
+                        .flatten();
+                    if let (Some(weights), Some(model)) = (limits, m.transfer) {
+                        let escapes = [-1., 1.].map(|residual| {
+                            let h = projectile::shifted(
+                                self.lamp,
+                                self.speed,
+                                pose,
+                                [(launch + 1) as f64, available],
+                                m.profile,
+                                fit,
+                                residual,
+                            );
+                            if h.hit != Hit::Miss
+                                && self.continuation(scene, wait, h.ticks)
+                                    == Some(route::Coast::FatalGap)
+                            {
+                                0.
+                            } else {
+                                model.contact.probability(h, physics::ShotKind::Transfer)
+                            }
+                        });
+                        score
+                            .shot
+                            .perturb(weights[0].map(|row| row[first - 1]), escapes);
+                        if wait > 0 {
+                            score
+                                .after_multiple
+                                .get_or_insert_default()
+                                .perturb(weights[1].map(|row| row[first - 1]), escapes);
+                        }
+                    }
+                    (path, landing)
+                } else {
+                    (hit, coast)
+                };
+                let i = first - 1;
+                if let Some(model) = m.transfer {
+                    let hit = model.contact.probability(path, physics::ShotKind::Transfer);
+                    if wait == 0 {
+                        score.shot.predict(model.now[i], path, landing, hit);
+                    } else {
+                        // Future clock offsets are unknown. Marginalize over
+                        // them within each possible observed advance.
+                        score.shot.predict(model.future[0][i], path, landing, hit);
+                        score.after_multiple.get_or_insert_default().predict(
+                            model.future[1][i],
+                            path,
+                            landing,
+                            hit,
+                        );
+                    }
+                } else {
+                    score.shot.observe(ticks[i], path, landing);
+                }
             }
             if hit.hit == Hit::Miss || coast == Some(route::Coast::FatalGap) {
                 continue;
@@ -221,7 +382,16 @@ pub(in crate::control) fn rescue(
     } else {
         return result;
     };
-    result.coast = route::coast(scene, center, result.margin);
+    result.coast = if e
+        .learned
+        .and_then(|m| m.transfer)
+        .is_some_and(|t| t.forward())
+        && v > 0.
+    {
+        route::forward_coast(scene, center, result.margin)
+    } else {
+        route::coast(scene, center, result.margin)
+    };
     let beam =
         calibrated && result.coast == route::Coast::Hazardous && f.laser_top.is_some() && !d.shield;
     if !(result.coast == route::Coast::FatalGap || beam)
@@ -248,7 +418,7 @@ pub(in crate::control) fn rescue(
         || e.target.is_none()
         || (e.target_samples < 3 && !sparse)
         || !matches!(e.progress, Some(1..))
-        || e.age > 0.070
+        || e.age > MAX_POSE_AGE
         || e.modes[0] > 0.25
         || (!result.short && unsupported_speed)
     {
@@ -308,6 +478,7 @@ pub(in crate::control) fn rescue(
     };
     let y = f.face.unwrap().1;
     let motion = Descent {
+        multiple: matches!(e.progress, Some(2..)),
         lamp,
         speed: e.learned.map_or(v, |m| m.speed),
         learned: e.learned,
@@ -324,12 +495,23 @@ pub(in crate::control) fn rescue(
     let last = motion.remaining.floor() as usize;
     for (delay, score) in scores[..=last].iter_mut().enumerate() {
         *score = motion.at(scene, delay, &mut result);
+        if delay > 0 && e.learned.is_some_and(|m| m.schema >= 14) {
+            score.opportunity = motion.opportunity(delay, score, e.policy.rescue);
+        }
     }
     result.now = scores[0];
+    result.closing = e
+        .learned
+        .filter(|m| m.schema == 12)
+        .and_then(|m| m.transfer)
+        .is_some_and(|t| t.paired())
+        && motion.closing();
     if result.coast == route::Coast::FatalGap
         && let Some(m) = e.learned.filter(|m| m.schema >= 9)
     {
         result.risk = risk::compare(&scores[..=last], m);
+        #[cfg(test)]
+        tests::capture_projection(&motion, &scores[..=last]);
     }
     if e.learned.is_some_and(|m| m.schema >= 5)
         && result.coast == route::Coast::FatalGap

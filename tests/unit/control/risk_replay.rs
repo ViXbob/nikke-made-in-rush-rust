@@ -1,4 +1,4 @@
-//! Compare each transfer decision from the same schema 8 history. Later
+//! Compare each transfer decision from the same reference history. Later
 //! observations can label an unchanged shot, never an alternative launch.
 use super::{Action, Controller, Decision, Policy, learning::Player, visibility};
 use crate::{
@@ -50,7 +50,10 @@ fn header(out: &mut impl Write) -> Result<()> {
             )?;
         }
     }
-    writeln!(out)?;
+    writeln!(
+        out,
+        ",independent_action,unified,shot_lower,shot_upper,wait_lower,wait_upper,advantage_lower,advantage_upper,wait_unspent"
+    )?;
     Ok(())
 }
 
@@ -96,6 +99,123 @@ fn field(v: Option<impl ToString>) -> String {
     v.map(|x| x.to_string()).unwrap_or_default()
 }
 
+/// Regression on the decision prefix only. There are no images of the
+/// counterfactual shot and no evidence of a latch after the new press.
+#[test]
+#[ignore = "set RUSH_STRESS_MANIFEST to the complete import through live-42"]
+fn late_gap_decisions() -> Result<()> {
+    use crate::physics::projectile::probability::GapPolicy;
+    let Some(path) = std::env::var_os("RUSH_STRESS_MANIFEST") else {
+        return Ok(());
+    };
+    let manifest = calibration::Manifest::read(Path::new(&path))?;
+    let base = visibility::online().online.unwrap().base;
+    ensure!(matches!(base.schema, 12..=14), "expected a gap policy");
+    for (number, start, paired, forward) in [
+        (4, 10168, 10169, None),
+        (7, 11585, 11585, Some(11586)),
+        (10, 10006, 10006, None),
+    ] {
+        let archive = manifest
+            .archives
+            .iter()
+            .find(|a| a.id.session == 42 && a.id.run == number)
+            .ok_or_else(|| anyhow::anyhow!("missing live-42 run {number}"))?;
+        let run = calibration::load(archive)?;
+        for (gap, expected) in [
+            (GapPolicy::Paired, Some(paired)),
+            (GapPolicy::Forward, forward),
+            (GapPolicy::Both, Some(paired)),
+        ] {
+            let mut model = (*base).clone();
+            model.shots.as_mut().unwrap().gap = Some(gap);
+            let mut ctrl = Player::new(
+                Policy::predictive(true),
+                Some((Arc::new(model), Mode::Online)),
+            )
+            .active;
+            let mut first = None;
+            for (i, v) in run.inputs.iter().enumerate().take(start + 6) {
+                let d = ctrl.step(&v.scene, v.capture, v.observed, v.focus);
+                if i >= start && d.action == Action::Transfer {
+                    first = Some(i);
+                    break;
+                }
+            }
+            assert_eq!(first, expected, "live-42 run {number} {gap:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Check the choice at the moment of divergence. Recorded images cannot
+/// establish an alternative landing once the first press has changed.
+#[test]
+#[ignore = "set RUSH_STRESS_MANIFEST to the complete import through live-42"]
+fn paired_timing_and_rescue_reasons() -> Result<()> {
+    let Some(path) = std::env::var_os("RUSH_STRESS_MANIFEST") else {
+        return Ok(());
+    };
+    let manifest = calibration::Manifest::read(Path::new(&path))?;
+    // Pin the before/after comparison for removing the two timing
+    // overrides. Later schemas can change the underlying WAIT price.
+    let mut base = ModelSnapshot::builtin()?;
+    base.schema = 13;
+    base.validate()?;
+    for (session, run, frame, old, new, reason) in [
+        (
+            42,
+            6,
+            13017,
+            Action::Wait,
+            Action::Transfer,
+            "risk-transfer",
+        ),
+        (34, 3, 10285, Action::Transfer, Action::Wait, "risk-wait"),
+        (
+            37,
+            1,
+            7105,
+            Action::Transfer,
+            Action::Transfer,
+            "marginal-transfer",
+        ),
+        (
+            33,
+            1,
+            8493,
+            Action::Transfer,
+            Action::Transfer,
+            "last-resort-transfer",
+        ),
+    ] {
+        let archive = manifest
+            .archives
+            .iter()
+            .find(|a| a.id.session == session && a.id.run == run)
+            .ok_or_else(|| anyhow::anyhow!("missing live-{session} run {run}"))?;
+        let data = calibration::load(archive)?;
+        let mut old_model = base.clone();
+        old_model.schema = 12;
+        old_model.validate()?;
+        let mut ctrl = Player::new(
+            Policy::predictive(true),
+            Some((Arc::new(old_model), Mode::Online)),
+        )
+        .active;
+        for v in &data.inputs[..frame] {
+            ctrl.step(&v.scene, v.capture, v.observed, v.focus);
+        }
+        let v = &data.inputs[frame];
+        let before = ctrl.clone().step(&v.scene, v.capture, v.observed, v.focus);
+        ctrl.online.as_mut().unwrap().base = Arc::new(base.clone());
+        let after = ctrl.step(&v.scene, v.capture, v.observed, v.focus);
+        assert_eq!((before.action, after.action), (old, new), "frame {frame}");
+        assert_eq!(after.comparison.rank.choice, reason, "frame {frame}");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "set RUSH_STRESS_MANIFEST to the complete import through live-42"]
 fn paired_transfers() -> Result<()> {
@@ -117,6 +237,7 @@ fn paired_transfers() -> Result<()> {
         "expected all 78 attempts through live-42"
     );
     let candidate = visibility::online().online.unwrap().base;
+    let baseline = std::env::var_os("RUSH_RISK_BASELINE");
     ensure!(candidate.schema >= 9, "expected schema 9 or newer");
     let mut audit = if let Some(file) = output {
         let path = Path::new(&file);
@@ -141,13 +262,23 @@ fn paired_transfers() -> Result<()> {
         if checks.is_empty() && audit.is_none() {
             continue;
         }
-        let snapshot = if id.session >= 41 {
+        let snapshot = if let Some(path) = &baseline {
+            path.into()
+        } else if id.session >= 41 {
             id.path().join("snapshot.json")
         } else {
             "recordings/live-41/run-01/snapshot.json".into()
         };
         let model = ModelSnapshot::parse(&std::fs::read(snapshot)?)?;
-        ensure!(model.schema == 8, "expected schema 8 for {}", id.name());
+        ensure!(
+            if baseline.is_some() {
+                matches!(model.schema, 9..=13)
+            } else {
+                model.schema == 8
+            },
+            "wrong reference for {}",
+            id.name()
+        );
         let mut reference = Player::new(
             Policy::predictive(true),
             Some((Arc::new(model), Mode::Batch)),
@@ -156,7 +287,7 @@ fn paired_transfers() -> Result<()> {
         // A one-frame fork can still propose the right shot even when the
         // candidate would already have spent it. Run a separate candidate
         // from frame zero and track the first press on each reference lamp.
-        let mut independent = (!checks.is_empty()).then(|| {
+        let mut independent = (!checks.is_empty() || audit.is_some()).then(|| {
             Player::new(
                 Policy::predictive(true),
                 Some((Arc::clone(&candidate), Mode::Batch)),
@@ -228,18 +359,48 @@ fn paired_transfers() -> Result<()> {
                 )?;
                 evidence(out, &original)?;
                 evidence(out, &revised)?;
-                writeln!(out)?;
+                let pair = revised.comparison.gap.risk;
+                let bounds = pair.and_then(|p| p.advantage());
+                let [shot, wait, _] = revised.comparison.rank.options;
+                writeln!(
+                    out,
+                    ",{:?},{},{},{},{},{},{},{},{}",
+                    actual.unwrap(),
+                    pair.is_some(),
+                    shot.fatal,
+                    shot.fatal + shot.unresolved,
+                    wait.fatal,
+                    wait.fatal + wait.unresolved,
+                    field(bounds.map(|v| v[0])),
+                    field(bounds.map(|v| v[1])),
+                    field(pair.map(|p| p.wait.unspent))
+                )?;
             }
             if let Some(&(_, expected)) = case {
                 let label = format!("{} frame {i}", id.name());
-                assert_eq!(original.action, Action::Transfer, "{label}");
+                let deferred = baseline.is_some() && expected.is_none();
+                assert_eq!(
+                    original.action,
+                    if deferred {
+                        Action::Wait
+                    } else {
+                        Action::Transfer
+                    },
+                    "{label}"
+                );
                 assert_eq!(latch, expected, "{label}");
-                if expected.is_some() {
-                    assert_eq!(revised.action, Action::Transfer, "{label}");
-                    assert_eq!(confirmation(fork), expected, "{label}");
-                } else {
+                if expected.is_none() && !deferred {
                     assert_eq!(original.reason, "window-transfer", "{label}");
-                    assert_eq!(revised.action, Action::Wait, "{label}");
+                }
+                if revised.action
+                    != if expected.is_some() {
+                        Action::Transfer
+                    } else {
+                        Action::Wait
+                    }
+                    || (expected.is_some() && confirmation(fork) != expected)
+                {
+                    prefix_errors.push(format!("{label} paired decision or confirmation changed"));
                 }
                 let actual = actual.unwrap();
                 let held = if actual == Action::Transfer {

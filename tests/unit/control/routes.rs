@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn forward_projection_removes_only_past_ground() {
+    use crate::control::route::{Coast, coast, forward_coast};
+    use crate::physics::ROOT_X;
+    let gap = Scene::fixture(&[mark(GAP, 210, 750, 591)]);
+    assert_eq!(coast(&gap, 362, 170), Coast::Unknown);
+    assert_eq!(forward_coast(&gap, 362, 170), Coast::FatalGap);
+    assert_eq!(forward_coast(&gap, ROOT_X - 1, 12), Coast::Unknown);
+    assert_eq!(forward_coast(&gap, 698, 60), Coast::Unknown);
+    assert_eq!(forward_coast(&gap, 500, 0), Coast::Unknown);
+    let edge = Scene::fixture(&[mark(FLOOR, 210, 310, 591), mark(GAP, 310, 750, 591)]);
+    assert_eq!(forward_coast(&edge, 362, 170), Coast::Unknown);
+}
+
+#[test]
 fn every_collectible_can_fill_the_crest_or_a_shoulder() {
     let evaluate = |slots: [i32; 5], extra: Option<Mark>| {
         let mut marks = vec![mark(FLOOR, 209, 751, 591)];

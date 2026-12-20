@@ -45,7 +45,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 14;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -113,6 +113,8 @@ pub(crate) struct ModelSnapshot {
     pub max_shift: f64,
     pub guard_tolerance: f64,
     pub physics: Profile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shots: Option<crate::physics::projectile::probability::Fit>,
     pub support: Evidence,
 }
 
@@ -207,6 +209,8 @@ pub(crate) struct Profile {
     /// historical first_ticks instead bins elapsed time to visibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_ticks: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::physics::launch::Fit>,
     pub response_us: [f64; 4],
     pub settle_us: f64,
     pub tap_visibility_us: f64,
@@ -257,6 +261,14 @@ impl ModelSnapshot {
                 && (self.schema >= 3) == self.physics.body.is_some()
                 && (self.schema >= 7) == self.physics.recovery.is_some()
                 && (self.schema >= 9) == self.physics.transfer_ticks.is_some()
+                && (self.schema >= 10) == self.physics.launch.is_some()
+                && (self.schema >= 11) == self.shots.is_some()
+                && (self.schema >= 12) == self.shots.as_ref().is_some_and(|fit| fit.gap.is_some())
+                && self.shots.as_ref().is_none_or(|fit| fit.valid())
+                && self
+                    .physics
+                    .launch
+                    .is_none_or(|fit| fit.valid() && fit.through >= self.development_through)
                 && self.physics.recovery.is_none_or(Recovery::valid)
                 && self.size == [960, 740]
                 && (self.detector == detector()

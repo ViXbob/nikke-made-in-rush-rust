@@ -146,6 +146,8 @@ pub struct Attempt {
     pub inputs: Vec<Input>,
     pub recorded_coins: Vec<[i32; 2]>,
     pub edges: Vec<Option<Edge>>,
+    /// Offline dispatch labels only. Policy observations live in inputs.
+    pub transfers: Vec<usize>,
     pub armed: Vec<bool>,
     pub verified: bool,
     pub score: Option<i32>,
@@ -318,6 +320,7 @@ fn read_dir(
             .with_context(|| format!("missing {k}"))
     };
     let starting = col("starting")?;
+    let action = col("action")?;
     let click = col("click")?;
     let restart = col("training_restart")?;
     let mut clicked_score = None;
@@ -388,6 +391,7 @@ fn read_dir(
         inputs: vec![],
         recorded_coins: vec![],
         edges: vec![],
+        transfers: vec![],
         armed: vec![],
         verified: false,
         score,
@@ -502,6 +506,9 @@ fn read_dir(
             scene,
         });
         run.armed.push(armed);
+        if matches!(edge, Some(Edge::Down(_))) && row[action] == "Transfer" {
+            run.transfers.push(i);
+        }
         run.edges.push(edge);
     }
     if let Some(b) = &mut batch {

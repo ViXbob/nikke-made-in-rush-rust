@@ -10,6 +10,107 @@ use crate::{
 };
 use std::sync::Arc;
 
+// Save one pre-press projection for offline inspection. The controller
+// reads neither the saved values nor the later images used to date them.
+thread_local! {
+    static PROJECTED: std::cell::RefCell<Option<Vec<Coverage>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn capture_projection(motion: &Descent, scores: &[Coverage]) {
+    if !motion.measured {
+        PROJECTED.with_borrow_mut(|slot| {
+            if let Some(saved) = slot
+                && saved.is_empty()
+            {
+                saved.extend_from_slice(scores);
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "set RUSH_STRESS_MANIFEST to the complete import through live-42"]
+fn wait_projection() -> anyhow::Result<()> {
+    use crate::{calibration, control::learning::Player};
+    let Some(path) = std::env::var_os("RUSH_STRESS_MANIFEST") else {
+        return Ok(());
+    };
+    let manifest = calibration::Manifest::read(std::path::Path::new(&path))?;
+    let base = ModelSnapshot::builtin()?;
+    for (session, frame, latch) in [(34, 10285, 10296), (38, 10989, 10999)] {
+        let archive = manifest
+            .archives
+            .iter()
+            .find(|a| a.id.session == session && a.id.run == 3)
+            .ok_or_else(|| anyhow::anyhow!("missing live-{session} run 3"))?;
+        let data = calibration::load(archive)?;
+        let mut ctrl = Player::new(
+            Policy::predictive(true),
+            Some((Arc::new(base.clone()), Mode::Online)),
+        )
+        .active;
+        for v in &data.inputs[..frame] {
+            ctrl.step(&v.scene, v.capture, v.observed, v.focus);
+        }
+        let v = &data.inputs[frame];
+        let mut old = ctrl.clone();
+        Arc::make_mut(&mut old.online.as_mut().unwrap().base).schema = 13;
+        let previous = old.step(&v.scene, v.capture, v.observed, v.focus);
+        PROJECTED.set(Some(Vec::new()));
+        let key = ctrl.step(&v.scene, v.capture, v.observed, v.focus);
+        let scores = PROJECTED.take().unwrap();
+        let m = key.evidence.learned.unwrap();
+        let pair = key.comparison.gap.risk.unwrap();
+        let before = previous.comparison.gap.risk.unwrap();
+        assert_eq!(previous.action, Action::Wait);
+        assert_eq!(key.action, Action::Transfer);
+        assert_eq!(pair.now.loss, before.now.loss);
+        assert!(pair.wait.unspent > pair.now.loss);
+        assert!(pair.wait.loss >= pair.wait.unspent);
+        assert_eq!(risk::compare(&scores, m).unwrap().wait.loss, pair.wait.loss);
+        // Emit all projected delays for each advance class before seeing
+        // another observation. The report only joins by world step.
+        for i in 0..scores.len() {
+            for class in 0..=usize::from(i > 1) {
+                let mut future = m;
+                let mut branch = scores[i..].to_vec();
+                if i > 0 {
+                    future.cadence = m.after_step[class];
+                }
+                if class == 1 {
+                    branch[0].shot = branch[0].after_multiple.unwrap();
+                }
+                let p = risk::compare(&branch, future).unwrap();
+                println!(
+                    "WAIT_TRACE,{session},{frame},{i},{class},{:?},{},{},{},{},{},{},{}",
+                    scores[i].opportunity,
+                    p.now.loss,
+                    p.now.lower,
+                    p.now.upper,
+                    p.wait.loss,
+                    p.wait.lower,
+                    p.wait.upper,
+                    p.wait.unspent
+                );
+            }
+        }
+        for (i, obs) in data
+            .inputs
+            .iter()
+            .enumerate()
+            .take(latch + 1)
+            .skip(frame + 1)
+        {
+            let held = ctrl.step(&obs.scene, obs.capture, obs.observed, obs.focus);
+            assert_eq!(held.action, Action::Hold, "live-{session} frame {i}");
+            if i == latch {
+                assert!(held.evidence.latch);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn no_delayed_launch_can_introduce_a_new_response_or_a_core_contact() {
     let now = Coverage {

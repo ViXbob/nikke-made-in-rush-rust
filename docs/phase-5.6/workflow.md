@@ -286,6 +286,147 @@ original no-transfer policy through 4176 to isolate the later gap.
 During the full replay the first different action is the transfer at
 4076. No alternate physical outcome is known beyond that frame.
 
+## Schema 14 WAIT risk
+
+Use the same verified manifest and a pinned schema 13 profile as the
+incumbent. Repeat with schema 12 to identify older timing differences.
+The strict audit includes checks against historical presses. Inspect
+the differences relative to the chosen incumbent separately. The
+journal can be verified even if a historical check fails.
+
+```powershell
+& $rush evaluate-model --manifest "$dir\history.json" --model src\model\default.json --incumbent "$dir\schema13.json" --output "$dir\wait" --strict
+& $rush replay-batch --manifest "$dir\history.json" --journal "$dir\wait\journal.json"
+$env:RUSH_STRESS_MANIFEST = "$dir\history.json"
+try {
+    cargo test --release --locked --lib control::planner::window::gap::tests::wait_projection -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST
+}
+```
+
+The focused check captures the pre-press forecast at live-34 run 3
+frame 10285 and live-38 run 3 frame 10989. The trace lists projected
+world steps, advance class (0 for single, 1 for multiple), opportunity,
+SHOT loss and bounds, WAIT loss and bounds, and unspent mass. It then
+checks the actual hold through confirmation. A later HOLD has no new
+comparison. Date the projections by distinct advances and keep them
+separate from decisions on the recorded frames.
+
+## Schema 12 gap comparison
+
+Use the manifest, geometry profile, shot labels and release binary
+described under [shot probabilities](#schema-11-shot-probabilities).
+Use a fresh output directory. The four fits share the same observations.
+`legacy` reproduces schema 11. `paired` enables P0, `forward` enables P1
+and `both` is the default. Current fits with a gap policy use
+[schema 14](numeric-rules.md#schema-14-wait-risk). For the original
+[schema 12 comparison](numeric-rules.md#schema-12-gap-comparison), use
+the archived schema 12 profiles in place of the three new fits.
+
+```powershell
+foreach ($variant in 'legacy','paired','forward','both') {
+    & $rush calibrate-shots "$shots\labels.jsonl" --base "$dir\geometry\model.json" --gap-policy $variant --output "$dir\$variant.json"
+}
+$env:RUSH_STRESS_MANIFEST = "$dir\history.json"
+$env:RUSH_RISK_BASELINE = "$dir\legacy.json"
+try {
+    foreach ($variant in 'paired','forward','both') {
+        $env:RUSH_STRESS_MODEL = "$dir\$variant.json"
+        $env:RUSH_RISK_OUTPUT = "$dir\$variant.csv"
+        & $rush evaluate-model --manifest $env:RUSH_STRESS_MANIFEST --model $env:RUSH_STRESS_MODEL --incumbent $env:RUSH_RISK_BASELINE --output "$dir\$variant" --strict
+        & $rush replay-batch --manifest $env:RUSH_STRESS_MANIFEST --journal "$dir\$variant\journal.json"
+        cargo test --release --locked --lib control::risk_replay::paired_transfers -- --ignored --exact
+    }
+    cargo test --release --locked --lib control::risk_replay::late_gap_decisions -- --ignored --exact
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST, Env:RUSH_STRESS_MODEL, Env:RUSH_RISK_BASELINE, Env:RUSH_RISK_OUTPUT
+}
+```
+
+Inspect live-42 run 4 frames 10168–10173, run 7 frames 11585–11590
+and run 10 frames 10006–10011. The paired CSV forks the reference
+controller immediately before each observation. It reports the
+candidate's fatal probabilities and ranges given that history.
+`independent_action` comes from the candidate run starting at frame
+zero. After a new press, that controller holds the key while the
+paired rows continue to ask what would happen if the shot were still
+available. Rows with `unified=false` contain fallback values. Original
+footage cannot confirm a catch after a changed press.
+
+## Schema 11 shot probabilities
+
+Start with the [schema 10 geometry](#schema-10-launch-geometry) and a
+local file of adjudicated shot attempts. Each line of `labels.jsonl`
+wraps one [prediction input](numeric-rules.md#offline-shot-validation)
+under `shot` with three additional fields. `session` identifies the whole
+recording group, `lag` is 1 through 3 or null and `hit` is true, false
+or null. `queries.jsonl` contains just the nested input for each attempt.
+Keep labels separate from pre-press features.
+
+For each measured lag require two distinct outward hook positions with
+simultaneous lamp motion during the hold. Subtract the hook slot inferred
+from X from the elapsed world steps inferred from lamp travel. Both
+samples must identify the same delay. Use confirmed held attachments
+and observed misses only for the contact labels. Mark interrupted shots,
+contact first seen after release and missing launch evidence as null.
+Keep targetless shots in validation. They have deterministic predictions
+and supply no fitted trajectory.
+
+The fit uses live-23 through live-40 and manual-01 through manual-04.
+It excludes live-41, live-42, manual-05 and flagged sessions. The
+underlying geometry already used live-41 and live-42. These are
+retrospective checks of the probability layer. The [numeric rules](numeric-rules.md#schema-11-shot-probabilities)
+describe its inputs and how the planner uses them.
+
+```powershell
+$shots = 'recordings\projectile-validation-221949\probabilities'
+& $rush calibrate-shots "$shots\labels.jsonl" --base "$dir\geometry\model.json" --output "$dir\probabilities.json"
+& $rush predict-shots "$shots\queries.jsonl" --model "$dir\probabilities.json" --output "$dir\predictions.jsonl"
+& $rush evaluate-model --manifest "$dir\history.json" --model "$dir\probabilities.json" --incumbent "$dir\geometry\model.json" --output "$dir\shot-comparison" --strict --ablations
+& $rush replay-batch --manifest "$dir\history.json" --journal "$dir\shot-comparison\journal.json"
+```
+
+Compare delay distributions with the sum of squared errors over the
+three classes. Compare hit probabilities with binary Brier scores on
+visible targets. Report both directions of classification error and
+keep manually recorded shots and flagged sessions identifiable.
+
+## Schema 10 launch geometry
+
+Use a fresh local directory and a release build. The first fit produces
+the schema 9 reference. The second adds the [launch fit](numeric-rules.md#schema-10-launch-geometry)
+over the full manifest and includes those sources in the training ID.
+The `train_through` field applies to the original calibration components.
+The launch fit records its own last session, attempts and sample count.
+
+```powershell
+$dir = 'recordings\phase56\launch-review'
+New-Item -ItemType Directory -Path $dir
+$rush = '.\target\release\rush.exe'
+& $rush import-auto --through 42 --workers 5 --output "$dir\history.json"
+& $rush calibrate-auto --manifest "$dir\history.json" --train-through 29 --output "$dir\reference"
+& $rush calibrate-auto --manifest "$dir\history.json" --train-through 29 --launch-geometry --output "$dir\geometry"
+& $rush evaluate-model --manifest "$dir\history.json" --model "$dir\geometry\model.json" --incumbent "$dir\reference\model.json" --output "$dir\comparison" --strict --ablations
+& $rush replay-batch --manifest "$dir\history.json" --journal "$dir\comparison\journal.json"
+$env:RUSH_STRESS_MANIFEST = "$dir\history.json"
+$env:RUSH_STRESS_MODEL = "$dir\geometry\model.json"
+$env:RUSH_RISK_BASELINE = "$dir\reference\model.json"
+$env:RUSH_RISK_OUTPUT = "$dir\paired.csv"
+try {
+    cargo test --release --locked --lib control::risk_replay::paired_transfers -- --ignored --exact
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST, Env:RUSH_STRESS_MODEL, Env:RUSH_RISK_BASELINE, Env:RUSH_RISK_OUTPUT
+}
+```
+
+Inspect `geometry/launch.csv` for measured endpoints, the reference
+projection under local linear descent, the prediction with that session
+excluded and the full fit. The split measures prediction errors for
+observed shots only. Check the paired alternatives at live-42 run 4
+frame 10168, run 7 frame 11585 and run 10 frame 10006. Also inspect
+the full independent traces for earlier changes on the same lamp.
+
 ## Schema 9 transfer checks
 
 Use a fresh local output directory. The original schema 8 snapshot

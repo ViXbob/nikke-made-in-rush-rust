@@ -24,6 +24,7 @@ fn sample(y: i32) -> (Attempt, Vec<Decision>) {
         id: Id { session: 0, run: 0 },
         inputs: vec![],
         recorded_coins: vec![],
+        transfers: vec![],
         edges: vec![],
         armed: vec![true; 6],
         verified: true,

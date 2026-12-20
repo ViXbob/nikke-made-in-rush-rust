@@ -1,7 +1,11 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
-**Start with the [schema 9 transfer comparison](numeric-rules.md#schema-9-transfer-risk)**
-and the [replay workflow](workflow.md#schema-9-transfer-checks). See the
+**Start with [schema 14 WAIT risk](numeric-rules.md#schema-14-wait-risk)**
+and the [replay workflow](workflow.md#schema-14-wait-risk). See the
+[schema 13 timing policy](numeric-rules.md#schema-13-transfer-timing),
+[schema 11 shot probabilities](numeric-rules.md#schema-11-shot-probabilities),
+[schema 10 launch geometry](numeric-rules.md#schema-10-launch-geometry),
+[schema 9 transfer comparison](numeric-rules.md#schema-9-transfer-risk),
 schema 8 [flight and blink changes](design-and-status.md#live-40-follow-up), earlier fixes and the
 [outcomes requiring new evidence](design-and-status.md#what-still-requires-new-evidence).
 This document retains the long-term specification and acceptance cases.

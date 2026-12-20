@@ -93,6 +93,10 @@ pub(super) fn hook_conflict(scene: &Scene, d: &Decision, action: Action) -> bool
         || (f64::from(y - face) - p.launch_dy).abs() > p.launch_spread
 }
 
+pub(super) fn rescue_reach(m: crate::control::learning::Forecast) -> f64 {
+    m.profile.transfer_x_max + m.speed * m.profile.response_us[2] * 1e-6
+}
+
 pub(in crate::control) fn choose(
     scene: &Scene,
     d: &mut Decision,
@@ -194,13 +198,27 @@ pub(in crate::control) fn choose(
     // of the launch interval we cannot resolve remain ties.
     let uncertainty = (m.noise + d.evidence.sigma + g.descent_error) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
-    let outer = p.transfer_x_max + m.speed * p.response_us[2] * 1e-6;
+    let outer = rescue_reach(m);
     // A measured gap has one decision for both clocks and all response
     // lags. Only unresolved alternatives need the established launch
     // and last-resort rules below. Never apply a second timing premium.
     let unified = g.risk.filter(|_| {
         action == Action::Transfer && coast == route::Coast::FatalGap && !reference.marker
     });
+    // An independently demonstrated last opportunity already has a
+    // rescue rule. Keep its evidence and reason when both models agree.
+    let only_now = g.now.possible > 0. && g.wait.possible == 0.;
+    let marginal = m.schema >= 5
+        && g.coast == route::Coast::FatalGap
+        && d.evidence.policy.rescue
+        && action == Action::Transfer
+        && prior.is_none()
+        && !reference.marker
+        && f64::from(x) <= outer
+        && g.now.possible - uncertainty > 0.5
+        && g.marginal_limit
+            .is_some_and(|best| best + uncertainty < 0.5);
+    let mut abstention = "risk-overlap";
     let preferred = if let Some(pair) = unified {
         rank.evaluated = true;
         rank.immediate = Some(action);
@@ -218,7 +236,24 @@ pub(in crate::control) fn choose(
         let projected =
             reference.advance && !reference.closing && !reference.aligned && cmp.projected_skip;
         let can_rescue = d.evidence.policy.rescue && f64::from(x) <= outer && g.now.possible > 0.;
-        if let Some(fire) = pair.fire(uncertainty, projected)
+        // Only pinned schema 12 replays protect the old timing proposal.
+        // A paired winner can now advance or defer it. When both rules
+        // fire, preserve the more specific rescue reason below.
+        let legacy_timing = m.schema == 12 && pair.paired();
+        let decision = match pair.fire(uncertainty, projected && (m.schema >= 14 || !pair.paired()))
+        {
+            Some(true) if pair.paired() && (marginal || only_now) => None,
+            Some(true) if legacy_timing && prior.is_none() && !g.closing => {
+                abstention = "risk-window-open";
+                None
+            }
+            Some(false) if legacy_timing && prior.is_some() && !projected => {
+                abstention = "risk-measured-launch";
+                None
+            }
+            choice => choice,
+        };
+        if let Some(fire) = decision
             && (!fire || prior.is_some() || can_rescue)
         {
             rank.choice = if fire { "risk-transfer" } else { "risk-wait" };
@@ -266,7 +301,6 @@ pub(in crate::control) fn choose(
             && !outside
             && rank.wait > rank.now + rank.uncertainty
             && g.wait.core > g.now.possible + uncertainty;
-        let only_now = g.now.possible > 0. && g.wait.possible == 0.;
         let only_wait = g.wait.possible > 0. && g.now.possible == 0.;
         // On a survivable beam preserve a later launch if most of
         // the response mass still supports it. An unsupported next
@@ -303,17 +337,7 @@ pub(in crate::control) fn choose(
             rank.ranked = true;
             rank.choice = "prefer-transfer";
             Some(prior.unwrap_or("intercept-transfer"))
-        } else if m.schema >= 5
-            && fatal
-            && d.evidence.policy.rescue
-            && action == Action::Transfer
-            && prior.is_none()
-            && !reference.marker
-            && !outside
-            && g.now.possible - uncertainty > 0.5
-            && let Some(best) = g.marginal_limit
-            && best + uncertainty < 0.5
-        {
+        } else if marginal && let Some(best) = g.marginal_limit {
             // Every later shot loses the majority of the response mass.
             // The same marginal contact uncertainty affects both choices.
             // Compare lost opportunities, without claiming a catch.
@@ -419,7 +443,7 @@ pub(in crate::control) fn choose(
         rank.now = -pair.now.loss;
         rank.wait = -pair.wait.loss;
         rank.uncertainty = uncertainty;
-        rank.choice = "risk-overlap";
+        rank.choice = abstention;
     }
     d.comparison.rank = rank;
     choice

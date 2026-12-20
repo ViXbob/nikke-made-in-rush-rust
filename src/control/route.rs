@@ -20,7 +20,19 @@ pub(crate) enum Coast {
 /// Only positive gap evidence across every supported footfall can
 /// authorize spending the last shot. A clipped forecast is inconclusive.
 pub(super) fn coast(scene: &Scene, center: i32, pad: i32) -> Coast {
-    let (left, right) = (center - pad, center + pad);
+    classify_coast(scene, center - pad, center + pad, pad)
+}
+
+/// Ground projection starts at ROOT_X. With forward scroll, even a
+/// zero-time landing cannot occur behind the present player position.
+pub(super) fn forward_coast(scene: &Scene, center: i32, pad: i32) -> Coast {
+    if center < ROOT_X {
+        return Coast::Unknown;
+    }
+    classify_coast(scene, (center - pad).max(ROOT_X), center + pad, pad)
+}
+
+fn classify_coast(scene: &Scene, left: i32, right: i32, pad: i32) -> Coast {
     if left < 209 || right >= 751 || pad <= 0 {
         return Coast::Unknown;
     }
@@ -235,13 +247,16 @@ pub(super) fn healing_descent(scene: &Scene, recent: &[Frame; 3], anchor: Option
                 .any(|m| m.kind == GAP && (m.left..m.right).contains(&ROOT_X)))
 }
 
-/// Is a hook fired on this descent aligned with the next chandelier?
+/// Outer limits of the ordinary transfer window, before angular checks.
+pub(super) const TRANSFER_X: i32 = 610;
+pub(super) const TRANSFER_Y: i32 = 425;
+
 pub(super) fn transfer_ready(anchor: i32, face: i32, speed: f64) -> bool {
-    (400..=610).contains(&anchor) && transfer_aligned(anchor, face, speed)
+    (400..=TRANSFER_X).contains(&anchor) && transfer_aligned(anchor, face, speed)
 }
 
 pub(super) fn transfer_aligned(anchor: i32, face: i32, speed: f64) -> bool {
-    if !(290..=425).contains(&face) {
+    if !(290..=TRANSFER_Y).contains(&face) {
         return false;
     }
     // In the two clips the flying hook advances ~38 px and rises ~27 px

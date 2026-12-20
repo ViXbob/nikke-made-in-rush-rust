@@ -14,7 +14,9 @@ mod reviewed;
 mod transition;
 pub use evaluate::{Evaluate, Reproduce, evaluate, reproduce};
 mod fit;
+mod shots;
 pub use fit::{Fit, fit};
+pub use shots::{ShotFit, fit_shots};
 
 use anyhow::Result;
 use clap::Args;

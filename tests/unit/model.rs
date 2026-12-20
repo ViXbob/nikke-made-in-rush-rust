@@ -57,8 +57,35 @@ fn snapshots_are_typed_bounded_and_round_trip() {
 }
 
 #[test]
-fn transfer_response_distribution_is_required_only_in_schema_nine() {
+fn shot_probabilities_are_versioned_and_required() {
     let mut m = ModelSnapshot::builtin().unwrap();
+    let mut fit = m.shots.take().unwrap();
+    assert!(m.validate().is_err());
+    m.schema = 10;
+    let saved = serde_json::to_vec(&m).unwrap();
+    assert_eq!(ModelSnapshot::parse(&saved).unwrap(), m);
+    m.shots = Some(fit.clone());
+    assert!(m.validate().is_err());
+    m.schema = 11;
+    assert!(m.validate().is_err());
+    fit.gap = None;
+    m.shots = Some(fit.clone());
+    m.validate().unwrap();
+    let saved = serde_json::to_vec(&m).unwrap();
+    assert_eq!(ModelSnapshot::parse(&saved).unwrap(), m);
+    m.schema = 12;
+    assert!(m.validate().is_err());
+    m.schema = 11;
+    fit.first[0] = f64::NAN;
+    m.shots = Some(fit);
+    assert!(m.validate().is_err());
+}
+
+#[test]
+fn transfer_response_distribution_is_required_from_schema_nine() {
+    let mut m = ModelSnapshot::builtin().unwrap();
+    m.physics.launch = None;
+    m.shots = None;
     m.schema = 9;
     for ticks in [
         None,
@@ -77,6 +104,35 @@ fn transfer_response_distribution_is_required_only_in_schema_nine() {
     let old = serde_json::to_string(&m).unwrap();
     assert!(!old.contains("transfer_ticks"));
     assert_eq!(ModelSnapshot::parse(old.as_bytes()).unwrap(), m);
+}
+
+#[test]
+fn launch_geometry_is_versioned_and_rejects_invalid_support() {
+    let mut model = ModelSnapshot::builtin().unwrap();
+    model.schema = 10;
+    model.shots = None;
+    let fit = model.physics.launch.take().unwrap();
+    assert!(model.validate().is_err());
+    for i in 0..7 {
+        let mut bad = fit;
+        match i {
+            0 => bad.samples = 0,
+            1 => bad.through = 0,
+            2 => bad.height.reverse(),
+            3 => bad.descent[0] = f64::NAN,
+            4 => bad.offset_coeff[0] = f64::INFINITY,
+            5 => bad.error[1] = -1.,
+            _ => bad.cuts[0] = bad.cuts[1],
+        }
+        model.physics.launch = Some(bad);
+        assert!(model.validate().is_err());
+    }
+    model.schema = 9;
+    model.physics.launch = Some(fit);
+    assert!(model.validate().is_err());
+    model.physics.launch = None;
+    let v9 = serde_json::to_vec(&model).unwrap();
+    assert_eq!(ModelSnapshot::parse(&v9).unwrap(), model);
 }
 
 #[test]
@@ -103,6 +159,8 @@ fn only_reviewed_detector_revisions_are_compatible_with_older_profiles() {
     m.schema = 5;
     m.physics.recovery = None;
     let transfer_ticks = m.physics.transfer_ticks.take();
+    let launch = m.physics.launch.take();
+    let shots = m.shots.take();
     assert!(m.validate().is_ok());
     m.schema = 6;
     m.detector = UNIFIED_DETECTOR;
@@ -110,11 +168,15 @@ fn only_reviewed_detector_revisions_are_compatible_with_older_profiles() {
     m.schema = VERSION;
     m.physics.recovery = ModelSnapshot::builtin().unwrap().physics.recovery;
     m.physics.transfer_ticks = transfer_ticks;
+    m.physics.launch = launch;
+    m.shots = shots;
     assert!(m.validate().is_ok());
     m.detector = ORIGINAL_COUNTERS;
     assert!(m.validate().is_err(), "new model with the old detector");
     m.physics.recovery = None;
     m.physics.transfer_ticks = None;
+    m.physics.launch = None;
+    m.shots = None;
     m.schema = 4;
     assert!(m.validate().is_err(), "schema 4 used the revised reader");
     m.schema = 3;

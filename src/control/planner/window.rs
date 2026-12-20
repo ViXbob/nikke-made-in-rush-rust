@@ -52,6 +52,14 @@ impl Score {
     }
 }
 
+/// Check the transfer angle at dispatch, including motion between
+/// seeing a pose and issuing the input.
+fn reachable(x: i32, y: i32, time: f64, speed: f64, vertical: f64) -> bool {
+    let target = x - (speed * time).round() as i32;
+    let face = y + (vertical * time).round() as i32;
+    target >= 397 && route::transfer_aligned(target, face, speed)
+}
+
 pub(in crate::control) fn evaluate(
     scene: &Scene,
     samples: &[Frame; 3],
@@ -168,11 +176,7 @@ pub(in crate::control) fn evaluate(
     let damage = if laser { 48. } else { 0. };
     // Same first action for all outcomes. Repeat implies waiting for
     // the next distinct image. INPUT_DELAY already includes dispatch.
-    let reachable = |time: f64, speed: f64, vertical: f64| {
-        let target = x - (speed * time).round() as i32;
-        let face = y + (vertical * time).round() as i32;
-        target >= 397 && route::transfer_aligned(target, face, speed)
-    };
+    let reachable = |time: f64, speed: f64, vertical: f64| reachable(x, y, time, speed, vertical);
     // Just beyond the swing fit, use the observed fast compressed
     // sequences (live-23 through live-25) if the short local history
     // understates skip risk. Two single steps preceded each forecast.
