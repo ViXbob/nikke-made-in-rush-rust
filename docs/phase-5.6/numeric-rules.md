@@ -96,6 +96,59 @@ classifier score can establish an attachment. The
 [lamp labels](../../src/calibration/lamp_labels.csv) measure different
 questions and must retain their separate denominators.
 
+### Schema 9 transfer risk
+
+The [gap planner](../../src/control/planner/window/gap.rs) offers a
+comparison only with a measured fatal gap, a distinct descending pose
+and a single associated lamp. It keeps the existing focus, spacing,
+one-shot and release rules. Earlier schemas retain their original
+timing comparison, including the eight-percentage-point preference.
+
+The [fitter](../../src/calibration/fit/transfer.rs) counts one response
+per identifiable non-Rush transfer, including unconfirmed shots. For each
+of two outbound measurements, divide lamp displacement by the scroll
+step and subtract projectile displacement from its launch X in hook
+steps. The two rounded differences must agree. Use the fitted residual
+limits and reject half-step ambiguity. A hidden launch position, a
+duplicate or an interrupted flight cannot supply an extra vote. A
+Jeffreys half-count keeps each of the three supported lags possible.
+The fit report gives the counts and exclusions. The older elapsed-time
+distribution remains available for the historical comparisons.
+
+The [risk calculation](../../src/control/planner/window/risk.rs)
+accounts for misses and fatal continuations on the same response weights.
+For this gap a miss costs one. A projected catch followed by a measured
+fatal landing also costs one. When later terrain is unknown, the
+comparison ends at escape from this gap and records the unsupported
+continuation separately. No forecast confirms a catch.
+
+| Loss estimate | Contact evidence credited with survival |
+| --- | --- |
+| Nominal | A swept inner crossing weighted by the pooled transfer attachment mean |
+| Conservative | A sampled inner crossing weighted by the lower attachment estimate |
+| Optimistic | An outer crossing weighted by the upper attachment estimate. A rejected launch outside the fitted pose range remains unresolved. |
+
+These are sensitivity estimates. The attachment sample reflects the
+earlier policy's shot selection and provides little information on misses.
+The estimates cannot establish survival probabilities at a particular angle.
+
+For WAIT, work backward over the same remaining fall time. At each
+future observation compare firing with waiting again. The distribution
+of the next distinct advance depends on whether the last advance was one
+step or several. Repeats condition on the next usable observation.
+Branches beyond the horizon end on the fatal coast. Each decision sees
+the mixture of all launch lags. Only the current action can be dispatched.
+
+Separated loss intervals take precedence, with the existing measurement
+allowance expressed as a fraction of one relative projectile step.
+An early launch based solely on projecting a second tick after two
+compressed single advances also competes on nominal and conservative
+contact. WAIT must improve both estimates beyond the allowance. SHOT
+must improve the nominal estimate without materially worsening the
+conservative one. On overlap retain the ordinary launch or rescue
+comparison. See the [loss tests](../../tests/unit/control/transfer_risk.rs)
+and [matched and independent replays](../../tests/unit/control/risk_replay.rs).
+
 ### Motion, hazards and rewards
 
 - The original [swing fit](../../src/physics/reference.rs) covers

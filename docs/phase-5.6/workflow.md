@@ -33,7 +33,7 @@ tree. A fresh checkout needs the original full archives and logs.
 cargo build --release --locked
 $rush = '.\target\release\rush.exe'
 $manifest = 'recordings\phase56\corpus-40.json'
-$version = 'recordings\models\phase56-v8'
+$version = 'recordings\models\phase56-v9'
 & $rush import-auto --through 40 --workers 5 --output $manifest
 & $rush calibrate-auto --manifest $manifest --train-through 29 --output $version
 ```
@@ -286,10 +286,43 @@ original no-transfer policy through 4176 to isolate the later gap.
 During the full replay the first different action is the transfer at
 4076. No alternate physical outcome is known beyond that frame.
 
+## Schema 9 transfer checks
+
+Use a fresh local output directory. The original schema 8 snapshot
+from the first live-41 attempt is the reference. The two live-41 runs
+and ten live-42 runs bring the comparison to 78 attempts and 726,360
+frames. These are inspected regressions. Keep the historical 47-attempt
+Phase 5.5 comparison separate.
+
+```powershell
+$dir = 'recordings\phase56\transfer-review'
+New-Item -ItemType Directory -Path $dir
+$rush = '.\target\release\rush.exe'
+& $rush import-auto --through 42 --workers 5 --output "$dir\history.json"
+& $rush calibrate-auto --manifest "$dir\history.json" --train-through 29 --output "$dir\fit"
+& $rush evaluate-model --manifest "$dir\history.json" --model "$dir\fit\model.json" --incumbent recordings\live-41\run-01\snapshot.json --output "$dir\comparison" --strict --ablations
+& $rush replay-batch --manifest "$dir\history.json" --journal "$dir\comparison\journal.json"
+$env:RUSH_STRESS_MANIFEST = "$dir\history.json"
+$env:RUSH_STRESS_MODEL = "$dir\fit\model.json"
+$env:RUSH_RISK_OUTPUT = "$dir\paired.csv"
+try {
+    cargo test --release --locked --lib control::risk_replay::paired_transfers -- --ignored --exact
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST, Env:RUSH_STRESS_MODEL, Env:RUSH_RISK_OUTPUT
+}
+```
+
+The [paired test](../../tests/unit/control/risk_replay.rs) evaluates the
+candidate from the original controller state immediately before each
+comparison. It also runs independently from frame zero on the protected
+attempts. Both checks require waiting on the two high passes and preserving
+the measured catches on neighboring lamps. The original images after a
+changed launch cannot demonstrate a delayed catch.
+
 ## Compare and reproduce
 
 ```powershell
-$out = 'recordings\phase56\comparison-v8'
+$out = 'recordings\phase56\comparison-v9'
 $old = 'recordings\live-40\run-01\snapshot.json'
 & $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict --ablations
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json"

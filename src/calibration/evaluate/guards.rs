@@ -39,6 +39,45 @@ impl Checks {
             .map_or(0, |m| m.schema);
         let revised = schema >= 4;
         match (id.session, id.run) {
+            (41, 2) if schema >= 9 => {
+                check(12094, 12103, "compressed window with a viable sweep", shot);
+                check(12271, 12280, "later launch on the preceding descent", shot);
+                check(
+                    12329,
+                    12329,
+                    "defer the high transfer over the final gap",
+                    defer,
+                );
+            }
+            (42, 8) if schema >= 9 => {
+                check(9073, 9081, "first confirmed window", shot);
+                check(9132, 9141, "second confirmed window", shot);
+                check(9191, 9199, "third confirmed window", shot);
+                check(
+                    9248,
+                    9248,
+                    "retain the shot when early contact is marginal",
+                    defer,
+                );
+            }
+            (42, 6) if schema >= 9 => {
+                // Both schema 8 frozen proposals precede their recorded
+                // batch launches by one observation. Keep each prefix
+                // exact through its own held confirmation.
+                let lead = usize::from(mode == "Frozen");
+                check(
+                    13018 - lead,
+                    13028,
+                    "preserve late rescue after a repeated pose",
+                    held_transfer,
+                );
+                check(
+                    13253 - lead,
+                    13261,
+                    "preserve a second late rescue",
+                    held_transfer,
+                );
+            }
             (40, 1) if schema >= 8 => {
                 check(
                     4059,
@@ -505,6 +544,19 @@ impl Checks {
 fn held(d: &[Decision]) -> bool {
     d.iter()
         .all(|v| v.action == Action::Hold && v.deadline.is_some_and(|t| t > v.frame.t))
+}
+fn defer(d: &[Decision]) -> bool {
+    let c = d[0].comparison;
+    d[0].action == Action::Wait
+        && c.rank.choice == "risk-wait"
+        && c.wait.fatal < c.now.fatal
+        && c.rank.ranked
+}
+fn held_transfer(d: &[Decision]) -> bool {
+    d[0].action == Action::Transfer
+        && d[0].anchor.is_some()
+        && held(&d[1..])
+        && d.last().is_some_and(|p| p.evidence.latch)
 }
 fn recovering(d: &[Decision]) -> bool {
     d.iter()

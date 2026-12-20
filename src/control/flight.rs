@@ -437,12 +437,12 @@ impl Flight {
                                 || planner::closing_transfer(scene, &swing.descent, x, v));
                         // Consider a legal immediate shot before applying the
                         // nominal range gate. Waiting may skip the entire window.
+                        out.comparison.gap = gap;
                         if new_pose && out.evidence.policy.active() {
                             out.comparison =
                                 planner::window::evaluate(scene, &swing.descent, *out, x, v);
                         }
                         let advance = out.evidence.policy.timing && out.comparison.advance;
-                        out.comparison.gap = gap;
                         let choice = planner::rank::choose(
                             scene,
                             out,
@@ -458,7 +458,10 @@ impl Flight {
                         let extra = matches!(
                             choice,
                             Some(
-                                "last-resort-transfer" | "intercept-transfer" | "marginal-transfer"
+                                "last-resort-transfer"
+                                    | "intercept-transfer"
+                                    | "marginal-transfer"
+                                    | "risk-transfer"
                             )
                         );
                         if out
@@ -478,8 +481,10 @@ impl Flight {
                             out.comparison.advance = true;
                             out.comparison.now.lost = 1. - gap.now.possible;
                             out.comparison.wait.lost = 1. - gap.wait.possible;
-                            out.comparison.now.fatal = out.comparison.now.lost;
-                            out.comparison.wait.fatal = out.comparison.wait.lost;
+                            if gap.risk.is_none() {
+                                out.comparison.now.fatal = out.comparison.now.lost;
+                                out.comparison.wait.fatal = out.comparison.wait.lost;
+                            }
                             out.comparison.scenarios = 9;
                         }
                         let shot = choice.map(|_| Action::Transfer);

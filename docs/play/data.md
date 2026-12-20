@@ -166,7 +166,8 @@ advance. It never queues a key.
   The risk and window-loss columns summarize geometric scenarios. They
   do not predict an actual attachment rate. `supported=false` can also
   mark a timing decision whose speed interval only partly overlaps
-  the calibrated fit. `scenarios=0` means no comparison ran.
+  the calibrated fit. `scenarios` counts the timing or rescue scenarios.
+  A separate schema 9 gap comparison can run even if this count is zero.
 
 ## Phase 5.6 learning logs
 
@@ -193,6 +194,16 @@ For `marginal-transfer`, the two values give immediate possible
 coverage and the best possible coverage at any later launch.
 The uncertainty field gives the motion allowance used in the
 majority check. The ordinary weighted wait remains in `flight.csv`.
+
+On a [schema 9 fatal gap](../phase-5.6/numeric-rules.md#schema-9-transfer-risk),
+`now_risk` and `wait_risk` give nominal loss estimates. Window loss still
+describes timing. The `risk-transfer`, `risk-wait` and `risk-overlap`
+rankings report negative nominal losses as values. The latter leaves the
+established cue in control. The `fatal` and `unresolved` fields give the
+optimistic loss and the width of the contact interval. `now_unknown`
+and `wait_unknown` track possible contact with uncertain follow-up terrain
+separately. Do not add this mass to the interval. The coverage columns
+in `flight.csv` retain the earlier continuation-dependent comparison.
 
 New learning logs append `immediate` and four estimates per alternative
 under `now_`, `delay_` and `coast_`. A jump or shot competes with waiting

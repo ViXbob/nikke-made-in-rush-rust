@@ -210,8 +210,8 @@ pub(super) fn write_learning(
         r.wait,
         r.uncertainty,
         g.short,
-        g.now.unknown,
-        g.wait.unknown,
+        g.risk.map_or(g.now.unknown, |r| r.now.unknown),
+        g.risk.map_or(g.wait.unknown, |r| r.wait.unknown),
         r.coast,
         r.points_at_risk
     )?;

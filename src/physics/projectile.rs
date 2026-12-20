@@ -63,6 +63,11 @@ pub(crate) enum Hit {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Intercept {
     pub hit: Hit,
+    // The segment can cross the inner rectangle between two samples.
+    // Keep that evidence separate from contact on an actual tick.
+    pub swept_inner: bool,
+    /// An out-of-sample pose cannot establish that a shot would miss.
+    pub unsupported: bool,
     pub ticks: f64,
     pub separation: f64,
 }
@@ -200,19 +205,19 @@ pub(crate) fn project(
     let upper_error = learned
         .and_then(|(_, p)| p.measured)
         .map_or(0., |fit| fit.outward_error[1]);
-    if (260. - upper_error..=375.).contains(&y)
-        && let Some((at, _)) = segment(origin, travel, OUTER, end)
-    {
+    let seen = (260. - upper_error..=375.).contains(&y);
+    let fitted = (311.0..=413.).contains(&face);
+    result.unsupported = !seen || !fitted;
+    if seen && let Some((at, _)) = segment(origin, travel, OUTER, end) {
         result.hit = Hit::Marginal;
         result.ticks = first + at;
         // A swept-only crossing has less support than a measured tick
         // inside the inner region.
-        if let Some((a, b)) = segment(origin, travel, CORE, end)
-            && y >= 260.
-            && a.ceil() <= b
-            && (311.0..=413.).contains(&face)
-        {
-            result.hit = Hit::Core;
+        if let Some((a, b)) = segment(origin, travel, CORE, end) {
+            result.swept_inner = true;
+            if y >= 260. && a.ceil() <= b && fitted {
+                result.hit = Hit::Core;
+            }
         }
     }
     result

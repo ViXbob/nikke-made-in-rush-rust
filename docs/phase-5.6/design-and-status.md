@@ -1,6 +1,16 @@
 # Phase 5.6 design and implementation status
 
-**Schema 8 · offline comparison through live-40**
+**Schema 9 · transfer risk**
+
+The [fatal-gap comparison](numeric-rules.md#schema-9-transfer-risk)
+uses measured world-step response times and compares a shot now with
+waiting for another usable observation. The [replay checks](workflow.md#schema-9-transfer-checks)
+cover the high passes at live-41 run 2 frame 12329 and live-42 run 8
+frame 9248. Both recordings show the hook passing above the lamp while
+Space remains down. The candidate waits at both frames. A later catch
+and its effect on the score remain unobserved.
+
+**Schema 8 checkpoint · offline comparison through live-40**
 
 The [released-flight and damage-blink changes](#live-40-follow-up)
 use the existing CUDA detector and calibration coefficients. The
@@ -8,8 +18,8 @@ use the existing CUDA detector and calibration coefficients. The
 preceding changes. The original 63 attempts through live-38, the two
 live-39 cases and the newest live-40 recording total 587,111 observations.
 
-The goal remains **700,000 points**. The [verified record](../play/results.md#training-record)
-is **671,975**. [Live-40](../play/results.md#live-40) used schema 7.
+The goal at this checkpoint was **700,000 points**. The [verified record](../play/results.md#training-record)
+was **671,975**. [Live-40](../play/results.md#live-40) used schema 7.
 Phase 5 remains the default.
 See the [full design](README.md), [offline commands](workflow.md) and
 [earlier checkpoint](#evidence-at-the-checkpoint).

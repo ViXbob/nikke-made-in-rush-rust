@@ -45,7 +45,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 8;
+pub(crate) const VERSION: u32 = 9;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -203,6 +203,10 @@ pub(crate) struct Profile {
     pub launch_dy: f64,
     pub launch_spread: f64,
     pub first_ticks: [f64; 3],
+    /// World steps to the transfer's first outbound position. The
+    /// historical first_ticks instead bins elapsed time to visibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_ticks: Option<[f64; 3]>,
     pub response_us: [f64; 4],
     pub settle_us: f64,
     pub tap_visibility_us: f64,
@@ -252,6 +256,7 @@ impl ModelSnapshot {
             ) && (self.schema >= 3) == self.physics.motion.is_some()
                 && (self.schema >= 3) == self.physics.body.is_some()
                 && (self.schema >= 7) == self.physics.recovery.is_some()
+                && (self.schema >= 9) == self.physics.transfer_ticks.is_some()
                 && self.physics.recovery.is_none_or(Recovery::valid)
                 && self.size == [960, 740]
                 && (self.detector == detector()
@@ -352,8 +357,12 @@ impl ModelSnapshot {
             );
         }
         ensure!(
-            p.first_ticks.iter().all(|v| (0.0..=1.).contains(v))
-                && (p.first_ticks.iter().sum::<f64>() - 1.).abs() < 1e-8,
+            std::iter::once(p.first_ticks)
+                .chain(p.transfer_ticks)
+                .all(|row| {
+                    row.iter().all(|v| (0.0..=1.).contains(v))
+                        && (row.iter().sum::<f64>() - 1.).abs() < 1e-8
+                }),
             "invalid launch timing"
         );
         ensure!(

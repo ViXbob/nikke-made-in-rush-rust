@@ -14,6 +14,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Serialize;
 mod recovery;
+mod transfer;
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -83,6 +84,7 @@ impl CounterCheck {
 struct Pool {
     review: super::reviewed::Review,
     recovery: recovery::Samples,
+    transfer: transfer::Samples,
     pickup_y: Vec<f64>,
     // Counter changes during one magnet passage or a full Rush.
     magnet: Vec<(i32, i32)>,
@@ -427,6 +429,9 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
             pool.response[kind].push((run.inputs[k].observed - at) as f64);
         }
         pool.recovery.shot(run, i, at, kind, stages, d.rush);
+        if kind == 2 && !d.rush {
+            pool.transfer.observe(run, ds, i, end, stages);
+        }
         let Some(k) = stages.confirmation else {
             if labels[end].ending {
                 log(end, "shot-censored", "verified-end", at)?;
@@ -854,6 +859,7 @@ pub fn fit(opts: Fit) -> Result<()> {
     let mut guard = Vec::new();
     let mut identity = blake3::Hasher::new();
     identity.update(recovery::METHOD.as_bytes());
+    identity.update(transfer::METHOD.as_bytes());
     let mut motion = super::motion::Review::default();
     let mut hazards = super::hazards::Review::default();
     for labels in [
@@ -1012,6 +1018,13 @@ pub fn fit(opts: Fit) -> Result<()> {
     // the independently measured near-constant outward speed.
     let hook_dx = median(&train.dx);
     let x_error = error(&train.dx, hook_dx, 0.995);
+    let geometry = transfer::Geometry {
+        launch_dx: median(&train.launch_x),
+        hook_dx,
+        hook_error: x_error,
+        scroll_error: quantile(&train.scroll, 0.95),
+    };
+    let transfer = train.transfer.report(&geometry);
     let (hook_dy, y_error) = transfer_rise(&train.transfers, hook_dx, x_error)?;
     let widths = recovery::widths(opts.train_through)?;
     let recovery = train.recovery.fit(hook_dx, x_error)?;
@@ -1064,7 +1077,7 @@ pub fn fit(opts: Fit) -> Result<()> {
             cross_offset: cross,
             cross_spread: error(&train.cross, cross, 0.975),
             cross_step: quantile(&train.steps, 0.99),
-            scroll_error: quantile(&train.scroll, 0.95),
+            scroll_error: geometry.scroll_error,
             hook_dx,
             hook_dy,
             hook_offset: quantile(&train.offset, 0.995),
@@ -1073,12 +1086,13 @@ pub fn fit(opts: Fit) -> Result<()> {
             hook_row: row,
             row_error: error(&train.row, row, 0.99),
             transfer_x_max: quantile(&train.transfer_x, 1.),
-            launch_dx: median(&train.launch_x),
+            launch_dx: geometry.launch_dx,
             launch_dy: launch,
             launch_spread: error(&train.launch_y, launch, 0.9),
             first_ticks: train
                 .first
                 .map(|v| f64::from(v) / f64::from(train.first.iter().sum::<u32>())),
+            transfer_ticks: Some(transfer.fit()?),
             response_us: std::array::from_fn(|i| median(&train.response[i])),
             settle_us: quantile(&train.settle, 0.99),
             tap_visibility_us: quantile(&train.response[0], 0.975),
@@ -1113,6 +1127,12 @@ pub fn fit(opts: Fit) -> Result<()> {
         .map(|c| serde_json::json!({"source":c,"error":c.error(weights)}))
         .collect::<Vec<_>>();
     let report = serde_json::json!({
+        "transfer_ticks":{
+            "method":transfer::METHOD,
+            "training":transfer,
+            "development":develop.transfer.report(&geometry),
+            "validation":validation.transfer.report(&geometry)
+        },
         "recovery":{
             "method":recovery::METHOD,
             "mask_labels":recovery::GEOMETRY,

@@ -194,7 +194,42 @@ pub(in crate::control) fn choose(
     // of the launch interval we cannot resolve remain ties.
     let uncertainty = (m.noise + d.evidence.sigma + g.descent_error) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
-    let preferred = if m.schema >= 3 {
+    let outer = p.transfer_x_max + m.speed * p.response_us[2] * 1e-6;
+    // A measured gap has one decision for both clocks and all response
+    // lags. Only unresolved alternatives need the established launch
+    // and last-resort rules below. Never apply a second timing premium.
+    let unified = g.risk.filter(|_| {
+        action == Action::Transfer && coast == route::Coast::FatalGap && !reference.marker
+    });
+    let preferred = if let Some(pair) = unified {
+        rank.evaluated = true;
+        rank.immediate = Some(action);
+        rank.options = [
+            pair.now.risk(),
+            pair.wait.risk(),
+            Risk {
+                fatal: 1.,
+                ..Risk::default()
+            },
+        ];
+        let cmp = &mut d.comparison;
+        cmp.now.fatal = pair.now.loss;
+        cmp.wait.fatal = pair.wait.loss;
+        let projected =
+            reference.advance && !reference.closing && !reference.aligned && cmp.projected_skip;
+        let can_rescue = d.evidence.policy.rescue && f64::from(x) <= outer && g.now.possible > 0.;
+        if let Some(fire) = pair.fire(uncertainty, projected)
+            && (!fire || prior.is_some() || can_rescue)
+        {
+            rank.choice = if fire { "risk-transfer" } else { "risk-wait" };
+            rank.ranked = true;
+            rank.now = -pair.now.loss;
+            rank.wait = -pair.wait.loss;
+            cmp.rank = rank;
+            return fire.then_some(prior.unwrap_or("risk-transfer"));
+        }
+        None
+    } else if m.schema >= 3 {
         super::first::shot(d, &mut rank, action, coast, elapsed, m)
     } else {
         None
@@ -211,7 +246,6 @@ pub(in crate::control) fn choose(
         rank.wait = g.wait.core - cost * (1. - g.wait.possible);
         // Require positive demonstrated launch support when extrapolating
         // beyond the most distant successful launch in the training split.
-        let outer = p.transfer_x_max + m.speed * p.response_us[2] * 1e-6;
         // A launch beyond the trained range can be plausible, but
         // cannot earn core support until a measured advance closes it.
         if f64::from(x) > outer {
@@ -379,6 +413,14 @@ pub(in crate::control) fn choose(
             prior
         }
     };
+    if let Some(pair) = unified
+        && !rank.ranked
+    {
+        rank.now = -pair.now.loss;
+        rank.wait = -pair.wait.loss;
+        rank.uncertainty = uncertainty;
+        rank.choice = "risk-overlap";
+    }
     d.comparison.rank = rank;
     choice
 }

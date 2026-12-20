@@ -1,6 +1,6 @@
 //! One remaining shot on a measured gap. Compare the same immediate
 //! action across all launch responses, including misses in the denominator.
-use super::{Decision, Frame, ROOT_X, Scene, physics, route};
+use super::{Decision, Frame, ROOT_X, Scene, physics, risk, route};
 use crate::control::Action;
 use crate::vision::kind::ANCHOR;
 use physics::{
@@ -16,10 +16,14 @@ pub(crate) struct Coverage {
     // One bit per first-visible response tick. Only meaningful for
     // an individual launch, before averaging over future observations.
     responses: u8,
+    // Outbound contact and the subsequent swing have different support.
+    // Preserve both even when the legacy comparison abstains.
+    pub(super) shot: risk::Shot,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Assessment {
+    pub risk: Option<risk::Pair>,
     pub coast: route::Coast,
     pub now: Coverage,
     pub wait: Coverage,
@@ -122,30 +126,19 @@ impl Descent {
             if first == 1 && wait == 0 {
                 out.miss = hit.separation;
             }
-            if hit.hit == Hit::Miss {
+            let coast = (hit.hit != Hit::Miss)
+                .then(|| self.continuation(scene, wait, hit.ticks))
+                .flatten();
+            if let Some(ticks) = self.learned.and_then(|m| m.profile.transfer_ticks) {
+                score.shot.observe(ticks[first - 1], hit, coast);
+            }
+            if hit.hit == Hit::Miss || coast == Some(route::Coast::FatalGap) {
                 continue;
             }
-            // The first settled center trails the lamp by about 50 px.
-            // Confirm two distinct steps later. Never use this as a latch.
-            let settle = hit.ticks.ceil() + 2.;
-            let contact = super::super::Continuation::new(
-                self.learned.filter(|_| self.measured),
-                true,
-                false,
-                Some((settle - wait as f64) / 60.),
-            );
-            if let Some((p, margin)) = contact.project(self.speed, self.lamp.0, settle / 60.) {
-                let next = route::project(scene, self.speed, settle / 60. + p.seconds, margin);
-                if route::coast(scene, next.x, (self.speed * margin).ceil() as i32)
-                    == route::Coast::FatalGap
-                {
-                    continue;
-                }
-                if hit.hit == Hit::Core {
-                    score.core += weight;
-                }
-            } else {
+            if coast.is_none() {
                 score.unknown += weight;
+            } else if hit.hit == Hit::Core {
+                score.core += weight;
             }
             if wait == 0 && out.contact == 0. {
                 out.contact = hit.ticks;
@@ -156,6 +149,25 @@ impl Descent {
             }
         }
         score
+    }
+
+    fn continuation(&self, scene: &Scene, wait: usize, ticks: f64) -> Option<route::Coast> {
+        // Forecast confirmation two steps after the first settled center.
+        // This is conditional on a catch and cannot establish a latch.
+        let settle = ticks.ceil() + 2.;
+        let contact = super::super::Continuation::new(
+            self.learned.filter(|_| self.measured),
+            true,
+            false,
+            Some((settle - wait as f64) / 60.),
+        );
+        let (p, margin) = contact.project(self.speed, self.lamp.0, settle / 60.)?;
+        let next = route::project(scene, self.speed, settle / 60. + p.seconds, margin);
+        Some(route::coast(
+            scene,
+            next.x,
+            (self.speed * margin).ceil() as i32,
+        ))
     }
 }
 
@@ -314,6 +326,11 @@ pub(in crate::control) fn rescue(
         *score = motion.at(scene, delay, &mut result);
     }
     result.now = scores[0];
+    if result.coast == route::Coast::FatalGap
+        && let Some(m) = e.learned.filter(|m| m.schema >= 9)
+    {
+        result.risk = risk::compare(&scores[..=last], m);
+    }
     if e.learned.is_some_and(|m| m.schema >= 5)
         && result.coast == route::Coast::FatalGap
         && !result.short

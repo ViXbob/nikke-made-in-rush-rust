@@ -55,15 +55,7 @@ impl Risk {
 // Condition on the next usable advance. If no such observation has
 // positive support, keep the unknown mass instead of normalizing it away.
 pub(super) fn advances(m: Forecast) -> [f64; 3] {
-    let repeats = m.after_repeat[1..].iter().sum::<f64>();
-    std::array::from_fn(|j| {
-        m.cadence[j + 1]
-            + if repeats > 0. {
-                m.cadence[0] * m.after_repeat[j + 1] / repeats
-            } else {
-                0.
-            }
-    })
+    super::window::risk::advances(m.cadence, m.after_repeat)
 }
 
 impl Ranking {

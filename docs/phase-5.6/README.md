@@ -1,14 +1,15 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
-**Start with the [detailed design and implementation status](design-and-status.md)**
-for the schema 8 [flight and blink changes](design-and-status.md#live-40-follow-up), earlier fixes and the
+**Start with the [schema 9 transfer comparison](numeric-rules.md#schema-9-transfer-risk)**
+and the [replay workflow](workflow.md#schema-9-transfer-checks). See the
+schema 8 [flight and blink changes](design-and-status.md#live-40-follow-up), earlier fixes and the
 [outcomes requiring new evidence](design-and-status.md#what-still-requires-new-evidence).
 This document retains the long-term specification and acceptance cases.
 
 **Design and acceptance criteria.** The objective is **700,000 points in one run**.
 [Phase 5.5](../phase-5.5/README.md) at checkpoint `02bb9f6` is the
-comparison baseline. The verified [training record](../play/results.md#training-record)
-remains 671,975. See the [implementation and offline workflow](workflow.md)
+comparison baseline. See the [training record](../play/results.md#training-record)
+and the [implementation and offline workflow](workflow.md)
 for the opt-in modes and the [live-35 checkpoint](../play/results.md#phase-56-training-results)
 for the measured results. The [remaining limits](workflow.md#current-limits)
 include uncertainty in rare misses, marker offsets and live outcomes

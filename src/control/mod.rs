@@ -16,6 +16,9 @@ mod lifecycle;
 #[path = "../../tests/unit/control/live.rs"]
 mod live_runs;
 #[cfg(test)]
+#[path = "../../tests/unit/control/risk_replay.rs"]
+mod risk_replay;
+#[cfg(test)]
 #[path = "../../tests/unit/control/controller.rs"]
 mod tests;
 #[cfg(test)]

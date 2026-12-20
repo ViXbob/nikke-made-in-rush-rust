@@ -1,11 +1,11 @@
 {
-  "schema": 8,
+  "schema": 9,
   "detector": 13880443117688625160,
   "size": [
     960,
     740
   ],
-  "training": "47b55dfcd0dc09820ea9496edb987f7bd40b20f260a25f70ba59bfd056dd5e7c",
+  "training": "9b3aa004848a17473d0c15e664e2bca713ad5dd25ce7a7122f1602d9930380a6",
   "train_through": 29,
   "development_through": 30,
   "counts": [
@@ -399,6 +399,11 @@
       0.43149284253578735,
       0.5644171779141104,
       0.00408997955010225
+    ],
+    "transfer_ticks": [
+      0.6818742293464858,
+      0.31689272503082616,
+      0.0012330456226880395
     ],
     "response_us": [
       54662.0,

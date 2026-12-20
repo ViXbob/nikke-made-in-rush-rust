@@ -1,6 +1,7 @@
 //! One decision under shared timing and motion hypotheses. These are
 //! estimates of geometric window survival, not probabilities of a latch.
 mod gap;
+pub(super) mod risk;
 use super::{Continuation, INPUT_DELAY, Outcome, TICK, route};
 use crate::control::Decision;
 use crate::physics::{self, Frame, ROOT_X};
@@ -24,6 +25,9 @@ pub(crate) struct Forecast {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
+    /// Only a hypothetical second tick would close the window. Unlike
+    /// measured skips, two recent single advances leave time to replan.
+    pub projected_skip: bool,
     pub forecast: Forecast,
     pub rank: super::rank::Ranking,
     pub gap: gap::Assessment,
@@ -58,6 +62,7 @@ pub(in crate::control) fn evaluate(
     let mut result = Comparison {
         reason: "no-evidence",
         forecast: d.comparison.forecast,
+        gap: d.comparison.gap,
         ..Default::default()
     };
     let [a, b, f] = *samples;
@@ -172,7 +177,8 @@ pub(in crate::control) fn evaluate(
     // sequences (live-23 through live-25) if the short local history
     // understates skip risk. Two single steps preceded each forecast.
     let compressed = gap && !result.supported && v >= 800. && single_steps && ahead;
-    let weights = if compressed && e.cadence[2] + e.cadence[3] < 27. / 312. {
+    let unified = d.comparison.gap.risk.is_some();
+    let weights = if !unified && compressed && e.cadence[2] + e.cadence[3] < 27. / 312. {
         [5., 280., 27., 0.].map(|n| n / 312.)
     } else {
         e.cadence
@@ -194,9 +200,16 @@ pub(in crate::control) fn evaluate(
             result.scenarios += 1;
         }
     }
-    let safer = result.now.fatal + 0.08 < result.wait.fatal;
-    let similar = (result.now.fatal - result.wait.fatal).abs() <= 0.08;
-    let better = similar && result.now.value > result.wait.value + 4.;
+    let timing = || {
+        if unified {
+            // Eligibility only. The ranker prices a miss and the wait
+            // branch before accepting an early transfer.
+            return result.wait.lost > result.now.lost;
+        }
+        let safer = result.now.fatal + 0.08 < result.wait.fatal;
+        let similar = (result.now.fatal - result.wait.fatal).abs() <= 0.08;
+        safer || (similar && result.now.value > result.wait.value + 4.)
+    };
     // Inside the normal band the beam still accounts for the full route.
     // Outside it, only advance a shot if the next ordinary tick cannot
     // enter normal range and dispatch remains robust to timing error.
@@ -224,7 +237,8 @@ pub(in crate::control) fn evaluate(
         && at_limit
         && result.now.lost < 0.25
         && reachable(INPUT_DELAY, v, vy)
-        && (safer || better);
+        && timing();
+    result.projected_skip = unified && result.advance && compressed && next < 425.;
     result.reason = if result.advance {
         "window-closing"
     } else {

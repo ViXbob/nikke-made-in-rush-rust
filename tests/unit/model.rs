@@ -57,6 +57,29 @@ fn snapshots_are_typed_bounded_and_round_trip() {
 }
 
 #[test]
+fn transfer_response_distribution_is_required_only_in_schema_nine() {
+    let mut m = ModelSnapshot::builtin().unwrap();
+    m.schema = 9;
+    for ticks in [
+        None,
+        Some([0.; 3]),
+        Some([1., -0.25, 0.25]),
+        Some([0., f64::NAN, 1.]),
+    ] {
+        m.physics.transfer_ticks = ticks;
+        assert!(m.validate().is_err());
+    }
+    m.physics.transfer_ticks = Some([0.5, 0.5, 0.]);
+    m.validate().unwrap();
+    m.schema = 8;
+    assert!(m.validate().is_err());
+    m.physics.transfer_ticks = None;
+    let old = serde_json::to_string(&m).unwrap();
+    assert!(!old.contains("transfer_ticks"));
+    assert_eq!(ModelSnapshot::parse(old.as_bytes()).unwrap(), m);
+}
+
+#[test]
 fn measured_motion_has_distinct_contact_classes_and_bounded_sensor_support() {
     let mut m = ModelSnapshot::builtin().unwrap();
     let v = m.physics.measured.as_mut().unwrap();
@@ -79,16 +102,19 @@ fn only_reviewed_detector_revisions_are_compatible_with_older_profiles() {
     assert!(m.validate().is_err());
     m.schema = 5;
     m.physics.recovery = None;
+    let transfer_ticks = m.physics.transfer_ticks.take();
     assert!(m.validate().is_ok());
     m.schema = 6;
     m.detector = UNIFIED_DETECTOR;
     assert!(m.validate().is_ok());
     m.schema = VERSION;
     m.physics.recovery = ModelSnapshot::builtin().unwrap().physics.recovery;
+    m.physics.transfer_ticks = transfer_ticks;
     assert!(m.validate().is_ok());
     m.detector = ORIGINAL_COUNTERS;
     assert!(m.validate().is_err(), "new model with the old detector");
     m.physics.recovery = None;
+    m.physics.transfer_ticks = None;
     m.schema = 4;
     assert!(m.validate().is_err(), "schema 4 used the revised reader");
     m.schema = 3;
