@@ -131,6 +131,10 @@ fn replay_session(session: usize) -> Result<()> {
             "{name} wrong analysis size"
         );
         let csv = fs::read_to_string(dir.join("frames.csv")).with_context(|| name.clone())?;
+        let mut review = crate::calibration::detector::Review::new(
+            crate::model::ORIGINAL_COUNTERS,
+            blake3::hash(csv.as_bytes()).to_hex().as_str(),
+        )?;
         let cache = cache::Cache::new(&archive, session, run, frames, objects)?;
         let data = if fresh { None } else { cache.load() };
         let mut cached = data.as_deref();
@@ -164,13 +168,13 @@ fn replay_session(session: usize) -> Result<()> {
             column("focused")?,
         );
         let (action, reason, boxes) = (column("action")?, column("reason")?, column("objects")?);
+        let mut coins = crate::calibration::coins::CoinAudit::new(dir)?;
+        let (gold, silver) = (column("gold")?, column("silver")?);
         let hud = [
             column("hp_pct")?,
             column("rush_pct")?,
             column("fragments")?,
             column("metres")?,
-            column("gold")?,
-            column("silver")?,
             column("total_score")?,
         ];
         let mut classic = Trace::new(false);
@@ -226,27 +230,32 @@ fn replay_session(session: usize) -> Result<()> {
             let focused = row[focus].parse::<bool>()?;
             ensure!(s.overflow == 0, "{name} detection overflow at frame {i}");
             detected += s.objects().len();
+            coins.observe(i, t, o, [row[gold], row[silver]], [s.gold, s.silver])?;
             // Older builds predate the current hook search and low-HP reader.
             // Keep current per-run counts for all, plus frame-level checks
             // where the original HUD and object count are directly comparable.
             if session >= 28 {
-                ensure!(
-                    s.objects().len() == row[boxes].parse::<usize>()?,
-                    "{name} objects at frame {i}"
-                );
-                for (col, actual) in hud.into_iter().zip([
-                    s.hp,
-                    s.rush,
-                    s.fragments,
-                    s.metres,
-                    s.legacy_gold,
-                    s.legacy_silver,
-                    s.total_score,
-                ]) {
-                    let expected = if row[col].is_empty() {
-                        -1
-                    } else {
-                        row[col].parse::<i32>()?
+                review.count(i, row[boxes].parse()?, &s)?;
+                for (col, actual) in
+                    hud.into_iter()
+                        .zip([s.hp, s.rush, s.fragments, s.metres, s.total_score])
+                {
+                    // The original reader lost a 1 as these two cards
+                    // faded. Check the independently reviewed scores and
+                    // the button state on all six recovered observations.
+                    let expected = match (header[col], session, run, i) {
+                        ("total_score", 28, 2, 9..=10) => {
+                            assert!(row[col].is_empty());
+                            assert_eq!(s.training_restart, 0);
+                            483_215
+                        }
+                        ("total_score", 32, 3, 6..=9) => {
+                            assert!(row[col].is_empty());
+                            assert_eq!(s.training_restart, i32::from(i == 6));
+                            265_130
+                        }
+                        _ if row[col].is_empty() => -1,
+                        _ => row[col].parse::<i32>()?,
                     };
                     ensure!(
                         expected == actual,
@@ -328,6 +337,13 @@ fn replay_session(session: usize) -> Result<()> {
                 phase55::check((session, run, i), &s, &b, &mut deadline);
             }
         }
+        coins.finish()?;
+        review.finish(
+            blake3::hash(data.as_deref().unwrap_or(&encoded))
+                .to_hex()
+                .as_str(),
+            session >= 28,
+        )?;
         ensure!(lines.next().is_none(), "{name} extra CSV rows");
         ensure!(down.is_none(), "{name} key held at end of Phase 5.6 replay");
         ensure!(

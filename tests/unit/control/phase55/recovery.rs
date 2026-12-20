@@ -161,22 +161,22 @@ fn upper_projectile_may_hide_briefly_but_cannot_confirm_or_renew_itself() {
         sample(0.075, 509, None, 424),
         sample(0.09, 495, None, 441),
     ];
-    assert!(Flight::transfer_progress(&beam, &arc, 0.09));
-    assert!(!Flight::transfer_progress(&beam, &arc, 0.101));
-    assert!(!Flight::transfer_progress(&Scene::fixture(&[]), &arc, 0.09));
+    assert!(Flight::default().transfer_progress(&beam, &arc, 0.09));
+    assert!(!Flight::default().transfer_progress(&beam, &arc, 0.101));
+    assert!(!Flight::default().transfer_progress(&Scene::fixture(&[]), &arc, 0.09));
     let mut missing = arc;
     missing[0].hook = None;
-    assert!(!Flight::transfer_progress(&beam, &missing, 0.09));
+    assert!(!Flight::default().transfer_progress(&beam, &missing, 0.09));
     let pair = [
         sample(0.113, 480, Some((429, 289)), 460),
         sample(0.134, 452, Some((400, 288)), 482),
         sample(0.140, 452, Some((400, 288)), 482),
     ];
-    assert!(Flight::transfer_progress(&beam, &pair, 0.14));
-    assert!(!Flight::transfer_progress(&beam, &pair, 0.211));
+    assert!(Flight::default().transfer_progress(&beam, &pair, 0.14));
+    assert!(!Flight::default().transfer_progress(&beam, &pair, 0.211));
     let mut stray = pair;
     stray[0].hook = Some((452, 289));
-    assert!(!Flight::transfer_progress(&beam, &stray, 0.140));
+    assert!(!Flight::default().transfer_progress(&beam, &stray, 0.140));
 }
 
 #[test]

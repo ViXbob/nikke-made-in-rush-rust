@@ -539,6 +539,16 @@ impl Flight {
         match e.hook {
             Visibility::Contradiction => return None,
             Visibility::Measured | Visibility::Clipped => return Some(SwingEvidence::Hook),
+            Visibility::Repeated => {
+                // The support age is measured from the last distinct
+                // hook/lamp pair. A second duplicate cannot reset it.
+                return d
+                    .evidence
+                    .learned
+                    .filter(|m| m.schema >= 6 && m.recent(e.hook_age))
+                    .filter(|_| !d.evidence.ambiguous && d.frame.hook.is_some())
+                    .map(|_| SwingEvidence::Hook);
+            }
             Visibility::Exited if scene.hp > 0 && scene.rush < 0 => {
                 if let Some(marker) = s.marker_evidence(scene, recent, d, estimate) {
                     return Some(marker);

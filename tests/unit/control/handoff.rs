@@ -62,6 +62,56 @@ fn clipped(case: &str) -> (Scene, Flight, Decision) {
 }
 
 #[test]
+fn repeated_hook_grace_requires_the_same_fresh_owned_swing() {
+    for case in [
+        "repeat",
+        "overdue",
+        "ambiguous",
+        "missing",
+        "unowned",
+        "deadline",
+        "v5",
+    ] {
+        let (s, mut f, mut d) = clipped("paired");
+        d.frame.t = 1.143577;
+        d.frame.hook = Some((222, 289));
+        d.frame.healing_y = Some(440);
+        let e = &mut d.evidence.support;
+        e.hook = belief::Visibility::Repeated;
+        e.distinct = false;
+        e.hook_age = d.frame.t - 1.13;
+        let deadline = f.trace().release_by;
+        match case {
+            "overdue" => {
+                d.frame.t = 1.155;
+                e.hook_age = 0.025;
+            }
+            "ambiguous" => d.evidence.ambiguous = true,
+            "missing" => d.frame.hook = None,
+            "unowned" => f.held = None,
+            "deadline" => d.frame.t = deadline.unwrap(),
+            "v5" => d.evidence.learned.as_mut().unwrap().schema = 5,
+            _ => {}
+        }
+        let next = reconcile(&mut f, &s, d);
+        assert_eq!(
+            next.is_some_and(|(a, _)| a == Action::Hold),
+            case == "repeat",
+            "{case}"
+        );
+        assert_eq!(f.trace().release_by, deadline);
+        if case == "deadline" {
+            assert_eq!(next, Some((Action::Release, "swing-release")));
+        }
+        if case == "repeat" {
+            d.frame.t = 1.155;
+            d.evidence.support.hook_age = 0.025;
+            assert!(reconcile(&mut f, &s, d).is_none());
+        }
+    }
+}
+
+#[test]
 fn handoff_requires_distinct_pairs_and_an_expected_exit() {
     for case in ["no overlap", "checkpoint", "repeat", "untracked exit"] {
         let (s, mut f, mut d) = clipped(case);

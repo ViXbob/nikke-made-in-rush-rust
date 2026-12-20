@@ -105,6 +105,38 @@ pickup once and accounts for HP drain and hazard proximity. The
 [learning logs](data.md#phase-56-learning-logs) distinguish a firm
 ranking from a decision made with incomplete evidence.
 
+### Hook recognition across the playfield
+
+The [CUDA detector](../../kernels/scene.cuh) searches the entire
+playfield, from Y 194 through 601 in reference pixels. It tests for
+the hook's blue-purple interior after all pickup colors. An accepted
+connected component produces one ordinary `HOOK` mark centered on the
+measured bounds. Multiple candidates remain separate for tracking.
+A detected projectile alone cannot establish an attachment.
+
+The interior color ranges are red 53–65, green 58–68 and blue 97–112.
+These are measured sprite colors on the 8-bit RGBA image. A review of
+147 hook-colored components in saved gameplay images included 133 clear
+of the crop edges. Their widths were 27–28 px and heights 15–27 px.
+The shortest examples were partly obscured by Rush effects. The
+following acceptance ranges allow for antialiasing and visibility
+changes. The sample includes repeats and does not measure general recall.
+
+| Geometry | Check and purpose |
+| --- | --- |
+| All candidates | Require a 16–34 × 14–33 px interior, 95–565 matching pixels and 40–90% fill. Sparse rings and solid patches fail the fill check. |
+| In flight | Require at least 21 × 18 px, 290 matching pixels and dark pixels at four or more of eight points around the outline. Eighteen uncropped examples away from the lamps had 471–485 matching pixels and six to eight dark rim samples. |
+| In flight during Rush | A horizontal streak can hide the upper half of a projectile. Accept a partial body only with measured Rush, at least 27 px of width and 236 matching pixels, half the smallest full body rounded up. Keep the same four-hit rim requirement. Live-26 run 5 frame 5729 had a 28 × 14 px body with 289 matching pixels and four rim hits. |
+| Interior intersects Y 288–289 | Retain partial components at the observed chandelier row, including clips at the left edge and overlays during Rush. The tracker still checks relative motion before confirming a latch. |
+
+In live-38 run 6 a clipped color search had retained only 143 pixels
+of the outbound hook in a 20 × 11 px patch. The full component at
+frames 2978 and 2979 contains 482 pixels in a 28 × 26 px box centered
+at (363, 350). Both images yield the same mark. The second image adds
+no independent movement. [GPU regression cases](../../tests/integration/hook.rs)
+also cover the visible launches at Y 389 and 403 in run 2, multiple
+candidates, disconnected shapes, pickup colors and non-game screens.
+
 ## Tracking through occlusion
 
 After Rush, the [gauge filter](../../src/control/gauge.rs) waits for

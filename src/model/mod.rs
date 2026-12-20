@@ -45,12 +45,13 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 5;
-// Only this reviewed pair is interchangeable for control. Both coin
-// interpretations are computed from the same CUDA samples. Neither HUD
-// count is an input to the controller, gate or learning worker.
+pub(crate) const VERSION: u32 = 6;
+// Reviewed migrations only. Prior policies can be evaluated on
+// current measurements. Offline import binds each historical log to
+// its reviewed scene digest. Raw scene caches still require exact PTX.
 pub(crate) const ORIGINAL_COUNTERS: u64 = 17_007_148_509_540_138_739;
-const REVISED_COUNTERS: u64 = 1_538_240_783_424_452_299;
+pub(crate) const REVISED_COUNTERS: u64 = 1_538_240_783_424_452_299;
+pub(crate) const UNIFIED_DETECTOR: u64 = 13_880_443_117_688_625_160;
 
 /// Profile compatibility follows detector semantics. A line-ending
 /// change or updating unrelated CLI dependencies must not invalidate
@@ -204,14 +205,16 @@ impl ModelSnapshot {
         ensure!(
             matches!(
                 (self.schema, self.physics.measured.is_some()),
-                (1, false) | (2 | 3 | 4 | VERSION, true)
+                (1, false) | (2 | 3 | 4 | 5 | VERSION, true)
             ) && (self.schema >= 3) == self.physics.motion.is_some()
                 && (self.schema >= 3) == self.physics.body.is_some()
                 && self.size == [960, 740]
                 && (self.detector == detector()
-                    || (self.schema <= 3
-                        && self.detector == ORIGINAL_COUNTERS
-                        && detector() == REVISED_COUNTERS)),
+                    || (detector() == UNIFIED_DETECTOR
+                        && matches!(
+                            (self.schema, self.detector),
+                            (1..=3, ORIGINAL_COUNTERS) | (4..=5, REVISED_COUNTERS)
+                        ))),
             "model schema, reference size or detector mismatch"
         );
         ensure!(

@@ -71,10 +71,15 @@ fn measured_motion_has_distinct_contact_classes_and_bounded_sensor_support() {
 }
 
 #[test]
-fn only_the_reviewed_coin_reader_change_is_compatible_with_older_profiles() {
+fn only_reviewed_detector_revisions_are_compatible_with_older_profiles() {
     let mut m = ModelSnapshot::builtin().unwrap();
     assert_eq!(m.schema, VERSION);
-    assert_eq!(m.detector, REVISED_COUNTERS);
+    assert_eq!(m.detector, UNIFIED_DETECTOR);
+    m.detector = REVISED_COUNTERS;
+    assert!(m.validate().is_err());
+    m.schema = 5;
+    assert!(m.validate().is_ok());
+    m.schema = VERSION;
     m.detector = ORIGINAL_COUNTERS;
     assert!(m.validate().is_err(), "new model with the old detector");
     m.schema = 4;

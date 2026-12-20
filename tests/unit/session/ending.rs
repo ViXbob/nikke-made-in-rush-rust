@@ -87,11 +87,11 @@ fn fall_wipe_freeze_or_missing_evidence_cannot_qualify() {
 }
 
 #[test]
-#[ignore = "requires the live-28 through live-37 original frame logs"]
+#[ignore = "requires the live-28 through live-38 original frame logs"]
 fn modern_recording_endings() {
     use std::fs;
     let mut eligible = 0;
-    for session in 28..=37 {
+    for session in 28..=38 {
         let dir = format!("recordings/live-{session}");
         let log = fs::read_to_string(format!("{dir}/runs.csv")).unwrap();
         for r in log.lines().skip(1) {
@@ -136,11 +136,12 @@ fn modern_recording_endings() {
                     | (34, 1)
                     | (35, 1 | 3)
                     | (36, 1..=3)
+                    | (38, 1..=5)
             );
             assert_eq!(e.depleted(), expected, "live-{session} run {run} {r}");
             eligible +=
                 usize::from(e.depleted() && !result[4].is_empty() && result[1] == "stationary");
         }
     }
-    assert_eq!(eligible, 14);
+    assert_eq!(eligible, 19);
 }

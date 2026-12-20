@@ -33,8 +33,6 @@ fn round_trip_keeps_clocks_hud_edges_and_ordered_observations() {
     full.metres = 452;
     full.gold = 222;
     full.silver = 333;
-    full.legacy_gold = 228;
-    full.legacy_silver = 331;
     full.total_score = 595_445;
     full.training_restart = 1;
     full.menu = 2;
@@ -50,7 +48,7 @@ fn round_trip_keeps_clocks_hud_edges_and_ordered_observations() {
     assert_eq!(decode(&mut input), Some((u64::MAX, 103, full)));
     assert_eq!(decode(&mut input), Some((123, 122, max)));
     assert!(input.is_empty());
-    assert!(decode(&mut &data[..83]).is_none());
+    assert!(decode(&mut &data[..75]).is_none());
     data[16..20].copy_from_slice(&129u32.to_le_bytes());
     assert!(decode(&mut &data[..]).is_none());
 }

@@ -151,6 +151,13 @@ advance. It never queues a key.
 
 ## Phase 5.6 learning logs
 
+Schema 6 appends `hook_view`, `hook_age_ms`, `hook_x`, `hook_y` and
+`hook_candidates` to `learning.csv`. The count covers every raw hook
+candidate exported in `objects.csv`. The coordinates show the controller's
+selected measurement and stay blank when no candidate qualifies.
+A `Repeated` hook keeps its last real sample time. Only distinct measured
+settling motion can confirm an attachment.
+
 In `learning.csv`, `progress` describes the latest measured advance.
 `p_repeat`, `p_one`, `p_two` and `p_many` forecast the next one.
 `brier` scores the preceding prediction when a usable observation

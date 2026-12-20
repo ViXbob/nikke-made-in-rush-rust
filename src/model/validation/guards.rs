@@ -46,7 +46,7 @@ fn input(case: Case, i: i32, age: Option<i32>) -> Result<Scene> {
     }
     let mut data = vec![0; 16];
     data.extend((marks.len() as u32).to_le_bytes());
-    let hud = [0, 0, 0, 0, 80, -1, 1, 0, 0, 0, -1, 0, 0, 0, 0, 0];
+    let hud = [0, 0, 0, 0, 80, -1, 1, 0, 0, 0, -1, 0, 0, 0];
     for v in marks.into_iter().flatten().chain(hud) {
         data.extend(v.to_le_bytes());
     }

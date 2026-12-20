@@ -1,19 +1,121 @@
 # Phase 5.6 design and implementation status
 
-**Schema 5 · offline comparison through live-37 · profile `99b7bcb88`**
+**Schema 6 · offline comparison through live-38**
 
-The opt-in controller now considers how many projectile response
-times remain viable after a delay when every contact is marginal.
-The [strict comparison](workflow.md#compare-and-reproduce) covers
-57 attempts and 505,220 observations.
+The controller now separates repeats of a confirmed attachment from
+repeats during the first outbound grapple observation. The
+[strict comparison](workflow.md#compare-and-reproduce) covers 63
+attempts and 564,262 observations.
 
 The goal remains **700,000 points**. The [verified record](../play/results.md#training-record)
-is **671,975**. [Live-37](../play/results.md#live-37) used schema 4
-and ended at **290,990** after a fall. Phase 5 remains the default.
+is **671,975**. [Live-38](../play/results.md#live-38) used schema 5
+and peaked at **589,825**. Phase 5 remains the default.
 See the [full design](README.md), [offline commands](workflow.md) and
 [earlier checkpoint](#evidence-at-the-checkpoint).
 
-[Live-36](#live-36-follow-up) · [Earlier findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Schema 3 validation](#schema-3-validation)
+[Live-38](#live-38-follow-up) · [Live-37](#live-37-follow-up) · [Live-36](#live-36-follow-up) · [Earlier findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Schema 3 validation](#schema-3-validation)
+
+## Live-38 follow-up
+
+Run 6 lost two different forms of support while healing hid the
+player. Both observations were pixel-identical to their predecessors.
+
+| Observation | Cause | Correction |
+| --- | --- | --- |
+| [2889](../../recordings/live-38/analysis/run-06/frame-2889.png) | A clipped component moved only three pixels before repeating. The old short motion test required five pixels across three observations. The repeated component counted as missing and key-up came 284.3 ms early. | The [attachment estimator](../../src/control/belief/attachment.rs) recognizes an unchanged measured hook on the same lamp after verified motion. The 13.577 ms repeat consumes support time. It cannot renew contact or advance a latch. |
+| [2979](../../recordings/live-38/analysis/run-06/frame-2979.png) | An outgoing projectile crossed the lower search boundary during a heal. The next image repeated 12.518 ms later. A pending shot required another lamp advance, so Space went up after 33.221 ms. | The [launch check](../../src/control/flight/grapple.rs) can retain an existing press through its first repeat with a measured lamp advance since launch, consistent markers and the original latency bound. Only ordinary settling observations can confirm the shot. |
+| [Training card](../../recordings/live-38/analysis/run-06/post-run.png) | On the second leading 1 the middle column contained 11 lit rows where the original test required 13. | A narrow digit can also qualify through a top flag with two adjacent uninterrupted right stem columns. The title, button, result stability and focus checks still apply. |
+
+The [CUDA detector](../../kernels/scene.cuh) now measures hook components
+across the [whole playfield](../play/controller.md#hook-recognition-across-the-playfield).
+The body on 2978 and 2979 occupied 28 × 26 px, but the old search saw
+only 20 × 11 px. The recovered center (363, 350) uses the same object
+type and geometry as the later measurements. Run 2 also has genuine
+hooks at (363, 389) and (363, 403), entirely below the old boundary.
+The [pixel regressions](../../tests/integration/hook.rs) cover all
+three cases, separate candidates, clutter and missing evidence.
+
+The [tracker](../../src/control/belief.rs) checks the launch time and
+pose, lamp association, measured displacement and fitted spread. An
+outgoing projectile can support an existing shot. A repeated observation
+consumes the original time budget without providing independent motion.
+Neither a prediction nor an outbound measurement can establish contact.
+The controller needs distinct settling observations at the lamp.
+At entry, a projectile can still approach by one measured horizontal
+step. The final pair must move left with compatible lamp-relative
+displacement. A visible lamp moving away contradicts a catch even
+if all three hook centers land on the expected row. A Rush streak can
+obscure the lamp after a measured contact. Predicted marks cannot
+supply that measurement.
+
+Replay keeps the first swing to its scheduled release at 2907. For
+the second shot it observes further travel at 2980 and three
+distinct settling samples at 2981–2983. After the visible hook, pose and
+healing marker disappear on the old trajectory, it releases at 2999.
+The actual inputs first diverge at 2889. Later observations can test
+the controller's response to this image sequence, but cannot show how
+long a different hold would have kept Ade alive.
+
+### Detector and calibration checks
+
+The fresh comparison covers 10,180,986 objects. It preserved all
+10,083,034 non-hook marks and all 95,029 previously detected hooks.
+The full-component search added 2,923 hook observations and shifted
+604 centers to account for previously clipped pixels. The [Rush
+review](../../recordings/phase56/fix38/rush-check/README.md) covers
+nine observations where a horizontal streak obscured part of the hook.
+Live-30 run 4 frame 4445 provides a different check. The hook was
+already on the lamp row but still 221 px from the lamp horizontally.
+The tracker recognizes outbound motion and waits until 4453 to confirm.
+
+Restoring early measurements changed the mixture of observed shots.
+Pooling grapples and transfers estimated a rise of 35 px per tick.
+The [transfer fit](../../src/calibration/fit.rs) uses only transfer legs
+whose horizontal travel agrees with the measured speed. Their median
+rise is 26 px per tick with a 5 px residual allowance. Tracking uses
+this estimate. The [intercept simulation](../../src/physics/projectile.rs)
+already has a pose-specific slope. Applying the change in pooled median
+again delayed the successful frozen-policy transfer at live-38 run 4
+frame 5523. Schema 6 retains the conditional slope.
+
+A second check compares decisions with the original binary on its
+own raw measurements. Live-38 run 5 briefly lost the lamp association
+as the projectile snapped to the row. The tracker now retains a lone
+measured lamp for checking settlement even after it has moved behind
+the firing range. The repeat at 9371 contributes no motion. The next
+distinct position confirms the shot at 9372.
+
+In live-37 the online estimate now agrees with frozen mode at 6719,
+two observations earlier than the previous online estimate. The three
+distinct measured lamp-minus-hook offsets were 52, 53 and 53 px during
+Rush. Frames 6717 and 6720 repeated. The eventual deadline and every
+action in the attempt stayed the same.
+
+In live-36 run 2 the recorded policy fired at 5129. Frozen had waited,
+so the replay showed one unassociated projectile near the launch origin
+at 5130. The [planner](../../src/control/planner/rank.rs) preserves
+eligibility only for a distinct measured descent, with full pose,
+an unused transfer and an unambiguous current lamp. It rejects a rising
+pose such as live-35 run 2 at 8040, an active hook, conflicting geometry
+or multiple candidates. The candidate cannot create a new opportunity.
+Online and batch still fire at 5129 and hold through 5130.
+
+The GPU returns a single measurement for each coin counter. The
+[offline review](workflow.md#detector-migration) covers every readable
+and missing count. All 61 independently recorded totals match the
+calibrated score equation. The two sessions with a missing total
+remain excluded from this count. There were no changed counter readings
+in live-37 or live-38. The eight earlier counter decreases detailed
+[below](#counter-readings-and-transitions) remain visible in the report.
+
+The [offline report](../../recordings/phase56/fix38/final/report.md)
+records 284 passing routine tests, 415 passing protected checks and
+exact replay of the 63-attempt journal. No previously confirmed shot
+or stationary stop was lost. Compared with the original executable
+and original measurements, frozen and online policies each changed
+40 action rows, all in the two run 6 healing intervals. With both models
+on the new detector, frozen also restores 49 rows of the live-36
+transfer described above. No fresh live outcome has been measured.
 
 ## Live-37 follow-up
 
@@ -106,7 +208,8 @@ Inspection of temporary gold reversals also found a wide 1 resembling
 [Full-resolution checks](../../tests/integration/gameplay.rs) cover both
 plates and all three final totals.
 
-All 55 available verified scores agree with the revised final counters.
+At the live-36 checkpoint, all 55 available verified scores agreed with
+the revised final counters.
 In live-36, the number of decreases between adjacent readable counter
 values fell from 276 to zero. Across the whole corpus it fell from
 3,926 to eight. The remaining two gold and six silver decreases occurred
@@ -218,13 +321,15 @@ key states, future images or final scores.
 | live-23–29 | 29 training attempts | Motion, timing distributions, reviewed contacts, health and score arithmetic |
 | live-30 | Development | Cadence decay, prior strength, timing checks and short-descent support |
 | live-31–32 | Later historical validation | Prediction error and coverage on whole attempts |
-| live-33–37 | Inspected regression examples | Reproduction, changed decisions and failure analysis |
+| live-33–38 | Inspected regression examples | Reproduction, changed decisions and failure analysis |
 | Future untouched sessions | Prospective evaluation | Whether a frozen change improves survival and score |
 
 The [model loader](../../src/model/mod.rs) checks schema, detector
 identity, 960 × 740 geometry, bounds and distributions before control
-starts. It also accepts the original schema 1–3 profiles for the reviewed
-counter-only detector migration. The training digest includes calibration and development inputs.
+starts. The [migration](workflow.md#detector-migration) recognizes the
+original detector for schemas 1–3 and the revised counter detector for
+schemas 4–5. Schema 6 requires the unified detector. The training digest
+includes calibration and development inputs.
 Later labels enter the report only. A full refit reproduced the
 [built-in profile](../../src/model/default.json) byte for byte.
 
@@ -297,9 +402,9 @@ A missing component cannot count toward confirmation. See the
 
 For live-34 run 1, frames 7058 and 7059 showed the same hook at
 `(453, 244)`. At 7060 the lamp had moved from X 537 to X 522.
-At 717 px/s that motion rounds to one tick. The learned outbound step
-of `(+38, −28)` predicts `(491, 216)`. The measured hook at
-`(491, 218)` supports holding. Replay confirms settling at 7063.
+At 717 px/s that motion rounds to one tick. The schema 6 outbound step
+of `(+38, −26)` predicts the measured hook at `(491, 218)` and supports
+holding. Replay confirms settling at 7063.
 
 For visible contact, [the fitted classifier](../../src/model/measured.rs)
 compares two distinct hook observations relative to their lamp.
@@ -637,6 +742,11 @@ Neither timing nor marker alignment changed. The higher score in run 2
 alone cannot establish a benefit from the update.
 
 ## What still requires new evidence
+
+- Check the new hold through the first outbound repeat during a future
+  authorized attempt. Record whether it reaches a stable catch and a
+  safe landing. The screenshot verified the score reader on a still
+  image. The original sequence of result-panel callbacks is unavailable.
 
 - Test the live-37 transfer on a fresh gap. Check for an actual latch,
   safe continuation and any displacement of successful shots.

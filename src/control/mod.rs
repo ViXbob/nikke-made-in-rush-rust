@@ -393,7 +393,7 @@ impl Controller {
             && self.flight.healing_transfer
             && evidence.projectile
             && let Some((Action::Transfer, start)) = self.flight.held
-            && frame.hook.is_some_and(|(_, y)| y < 238)
+            && frame.hook.is_some()
         {
             out.comparison = planner::window::projectile(scene, frame, evidence, frame.t - start);
             if out.comparison.advance

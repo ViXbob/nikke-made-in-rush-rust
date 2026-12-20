@@ -242,8 +242,8 @@ fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
         sample(0., 650, 399, None),
         sample(0.015, 650, 399, None),
     ];
-    assert!(Flight::flying_transfer(&gap, &recent, 0.015));
-    assert!(!Flight::flying_transfer(&gap, &recent, 0.061));
+    assert!(flight.flying_transfer(&gap, &recent, 0.015));
+    assert!(!flight.flying_transfer(&gap, &recent, 0.061));
     for f in [
         sample(0.032, 620, 435, Some((401, 317))),
         sample(0.049, 604, 455, Some((439, 293))),
@@ -260,10 +260,10 @@ fn healing_transfer_requires_a_flying_hook_then_three_settled_samples() {
         );
         assert!(flight.swing.is_none());
     }
-    assert!(!Flight::flying_transfer(&gap, &recent, 0.136));
+    assert!(!flight.flying_transfer(&gap, &recent, 0.136));
     let mut stray = recent;
     stray[2].hook = Some((403, 288));
-    assert!(!Flight::flying_transfer(&gap, &stray, 0.117));
+    assert!(!flight.flying_transfer(&gap, &stray, 0.117));
     recent.rotate_left(1);
     recent[2] = sample(0.134, 526, 561, Some((491, 288)));
     assert_eq!(flight.pending_shot(&gap, &recent), Some(Pending::Caught));

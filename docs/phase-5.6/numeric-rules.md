@@ -55,8 +55,20 @@ a longer hold. Keep the following temporal controls when changing this code.
 | Live-33 run 2, 1607 and 8876 | Fresh full-pose overlap after exit supersedes a pre-exit residual. Preserve the supported healing swings. |
 | Live-35 run 2, 10986–11002 | When the hook leaves view, follow the distinct rising marker within the original deadline. Keep subsequent jump taps independent. |
 | Live-36 run 3, 3313–3344 | Outside swing support, require two distinct measured rises before using crosses on their own. An unchanged observation consumes the repeat allowance. Preserve the original 640 ms fallback. |
+| Live-38 run 6, 2888–2907 | An identical clipped component on the same lamp can spend the fitted repeat allowance. Keep the original measurement time and deadline. |
+| Live-38 run 6, 2977–2983 | Keep the first pending grapple repeat inside the 60 ms launch allowance. Require a matching target and measured advance. An outbound projectile supplies no latch sample. |
 
 ### Projectile support
+
+The [pixel tests](../../tests/integration/hook.rs) exercise a full
+playfield search, including a partially occluded Rush projectile at
+live-26 run 5 frame 5729. The [geometry checks](../play/controller.md#hook-recognition-across-the-playfield)
+describe interior dimensions, fill and rim measurements. None defines a
+maximum launch height. The 238 px threshold in earlier profiles is for
+historical policy comparisons. Schema 6 uses the measured lamp row and
+its error range for the upper flight phase. The first outbound sample
+needs a plausible pose and target. Subsequent motion is checked against
+the previous measured sample and the fitted travel uncertainty.
 
 The [projectile model](../../src/physics/projectile.rs) uses relative
 screen coordinates. The first visible projectile sample already includes

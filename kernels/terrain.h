@@ -15,10 +15,8 @@ struct Scene {
     Edge edge;
     int hp, rush, fragments, metres, gold, silver, total_score, training_restart, menu, count, overflow;
     Mark marks[128];
-    // Pre-revision readings retained to verify historical frames.csv.
-    int legacy_gold, legacy_silver;
 };
-static_assert(sizeof(Scene) == 3140);
+static_assert(sizeof(Scene) == 3132);
 
 // Scratch space stays on the device.
 constexpr int LEFT = 209, RIGHT = 751, TOP = 194, BOTTOM = 602;

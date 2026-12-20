@@ -13,6 +13,7 @@ fn frames(rush_hp: &[(i32, i32)], verified: bool) -> (Attempt, Vec<Decision>) {
             run: 1,
         },
         inputs: vec![],
+        recorded_coins: vec![],
         edges: vec![None; n],
         armed: vec![true; n],
         verified,

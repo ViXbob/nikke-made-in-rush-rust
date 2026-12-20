@@ -59,7 +59,18 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
     for csv in [&rows, &raw, &proposal, &signals] {
         assert_eq!(csv.lines().count(), count + 1);
     }
-    let fields = proposal.lines().next().unwrap().split(',').count();
+    let header: Vec<_> = proposal.lines().next().unwrap().split(',').collect();
+    assert_eq!(
+        &header[42..],
+        [
+            "hook_view",
+            "hook_age_ms",
+            "hook_x",
+            "hook_y",
+            "hook_candidates"
+        ]
+    );
+    let fields = header.len();
     let mut key = None;
     let mut confirmed = false;
     let mut catches = 0;
@@ -233,7 +244,23 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
                 assert_eq!(r[3], src[11], "first divergence before final gap at {i}");
             }
             match i {
-                5627 | 6370 | 6759 => assert_eq!(r[3], "Transfer"),
+                5627 | 6370 | 6711 | 6759 => assert_eq!(r[3], "Transfer"),
+                // During Rush the partial centers at 6716, 6718 and
+                // 6719 track their lamp. The intervening repeat and
+                // following duplicate do not supply contact samples.
+                6716..=6718 => assert_eq!(diag[27], "false"),
+                6719 => {
+                    assert_eq!(diag[27], "true");
+                    assert_eq!(&r[3..5], ["Hold", "attached"]);
+                    swing_deadline = Some(details[5].parse::<u64>()?);
+                }
+                6720..=6721 => {
+                    assert_eq!(r[3], "Hold");
+                    assert_eq!(Some(details[5].parse::<u64>()?), swing_deadline);
+                    if i == 6720 {
+                        assert_eq!(diag[27], "false");
+                    }
+                }
                 5637 | 6764 | 7049 => assert_eq!(diag[27], "true"),
                 5662..=5675 => assert_eq!(r[3], "Hold"),
                 5676 | 6787 | 7085 => assert_eq!(&r[3..5], ["Release", "swing-release"]),
@@ -259,6 +286,54 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
             if i >= 7105 {
                 assert_eq!(diag[27], "false", "phantom contact at {i}");
             }
+        } else if session == 38 {
+            match (n, i) {
+                (1, 7229) | (2, 9492 | 10866 | 11273) | (4, 10025) => {
+                    assert_eq!(&r[3..5], ["Release", "swing-release"])
+                }
+                (1, 7249) => assert_eq!(r[3], "Transfer"),
+                (2, 9464 | 10823 | 11232) | (4, 9980) => {
+                    assert_eq!(&r[3..5], ["Transfer", "last-resort-transfer"])
+                }
+                (1, 7257) | (2, 9473 | 10833 | 11241) | (4, 9989) => assert_eq!(diag[27], "true"),
+                (2, 10835) => assert_eq!(r[3], "Hold"),
+                (2, 12046) => assert_eq!(&r[3..5], ["Release", "stationary"]),
+                (3, 8193) => assert_eq!(&r[3..5], ["Release", "rush-transition"]),
+                (4, 10815) => assert_eq!(&r[3..5], ["Release", "empty-gauge"]),
+                (6, 2866) | (6, 2977) => assert_eq!(r[3], "Grapple"),
+                (6, 2872) => {
+                    assert_eq!(diag[27], "true");
+                    swing_deadline = Some(details[5].parse::<u64>()?);
+                }
+                (6, 2873..=2906) => {
+                    assert_eq!(r[3], "Hold", "unexpected key-up at {i}");
+                    assert_eq!(Some(details[5].parse::<u64>()?), swing_deadline);
+                    assert!(src[2].parse::<u64>()? < swing_deadline.unwrap());
+                    if i == 2889 {
+                        assert_eq!(details[42], "Repeated");
+                        assert_eq!(details[43], "13.577");
+                        assert_eq!(diag[27], "false");
+                    }
+                }
+                (6, 2907) => {
+                    assert!(src[2].parse::<u64>()? >= swing_deadline.unwrap());
+                    assert_eq!(&r[3..5], ["Release", "swing-release"]);
+                }
+                (6, 2978..=2982) => {
+                    assert_eq!(r[3], "Hold", "pending shot lost at {i}");
+                    assert_eq!(diag[27], "false", "premature latch at {i}");
+                    if i <= 2979 {
+                        assert_eq!(&details[44..47], ["363", "350", "1"]);
+                        assert_eq!(r[4], "pending-grapple");
+                    }
+                }
+                (6, 2983) => {
+                    assert_eq!(diag[27], "true");
+                    assert_eq!(r[3], "Hold");
+                }
+                (6, 2984..) => assert!(!matches!(r[3], "Grapple" | "Transfer" | "Jump")),
+                _ => {}
+            }
         }
         assert_eq!(r[4] == "stationary", i + 1 == count);
     }
@@ -269,6 +344,7 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
         35 => &[95, 103, 84],
         36 => &[104, 101, 112],
         37 => &[54],
+        38 => &[94, 115, 116, 99, 96, 17],
         _ => unreachable!(),
     };
     assert!(catches >= baseline[n - 1]);
@@ -353,6 +429,37 @@ fn unfitted_healing_swing_and_rush_entry() -> Result<()> {
 #[ignore = "requires live-37 run 1"]
 fn closing_gap_without_a_core_intercept() -> Result<()> {
     run(37, 1, 7125)
+}
+
+#[test]
+#[ignore = "requires live-38 run 1"]
+fn heal_and_following_transfer() -> Result<()> {
+    run(38, 1, 10783)
+}
+#[test]
+#[ignore = "requires live-38 run 2"]
+fn three_gap_rescues_and_long_repeat() -> Result<()> {
+    run(38, 2, 12047)
+}
+#[test]
+#[ignore = "requires live-38 run 3"]
+fn interrupted_transfer_at_rush_entry() -> Result<()> {
+    run(38, 3, 11977)
+}
+#[test]
+#[ignore = "requires live-38 run 4"]
+fn late_gap_and_terminal_transfer() -> Result<()> {
+    run(38, 4, 10820)
+}
+#[test]
+#[ignore = "requires live-38 run 5"]
+fn uninterrupted_drain_to_empty() -> Result<()> {
+    run(38, 5, 10373)
+}
+#[test]
+#[ignore = "requires live-38 run 6"]
+fn repeat_during_confirmed_and_pending_grapples() -> Result<()> {
+    run(38, 6, 3042)
 }
 
 #[test]

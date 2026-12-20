@@ -1,5 +1,7 @@
 //! Offline automatic-run import, fitting and matched policy evaluation.
+pub(crate) mod coins;
 mod corpus;
+pub(crate) mod detector;
 mod evaluate;
 #[cfg(test)]
 pub(crate) use evaluate::reproduce_live;

@@ -24,7 +24,7 @@ __device__ void add(Scene* s, int kind, int l, int t, int r, int b, int quality)
 
 // Classify the colored interiors rather than the black outlines, which
 // often touch the rope, the character or an adjacent collectible.
-__device__ int pigment(uchar4 p, int y) {
+__device__ int pigment(uchar4 p) {
     int r = p.x, g = p.y, b = p.z;
     if (r > 130 && g > 80 && r > g + 10 && g > b + 42 && 2 * g >= r && 5 * b < 3 * g) return GOLD;
     if (r > 65 && g > 86 && b > 88 && b + 6 >= r && g >= r + 4 && b <= g + 30 && r + 58 >= g) return SILVER;
@@ -33,7 +33,7 @@ __device__ int pigment(uchar4 p, int y) {
     if (r > 171 && g < 45 && b < 42) return MAGNET;
     // Green outline around the chocolate bar. Its red wrapper is checked below.
     if (r < 53 && g > 85 && b > 30 && 2 * b > g - 48 && 2 * b < g + 30) return CHOCOLATE;
-    if (y >= TOP && y <= 347 && r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
+    if (r >= 53 && r <= 65 && g >= 58 && g <= 68 && b >= 97 && b <= 112) return HOOK;
     return 0;
 }
 
@@ -44,7 +44,7 @@ extern "C" __global__ void classify(const uchar4* pixels, int w, int h, Scene* s
     if (i >= CELLS) return;
     View v{frame_pixels(pixels, w, h), w, h};
     int x = LEFT + i % WIDTH, y = TOP + i / WIDTH;
-    int kind = s->fragments < 0 ? 0 : pigment(v(x, y), y);
+    int kind = s->fragments < 0 ? 0 : pigment(v(x, y));
     cells[i] = {kind, i, 0, RIGHT, BOTTOM, 0, 0};
 }
 
@@ -137,22 +137,28 @@ extern "C" __global__ void pickups(const uchar4* pixels, int w, int h, Scene* s,
         int blue = 0;
         for (int j = -9; j <= 4; j += 2)
             for (int k = -20; k <= -5; k += 2)
-                blue += pigment(v(x + k, y + j), y + j) == FRAGMENT;
+                blue += pigment(v(x + k, y + j)) == FRAGMENT;
         if (width <= 18 && height >= 14 && height <= 27 && blue >= 11)
             add(s, MAGNET, x - 24, y - 17, x + 12, y + 19, 55 + blue * 2);
     } else if (c.kind == CHOCOLATE && width >= 34 && width <= 46 && height >= 31 && height <= 43) {
         int wrapper = 0;
         for (int j = 0; j <= 11; ++j)
             for (int k = -16; k <= -4; ++k)
-                wrapper += pigment(v(x + k, y + j), y + j) == MAGNET;
+                wrapper += pigment(v(x + k, y + j)) == MAGNET;
         if (wrapper >= 12)
             add(s, CHOCOLATE, x - 20, y - 19, x + 21, y + 20, 50 + wrapper);
     } else if (c.kind == HOOK && width >= 16 && width <= 34 && height >= 14 && height <= 33) {
-        // A long throw passes above the lamp before settling. Away from
-        // the usual band require a compact projectile in its flight lane.
-        if (y < 238 && (x < 325 || x > 686 || width < 21 || height < 18 ||
-                       c.count < 290 || c.count > 565 || c.count * 10 > width * height * 9))
-            return;
+        // Use the same component and center from launch through settling.
+        // Reject solid blotches and sparse rings, including tinted pickups.
+        int area = width * height;
+        if (c.count > 565 || c.count * 10 > area * 9 || c.count * 10 < area * 4) return;
+        // The lamp can hide part of a settled hook. In flight a Rush
+        // streak can mask half of the body while preserving its width.
+        // Both flight silhouettes still need the measured dark rim.
+        bool at_lamp = c.t <= 289 && c.b >= 288;
+        bool complete = width >= 21 && height >= 18 && c.count >= 290;
+        bool streak = s->rush > 0 && width >= 27 && c.count >= 236;
+        if (!at_lamp && ((!complete && !streak) || rim(v, x, y) < 4)) return;
         add(s, HOOK, x - 17, y - 16, x + 18, y + 17, 45 + c.count / 9);
     }
 }

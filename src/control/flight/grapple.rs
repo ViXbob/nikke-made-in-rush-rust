@@ -4,7 +4,7 @@ use crate::control::{Action, belief, route};
 use crate::physics::{self, Frame};
 use crate::vision::{
     Scene,
-    kind::{GAP, LASER},
+    kind::{ANCHOR, GAP, HEALING, HOOK, LASER},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +18,74 @@ impl Flight {
         // Two observations on the lamp row allow three more game ticks.
         let settling = recent[1..].iter().all(Frame::hook_in_range);
         held >= 0.260 || (held >= 0.210 && !settling)
+    }
+
+    // A repeated first observation can conserve an already owned shot.
+    // The launch frame must still be in the three-frame history, so
+    // another repeat cannot renew this evidence.
+    fn healing_launch(&self, scene: &Scene, recent: &[Frame; 3]) -> bool {
+        let [launch, b, f] = *recent;
+        let Some(m) = self.evidence.learned.filter(|m| m.schema >= 6) else {
+            return false;
+        };
+        let Some((start, Some(target))) = self.shot else {
+            return false;
+        };
+        let (Some((_, foot)), Some(first), Some(x)) = (launch.feet, launch.anchor, f.anchor) else {
+            return false;
+        };
+        let Some([launch_cross, previous, cross]) = Self::healing_trace(scene, recent) else {
+            return false;
+        };
+        let p = m.profile;
+        if !self.airborne
+            || !self.attempted
+            || self.held != Some((Action::Grapple, start))
+            || self.evidence.target != Some(target)
+            || self.evidence.ambiguous
+            || !self.evidence.policy.tracking
+            || launch.t != start
+            || !(launch.t < b.t && b.t < f.t)
+            || f.t - start > 0.060
+            || scene.rush >= 0
+            || scene.find(HEALING).is_none()
+            || recent.iter().any(|r| !r.active)
+            || launch.hook.is_some()
+            || launch.face.is_none()
+            || !(1..=55).contains(&(first - x))
+            || scene
+                .find(ANCHOR)
+                .is_none_or(|l| l.quality == 0 || l.center().0 != x)
+            || scene.objects().iter().filter(|l| l.kind == ANCHOR).count() != 1
+            || (f64::from(foot - launch_cross) - m.cross_offset).abs() > p.cross_spread
+            || f64::from(launch_cross.abs_diff(cross)) > p.cross_step
+        {
+            return false;
+        }
+        if self.evidence.progress != Some(0)
+            || !m.recent(f.t - b.t)
+            || b.support != f.support
+            || b.face != f.face
+            || b.feet != f.feet
+            || b.anchor != f.anchor
+            || b.hook != f.hook
+            || previous != cross
+        {
+            return false;
+        }
+        // The same selected HOOK must still be on its measured outgoing
+        // path. A rejected component is never a missing-hook grace case.
+        match f.hook {
+            Some((u, _)) => {
+                self.evidence.projectile
+                    && u < x
+                    && scene
+                        .objects()
+                        .iter()
+                        .any(|v| v.kind == HOOK && Some(v.center()) == f.hook)
+            }
+            None => scene.find(HOOK).is_none() && self.evidence.recent_heal,
+        }
     }
 
     // The flash can hide the pose before the first hook pixel arrives.
@@ -34,6 +102,9 @@ impl Flight {
         let (Some(prev), Some(x)) = (b.anchor, f.anchor) else {
             return false;
         };
+        if held <= 0.060 && prev == x && self.healing_launch(scene, recent) {
+            return true;
+        }
         // One repeated healing image may follow two distinct contacts
         // on this shot. It consumes the original deadline and cannot
         // supply the third contact needed for attachment.
@@ -80,10 +151,21 @@ impl Flight {
             return false;
         }
         match f.hook {
-            None => held <= 0.060 && b.hook.is_none(),
+            None => {
+                held <= 0.060
+                    && b.hook.is_none()
+                    && !(self.evidence.learned.is_some_and(|m| m.schema >= 6)
+                        && scene.find(HOOK).is_some())
+            }
             Some((u, y)) => {
-                (held <= 0.060 && (330..=x + 75).contains(&u) && (238..=347).contains(&y))
-                    || (f.hook_in_range() && u.abs_diff(x) <= 75)
+                let outbound = if self.evidence.learned.is_some_and(|m| m.schema >= 6) {
+                    self.evidence.projectile && !self.evidence.ambiguous && u < x
+                } else {
+                    // Old archived measurements have already passed the
+                    // checkpoint detector's component selection.
+                    (330..=x + 75).contains(&u) && y >= 238
+                };
+                (held <= 0.060 && outbound) || (f.hook_in_range() && u.abs_diff(x) <= 75)
             }
         }
     }
@@ -91,6 +173,7 @@ impl Flight {
     // On a long transfer the projectile rises to the right for several
     // ticks before it settles and starts moving left with the chandelier.
     pub(in crate::control) fn flying_transfer(
+        &self,
         scene: &Scene,
         recent: &[Frame; 3],
         held: f64,
@@ -119,10 +202,18 @@ impl Flight {
         if !duplicate && !(1..=55).contains(&(last - lamp)) {
             return false;
         }
+        if let Some(m) = self.evidence.learned.filter(|m| m.schema >= 6) {
+            return (f.hook_in_range() && x.abs_diff(lamp) <= 75)
+                || (held <= 0.100
+                    && self.evidence.projectile
+                    && !self.evidence.ambiguous
+                    && x < lamp
+                    && (!duplicate || m.recent(f.t - b.t)));
+        }
         (f.hook_in_range() && x.abs_diff(lamp) <= 75)
             || (held <= 0.100
                 && (330..lamp).contains(&x)
-                && (238..=347).contains(&y)
+                && y >= 238
                 && (duplicate
                     || b.hook.map_or(held <= 0.060, |(u, v)| {
                         (1..=80).contains(&(x - u)) && (1..=55).contains(&(v - y))
@@ -134,6 +225,7 @@ impl Flight {
     // flight deadline. For settling, require two distinct hook positions
     // on the same moving lamp. Only the third can confirm a catch.
     pub(in crate::control) fn transfer_progress(
+        &self,
         scene: &Scene,
         recent: &[Frame; 3],
         held: f64,
@@ -159,9 +251,23 @@ impl Flight {
             let last = if b.hook.is_some() { b } else { a };
             return held <= 0.100
                 && f.t - last.t <= 0.050
-                && last
-                    .hook
-                    .is_some_and(|(u, y)| y < 238 && (330..x).contains(&u) && x - u <= 150)
+                && last.hook.is_some_and(|(u, y)| {
+                    if let Some(m) = self.evidence.learned.filter(|m| m.schema >= 6) {
+                        // Only bridge an observed leg above the target.
+                        // Even in the fastest plausible approach there
+                        // must still be time for a measured contact.
+                        let p = m.profile;
+                        let speed = f.motion.speed.unwrap_or_default();
+                        let travel = f64::from(x - u);
+                        let available = (0.135 - held) * (p.hook_dx * 60. + speed);
+                        !self.evidence.ambiguous
+                            && f64::from(y) < p.hook_row - p.row_error
+                            && travel > 0.
+                            && travel <= available + p.hook_offset
+                    } else {
+                        y < 238 && (330..x).contains(&u) && x - u <= 150
+                    }
+                })
                 && a.healing_y < f.healing_y;
         }
         // The first settling sample must arrive within 135 ms of launch.
@@ -202,14 +308,14 @@ impl Flight {
         // Healing can start with a fully visible pose at dispatch.
         // Switch to recovery only on a measured outgoing projectile.
         if action == Action::Transfer && !attached {
-            let flying = Self::flying_transfer(scene, recent, held);
+            let flying = self.flying_transfer(scene, recent, held);
             if self.evidence.policy.tracking && held <= 0.060 && f.hook.is_some() && flying {
                 self.healing_transfer = true;
             }
             if self.healing_transfer
                 && (flying
                     || (self.evidence.policy.tracking
-                        && Self::transfer_progress(scene, recent, held)))
+                        && self.transfer_progress(scene, recent, held)))
             {
                 return Some(Pending::Hold("pending-transfer"));
             }
@@ -293,3 +399,7 @@ impl Flight {
             .then_some(Pending::Hold("settling-hook"))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/control/pending.rs"]
+mod tests;

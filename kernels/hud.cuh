@@ -22,11 +22,8 @@ __device__ __constant__ unsigned long long digits[2][10][4] = {
      {0x3cf39e71c730fff, 0x3ce39e71cf30fff, 0x1c79aeb0c3187df, 0x18618c31c718fff},
      {0xffbcf3fdfcf3fdf, 0xfffefbfdeefbfde, 0xff7cf3fffcf3fff, 0xfffcf37decf3fde},
      {0xff8e3fffbefbfff, 0xfb0c3fff3cf3fff, 0x7b8e3effbefbfde, 0xff8c3fff3cf3fff}}};
-// Decode once. The return value preserves checkpoint readings for exact
-// replay. Gameplay also receives the current coin reading via corrected.
-__device__ int number(const unsigned* cols, int length, bool metres, int* corrected = nullptr) {
-    if (corrected) *corrected = -1;
-    int count = 0, result = 0, current = 0, run = 0;
+__device__ int number(const unsigned* cols, int length, bool metres) {
+    int count = 0, result = 0, run = 0;
     for (int i = 0; i <= length; ++i) {
         bool occupied = i < length && __popc(cols[i]) > (metres ? 0 : 1);
         if (occupied && (!metres || !run || (cols[i - 1] & cols[i]))) {
@@ -98,16 +95,12 @@ __device__ int number(const unsigned* cols, int length, bool metres, int* correc
                 digit = ll < 5 ? 5 : 6;
             else if (metres && ur >= 6 && lr >= 6 && area >= 100)
                 digit = ll <= 6 ? 9 : (cross ? 8 : 0);
-            else if (!metres && (digit == 8 || digit == 0))
-                digit = cross ? 8 : 0;
-            if (digit < 0) return -1;
-            result = result * 10 + digit;
-            if (corrected) {
+            else if (!metres) {
                 // A six-column 0 can have a three-column right stem. An
                 // 8 must bridge both center columns on the same row.
-                if (digit == 8) {
+                if (digit == 8 || digit == 0) {
                     unsigned bridge = cols[start + (width - 1) / 2] & cols[start + width / 2];
-                    if (!((bridge >> top) & mid)) digit = 0;
+                    digit = ((bridge >> top) & mid) ? 8 : 0;
                 } else if (digit == 1 && width == 4) {
                     // A narrow 3 spans the full width at its waist. Both
                     // bowls open to the left of the right-hand stem.
@@ -133,12 +126,12 @@ __device__ int number(const unsigned* cols, int length, bool metres, int* correc
                         (center & upper) != upper && (center & lower) != lower)
                         digit = 8;
                 }
-                current = current * 10 + digit;
             }
+            if (digit < 0) return -1;
+            result = result * 10 + digit;
             start += width;
         }
     }
-    if (corrected && count) *corrected = current;
     return count ? result : -1;
 }
 
@@ -162,6 +155,17 @@ __device__ int read_total(const unsigned* cols) {
         int digit = -1;
         if (run <= 9) {
             if (__popc(cols[mid]) >= 13) digit = 1;
+            // A slanted 1 can put the midpoint in its short flag, one
+            // column left of the stem. Require the top-left flag AND two
+            // adjacent solid stem columns through rows 4..16. A narrow
+            // fragment, stripe or broken stroke cannot substitute for it.
+            else if (run >= 6) {
+                unsigned a = cols[i - run], b = cols[i - run + 1];
+                constexpr unsigned flag = 0xfu, stem = 0x1fff0u;
+                if (__popc(a & b & flag) >= 2 && !((a | b) & ~flag) &&
+                    (cols[mid + 1] & cols[mid + 2] & stem) == stem)
+                    digit = 1;
+            }
         } else if (run >= 16) {
             int bits = 0;
             const int dx[7] = {0, 8, 8, 0, -8, -8, 0};
@@ -341,8 +345,8 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     columns[i] = mask;
     __syncthreads();
     if (i == 0) s->metres = number(columns, 46, true);
-    if (i == 1) s->legacy_gold = number(columns + 46, 36, false, &s->gold);
-    if (i == 2) s->legacy_silver = number(columns + 82, 36, false, &s->silver);
+    if (i == 1) s->gold = number(columns + 46, 36, false);
+    if (i == 2) s->silver = number(columns + 82, 36, false);
     if (i != 32) return;
     s->hp = s->rush = s->fragments = -1;
     // Check both white counter plates and the gold icon. Uniform flashes,

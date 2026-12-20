@@ -126,6 +126,8 @@ pub(super) struct Belief {
     // Last jointly measured outbound hook and lamp. Kept separately
     // from the three consecutive contacts needed for a latch.
     outbound: Option<Frame>,
+    // The measured body at the press, before a flash hides it.
+    origin: Option<Frame>,
     horizontal: Axis,
     vertical: Axis,
     pose: Axis,
@@ -163,6 +165,53 @@ fn settled(series: &[Frame; 3]) -> bool {
     series
         .windows(2)
         .all(|pair| follows_lamp(pair[0], pair[1], 2))
+}
+
+// The row alone cannot identify the lamp. The first row sample can
+// still be approaching contact (live-38/3, 11226). Allow one measured
+// outbound step there only when both following contacts are visible.
+// The final leg must move left and preserve the lamp-relative offset.
+fn supported_contact(
+    series: &[Frame; 3],
+    profile: &crate::model::Profile,
+    start: Option<f64>,
+    rush: bool,
+) -> bool {
+    let [a, b, c] = *series;
+    if start.is_some_and(|t| a.t < t)
+        || !(a.t < b.t && b.t < c.t)
+        || b.hook.zip(c.hook).is_none_or(|(u, v)| u.0 <= v.0)
+    {
+        return false;
+    }
+    let reach = profile.hook_offset + profile.hook_drift;
+    let snap = b.anchor.is_some() && c.anchor.is_some();
+    let mut previous = None;
+    let mut measured = 0;
+    for (i, f) in series.iter().enumerate() {
+        let Some(((x, _), lamp)) = f.hook.zip(f.anchor) else {
+            continue;
+        };
+        let offset = f64::from(lamp - x);
+        let approach = if i == 0 && snap { profile.hook_dx } else { 0. };
+        if !(-reach..=reach + approach).contains(&offset) {
+            return false;
+        }
+        if let Some((j, before, delta, allowance)) = previous {
+            let shift = before - lamp;
+            let drift = profile.hook_drift * (i - j) as f64;
+            if !(1..=55 * (i - j) as i32).contains(&shift)
+                || !(-drift..=drift + allowance).contains(&(delta - offset))
+            {
+                return false;
+            }
+        }
+        previous = Some((i, lamp, offset, approach));
+        measured += 1;
+    }
+    // Rush wipes can hide the lamp after the initial contact. An
+    // unobserved lamp or a predicted hook cannot supply the witness.
+    measured >= if rush { 1 } else { 2 }
 }
 
 // In Rush the hook center can sit a few pixels above the normal row
@@ -223,6 +272,47 @@ impl Belief {
         (age <= 0.25).then_some((hp - (age * 2.).ceil() as i32).max(0))
     }
 
+    // Test the first observation of a dispatched projectile against its
+    // measured origin. Horizontal travel estimates the number of game
+    // ticks already spent in flight. The response includes a partial tick.
+    fn outbound_start(&self, f: Frame, flight: &Flight, x: i32, y: i32) -> bool {
+        let Some((action, start)) = flight.held else {
+            return false;
+        };
+        let Some(m) = flight.evidence.learned else {
+            return false;
+        };
+        let Some(lamp) = f.anchor else { return false };
+        let age = f.t - start;
+        let launch = self.origin.unwrap_or(f);
+        let Some(face) = launch.face.map(|v| v.1).or(launch.healing_y) else {
+            return false;
+        };
+        let p = m.profile;
+        let ticks = (f64::from(x - physics::ROOT_X) - p.launch_dx) / p.hook_dx;
+        let vertical_error = f64::from(y - face) - p.launch_dy + ticks * p.hook_dy;
+        // The transfer fit describes a shallower throw than the initial
+        // grapple. Pool the latter's angle uncertainty at launch scale.
+        let step_error = if action == Action::Grapple {
+            p.launch_spread
+        } else {
+            p.measured.map_or(0., |fit| fit.outward_error[1])
+        };
+        matches!(action, Action::Grapple | Action::Transfer)
+            && flight.swing.is_none()
+            && !flight.evidence.ambiguous
+            && flight
+                .shot
+                .is_none_or(|(at, id)| at == start && id.is_some() && id == flight.evidence.target)
+            && launch.anchor.is_none_or(|before| lamp <= before)
+            && (0.0..=0.100).contains(&age)
+            && (physics::ROOT_X..lamp).contains(&x)
+            && y < face
+            && ticks >= -p.launch_spread / p.hook_dx
+            && ticks <= age * 60. + 1.
+            && vertical_error.abs() <= p.launch_spread + ticks.max(0.) * step_error
+    }
+
     fn observe_hook(
         &mut self,
         scene: &Scene,
@@ -239,10 +329,28 @@ impl Belief {
             .evidence
             .learned
             .filter(|p| p.profile.motion.is_some());
+        let modern = tracked.filter(|m| m.schema >= 6);
+        // A planning-only mark has zero quality. The live observer sees
+        // raw scenes, but replay callers must not inject a predicted
+        // lamp or hook into the measured contact sequence either.
+        let physical = |m: &crate::vision::Mark| modern.is_none() || m.quality > 0;
+        let measured_lamp = |x: &i32| {
+            modern.is_none()
+                || scene
+                    .objects()
+                    .iter()
+                    .any(|m| m.kind == ANCHOR && physical(m) && m.center().0 == *x)
+        };
+        f.anchor = f.anchor.filter(measured_lamp);
+        self.origin = shot.and_then(|(_, start)| {
+            self.origin
+                .filter(|o| o.t == start)
+                .or_else(|| self.previous.filter(|o| o.t == start))
+        });
         let multi = scene
             .objects()
             .iter()
-            .filter(|m| m.kind == ANCHOR)
+            .filter(|m| m.kind == ANCHOR && physical(m))
             .nth(1)
             .is_some();
         let previous = self.outbound.filter(|a| {
@@ -271,15 +379,25 @@ impl Belief {
                 m.profile.scroll_error,
                 m.noise,
             )
+            .filter(measured_lamp)
         });
         let resolve = tracked.is_some() && (multi || partial);
         let current = if resolve { matched } else { f.anchor };
         let mut best = None;
         let mut projectile = false;
-        for m in scene.objects().iter().filter(|m| m.kind == HOOK) {
+        let mut tie = false;
+        let row_slack = if scene.rush > 0 { 4 } else { 2 };
+        for m in scene
+            .objects()
+            .iter()
+            .filter(|m| m.kind == HOOK && physical(m))
+        {
             let (x, y) = m.center();
             let mut cost = 0;
             let mut rising = false;
+            // The calibrated row belongs only to contact. Outgoing marks
+            // anywhere else require launch geometry or motion support.
+            let contact = y.abs_diff(288) <= row_slack;
             if let Some((u, v)) = last.hook {
                 let elapsed = f.t - last.t;
                 rising = age.is_some_and(|a| a <= 0.100)
@@ -316,9 +434,15 @@ impl Belief {
                     let consistent = (shift - speed * ticks / 60.).abs()
                         <= p.scroll_error * ticks.sqrt() + m.noise;
                     cost = (dx + dy).round() as i32;
+                    let rise_error =
+                        if modern.is_some() && matches!(shot, Some((Action::Grapple, _))) {
+                            p.launch_spread
+                        } else {
+                            fit.outward_error[1]
+                        };
                     let plausible = consistent
                         && dx <= fit.outward_error[0] * ticks + p.scroll_error
-                        && dy <= fit.outward_error[1] * ticks;
+                        && dy <= rise_error * ticks;
                     rising = plausible
                         && age.is_some_and(|age| age <= 0.100)
                         && x > u
@@ -341,8 +465,51 @@ impl Belief {
                 if resolve && !supported {
                     rising = false;
                 }
-                if y < 238 && !repeated && (!rising || !supported) {
+                if let Some(measurement) = modern {
+                    let p = measurement.profile;
+                    let same = flight.shot.is_none_or(|(start, id)| {
+                        id.is_some() && id == flight.evidence.target && last.t >= start
+                    });
+                    let coherent = rising && supported && flight.swing.is_none() && same;
+                    let duplicate = repeated
+                        && measurement.recent(elapsed)
+                        && !flight.evidence.ambiguous
+                        && same;
+                    // A measured ascending leg with a briefly obscured lamp
+                    // can be retained for association only. Do not label it
+                    // a projectile advance or use it to confirm contact.
+                    let partial_leg = f.anchor.is_none()
+                        && scene.find(ANCHOR).is_none()
+                        && !partial
+                        && same
+                        && last.anchor.is_some_and(|l| x < l)
+                        && self.hook == Hook::Flying
+                        && age.is_some_and(|a| a <= 0.100)
+                        && elapsed > 0.
+                        && elapsed <= 0.055
+                        && (f64::from(x - u) - p.hook_dx).abs() <= p.scroll_error
+                        && (f64::from(v - y) - p.hook_dy).abs()
+                            <= p.measured.map_or(0., |fit| fit.outward_error[1]);
+                    if !contact && !coherent && !duplicate && !partial_leg {
+                        continue;
+                    }
+                    rising = coherent || duplicate;
+                } else if y < 238 && !repeated && (!rising || !supported) {
                     continue;
+                }
+            } else if let Some(measurement) = modern {
+                // A rising launch can begin on the settling row while
+                // still far in front of the lamp (live-30/4, 4445).
+                // Use the same measured launch test as any other row.
+                let p = measurement.profile;
+                let approaching = f
+                    .anchor
+                    .is_some_and(|lamp| f64::from(lamp - x) > p.hook_offset + p.hook_drift);
+                if !contact || approaching {
+                    rising = !multi && self.outbound_start(*f, flight, x, y);
+                    if !contact && !rising {
+                        continue;
+                    }
                 }
             } else if y < 238 {
                 continue;
@@ -350,16 +517,26 @@ impl Belief {
             if x >= 330 && y.abs_diff(288) <= 2 && f.anchor.is_some_and(|u| u.abs_diff(x) <= 75) {
                 cost /= 2;
             }
+            if modern.is_some() && best.is_some_and(|(score, _)| score == cost) {
+                tie = true;
+            }
             if best.is_none_or(|(score, _)| cost < score) {
+                tie = false;
                 best = Some((cost, (x, y)));
                 projectile = rising;
             }
         }
+        if tie {
+            best = None;
+            projectile = false;
+        }
         if apply {
             f.hook = best.map(|(_, p)| p);
+        } else if modern.is_some() {
+            f.hook = f.hook.filter(|p| best.is_some_and(|(_, h)| h == *p));
         }
         let measured = if resolve && multi && last.anchor.is_none() {
-            next_anchor(scene)
+            next_anchor(scene).filter(measured_lamp)
         } else {
             current
         };
@@ -381,11 +558,18 @@ impl Belief {
             if prior.hook != f.hook {
                 self.horizontal.measure(f.t, x.into(), 4., 1800.);
                 self.vertical.measure(f.t, y.into(), 4., 1000.);
+                // An outbound dropout can span the snap to a lamp
+                // already behind the forward acquisition range. Keep
+                // its unique raw measurement for settlement only. The
+                // next distinct pairs still have to follow that lamp.
+                let anchor =
+                    if modern.is_some() && partial && !multi && y.abs_diff(288) <= row_slack {
+                        f.anchor
+                    } else {
+                        measured
+                    };
                 self.hooks.rotate_left(1);
-                self.hooks[2] = Frame {
-                    anchor: measured,
-                    ..*f
-                };
+                self.hooks[2] = Frame { anchor, ..*f };
                 latch = settled(&self.hooks)
                     || (scene.rush > 0
                         && flight.swing.is_none()
@@ -400,15 +584,26 @@ impl Belief {
                         f64::from(x.abs_diff(lamp)) <= m.profile.hook_offset + m.profile.hook_drift
                     });
                 }
+                if latch
+                    && flight.swing.is_none()
+                    && let Some(m) = modern
+                {
+                    latch = supported_contact(
+                        &self.hooks,
+                        &m.profile,
+                        shot.map(|(_, start)| start),
+                        scene.rush > 0,
+                    );
+                }
                 self.hook =
                     if latch || (flight.swing.is_some() && physics::tracking_hook(&self.hooks)) {
                         Hook::Confirmed
-                    } else if y.abs_diff(288) <= 2 {
+                    } else if y.abs_diff(288) <= 2 && !(modern.is_some() && projectile) {
                         Hook::Settling
                     } else {
                         Hook::Flying
                     };
-            } else if f.t - last.t <= 0.050 && age.is_some_and(|a| a <= 0.100) {
+            } else if modern.is_none() && f.t - last.t <= 0.050 && age.is_some_and(|a| a <= 0.100) {
                 projectile = self.hook == Hook::Flying;
             }
         } else {
@@ -615,7 +810,14 @@ impl Belief {
                     )
                 })
             });
-            self.attachment.observe(scene, *frame, fit)
+            // This is evidence about a previously confirmed swing only.
+            // Neither a predicted step nor a stationary anchor is enough.
+            let held_repeat = repeat
+                && step == Some(0)
+                && flight.swing.is_some()
+                && self.hook == Hook::Confirmed
+                && flight.evidence.learned.is_some_and(|m| m.schema >= 6);
+            self.attachment.observe(scene, *frame, fit, held_repeat)
         } else {
             self.attachment = attachment::Attachment::default();
             Default::default()

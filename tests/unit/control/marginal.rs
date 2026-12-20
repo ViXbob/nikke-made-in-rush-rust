@@ -61,6 +61,66 @@ fn mark(kind: i32, left: i32, right: i32, y: i32) -> Mark {
 }
 
 #[test]
+fn only_a_lone_unassociated_launch_mark_can_leave_a_transfer_eligible() {
+    use crate::control::belief::Hook;
+    // Live-36/2 5130. Frozen is still deciding, while the policy that
+    // recorded the image had already launched one observation earlier.
+    let lamp = mark(ANCHOR, 584, 595, 287);
+    let raw = mark(HOOK, 346, 381, 363);
+    let scene = Scene::fixture(&[lamp, raw]);
+    let mut d = Controller::new(Policy::predictive(true)).step(&scene, 0, 0, true);
+    d.frame = Frame {
+        t: 0.72,
+        face: Some((305, 411)),
+        feet: Some((296, 446)),
+        anchor: Some(589),
+        active: true,
+        ..Frame::default()
+    };
+    d.anchor = d.frame.anchor;
+    let mut online = Online::new(Arc::new(ModelSnapshot::builtin().unwrap()), Mode::Frozen);
+    d.evidence.learned = Some(online.observe(d.frame, &d.evidence, false));
+    d.evidence.hook = Hook::Gone;
+    d.evidence.descending = true;
+    d.evidence.target = Some(7);
+    d.evidence.target_samples = 6;
+    d.evidence.progress = Some(2);
+    let veto = |s: &Scene, d: &Decision| rank::hook_conflict(s, d, Action::Transfer);
+    assert!(!veto(&scene, &d));
+    // Live-35 run 2, 8040. A rising pose contradicts an unused descent.
+    let mut rising = d;
+    rising.evidence.descending = false;
+    assert!(veto(&scene, &rising));
+    assert!(rank::hook_conflict(&scene, &d, Action::Grapple));
+    for other in [
+        mark(HOOK, 384, 419, 337),
+        mark(HOOK, 346, 381, 289),
+        mark(HOOK, 346, 381, 480),
+        Mark { quality: 0, ..raw },
+    ] {
+        assert!(veto(&Scene::fixture(&[lamp, other]), &d));
+        assert!(veto(&Scene::fixture(&[lamp, raw, other]), &d));
+    }
+    for stage in [Hook::Idle, Hook::Flying, Hook::Settling, Hook::Confirmed] {
+        let mut current = d;
+        current.evidence.hook = stage;
+        assert!(veto(&scene, &current));
+    }
+    let mut current = d;
+    current.frame.hook = Some(raw.center());
+    assert!(veto(&scene, &current));
+    let mut current = d;
+    current.evidence.projectile = true;
+    assert!(veto(&scene, &current));
+    let mut current = d;
+    current.evidence.progress = Some(0);
+    assert!(veto(&scene, &current));
+    let mut current = d;
+    current.evidence.learned.as_mut().unwrap().schema = 5;
+    assert!(veto(&scene, &current));
+}
+
+#[test]
 fn multi_tick_descent_can_rescue_only_an_eligible_fatal_gap() {
     let gap = mark(GAP, 210, 750, 591);
     let lamp = mark(ANCHOR, 633, 643, 287);
@@ -85,6 +145,7 @@ fn multi_tick_descent_can_rescue_only_an_eligible_fatal_gap() {
     let fit = physics::trajectory(860., Some(435)).unwrap();
     for case in [
         "rescue",
+        "launch mark",
         "legacy",
         "one tick",
         "repeat",
@@ -115,12 +176,17 @@ fn multi_tick_descent_can_rescue_only_an_eligible_fatal_gap() {
         e.target_samples = 6;
         e.age = 0.;
         e.progress = Some(2);
+        e.descending = true;
         e.ambiguous = false;
         e.sigma = 1.2;
         let mut f = learner.observe(d.frame, e, false);
         f.speed = 865.45;
         f.noise = 0.4;
         match case {
+            "launch mark" => {
+                scene = Scene::fixture(&[gap, lamp, mark(HOOK, 346, 381, 363)]);
+                e.hook = crate::control::belief::Hook::Gone;
+            }
             "legacy" => f.schema = 4,
             "one tick" => e.progress = Some(1),
             "repeat" => e.progress = Some(0),
@@ -162,7 +228,7 @@ fn multi_tick_descent_can_rescue_only_an_eligible_fatal_gap() {
         let result = rank::choose(&scene, &mut d, Action::Transfer, t, reference);
         assert_eq!(
             result,
-            (case == "rescue").then_some("marginal-transfer"),
+            matches!(case, "rescue" | "launch mark").then_some("marginal-transfer"),
             "{case} {g:?}"
         );
         if case == "rescue" {

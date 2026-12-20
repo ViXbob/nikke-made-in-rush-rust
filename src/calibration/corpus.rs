@@ -144,6 +144,7 @@ impl Keys {
 pub struct Attempt {
     pub id: Id,
     pub inputs: Vec<Input>,
+    pub recorded_coins: Vec<[i32; 2]>,
     pub edges: Vec<Option<Edge>>,
     pub armed: Vec<bool>,
     pub verified: bool,
@@ -182,7 +183,7 @@ fn stamp(path: &Path) -> Result<(u64, u64)> {
 /// An explicit lower bound prevents a missing directory or a truncated
 /// runs.csv from silently shrinking the historical corpus.
 fn inventory(through: u32) -> Result<Vec<Id>> {
-    const REQUIRED: [usize; 15] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1];
+    const REQUIRED: [usize; 16] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1, 6];
     ensure!(
         (33..=9999).contains(&through),
         "expected sessions 23 through at least 33"
@@ -240,6 +241,7 @@ pub fn load(a: &Archive) -> Result<Attempt> {
             && actual.last_us == a.last_us
             && actual.observations_blake3 == a.observations_blake3
             && actual.scenes_blake3 == a.scenes_blake3
+            && actual.detector == a.detector
             && actual.score == a.score
             && actual.stop == a.stop
             && actual.balanced == a.balanced
@@ -292,11 +294,6 @@ fn read_dir(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::model::ORIGINAL_COUNTERS,
         Err(e) => return Err(e.into()),
     };
-    let legacy = source_detector == crate::model::ORIGINAL_COUNTERS;
-    ensure!(
-        legacy || source_detector == crate::model::detector(),
-        "unrecognized recorded detector"
-    );
     let log = fs::read_to_string(parent.join("runs.csv"))?;
     let stop: Vec<_> = log
         .lines()
@@ -311,6 +308,7 @@ fn read_dir(
     let score = number(stop[4])?;
     let observations = fs::read_to_string(dir.join("frames.csv"))?;
     let observations_blake3 = digest(observations.as_bytes());
+    let mut review = super::detector::Review::new(source_detector, &observations_blake3)?;
     let mut lines = observations.lines();
     let names: Vec<_> = lines.next().context("missing header")?.split(',').collect();
     let col = |k: &str| {
@@ -319,6 +317,10 @@ fn read_dir(
             .position(|&c| k == c)
             .with_context(|| format!("missing {k}"))
     };
+    let starting = col("starting")?;
+    let click = col("click")?;
+    let restart = col("training_restart")?;
+    let mut clicked_score = None;
     let [
         index,
         capture,
@@ -347,19 +349,24 @@ fn read_dir(
     .collect::<Result<Vec<_>>>()?
     .try_into()
     .unwrap();
-    let hud = [
-        "hp_pct",
-        "rush_pct",
-        "fragments",
-        "metres",
-        "gold",
-        "silver",
-        "total_score",
-    ]
-    .map(col)
-    .into_iter()
-    .collect::<Result<Vec<_>>>()?;
-    let path = if id.session == 0 {
+    let mut coins = super::coins::CoinAudit::new(dir)?;
+    let (gold, silver) = (col("gold")?, col("silver")?);
+    let hud = ["hp_pct", "rush_pct", "fragments", "metres", "total_score"]
+        .map(col)
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    // A saved journal can share the archive-bound cache of a canonical
+    // local attempt. Renamed or external paths keep a separate key.
+    let local = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|s| s.strip_prefix("live-"))
+        .and_then(|n| n.parse().ok())
+        .map(|session| Id { session, ..id })
+        .filter(|x| x.path() == dir);
+    let path = if let Some(known) = local {
+        known.cache()
+    } else if id.session == 0 {
         let key = digest(archive.canonicalize()?.to_string_lossy().as_bytes());
         Path::new(ROOT).join(format!(".cache/saved-scenes/{key}.zst"))
     } else {
@@ -379,6 +386,7 @@ fn read_dir(
     let mut run = Attempt {
         id,
         inputs: vec![],
+        recorded_coins: vec![],
         edges: vec![],
         armed: vec![],
         verified: false,
@@ -431,34 +439,50 @@ fn read_dir(
             "detection overflow at {i}"
         );
         objects += scene.objects().len();
+        run.recorded_coins.push(coins.observe(
+            i,
+            t,
+            o,
+            [row[gold], row[silver]],
+            [scene.gold, scene.silver],
+        )?);
+        let armed = row[armed].parse::<bool>()?;
         if id.session == 0 || id.session >= 28 {
-            ensure!(
-                scene.objects().len() == row[boxes].parse::<usize>()?,
-                "object count at {i}"
-            );
+            review.count(i, row[boxes].parse()?, &scene)?;
             let fields = [
                 scene.hp,
                 scene.rush,
                 scene.fragments,
                 scene.metres,
-                if legacy {
-                    scene.legacy_gold
-                } else {
-                    scene.gold
-                },
-                if legacy {
-                    scene.legacy_silver
-                } else {
-                    scene.silver
-                },
                 scene.total_score,
             ];
+            // During a previously verified training card's fade the old
+            // reader can lose a narrow 1 before the new reader does.
+            // Only allow a recovered blank on that same uninterrupted
+            // startup card. Never substitute the log for a measurement.
+            let prior_reader = source_detector != crate::model::detector();
+            let in_startup = !armed && row[starting] == "true";
+            let score_col = hud[4];
             for (&k, n) in hud.iter().zip(fields) {
-                ensure!(number(row[k])?.unwrap_or(-1) == n, "{} at {i}", names[k]);
+                let recorded = number(row[k])?;
+                let recovered = prior_reader
+                    && in_startup
+                    && k == score_col
+                    && recorded.is_none()
+                    && clicked_score == Some(n);
+                ensure!(
+                    recorded.unwrap_or(-1) == n || recovered,
+                    "{} at {i}: {n} vs {recorded:?}",
+                    names[k]
+                );
+            }
+            if !in_startup || scene.total_score < 0 {
+                clicked_score = None;
+            } else if row[click] == "Restart" && row[restart] == "1" {
+                clicked_score = number(row[score_col])?;
             }
         }
         let focus = row[focus].parse::<bool>()?;
-        let armed = row[armed].parse::<bool>()?;
         let key = if row[last].is_empty() {
             None
         } else {
@@ -488,6 +512,9 @@ fn read_dir(
             ensure!(replay.next(None)?.is_none(), "extra archive frames");
         }
     }
+    coins.finish()?;
+    let scenes_blake3 = digest(data.as_deref().unwrap_or(&encoded));
+    review.finish(&scenes_blake3, id.session == 0 || id.session >= 28)?;
     let first = run.inputs.first().context("empty attempt")?;
     let last = run.inputs.last().unwrap();
     let balanced = !keys.down
@@ -513,7 +540,7 @@ fn read_dir(
         modified_ns,
         archive_blake3: source_hash,
         observations_blake3,
-        scenes_blake3: digest(data.as_deref().unwrap_or(&encoded)),
+        scenes_blake3,
         frames: run.inputs.len(),
         objects,
         first_us: [first.capture, first.observed],

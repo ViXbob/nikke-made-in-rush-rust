@@ -55,6 +55,44 @@ impl Reference {
     }
 }
 
+// Flight has already established an unused attempt and key-up spacing.
+// A single unassociated mark can appear at the launch origin before
+// *this* policy fires (live-36/2). It is neither an active projectile
+// nor a reason to fire. Keep the veto for any conflicting measurement.
+pub(super) fn hook_conflict(scene: &Scene, d: &Decision, action: Action) -> bool {
+    let mut hooks = scene.objects().iter().filter(|m| m.kind == HOOK);
+    let Some(mark) = hooks.next() else {
+        return false;
+    };
+    let e = &d.evidence;
+    let (Some(m), Some((_, face)), Some(lamp)) =
+        (e.learned.filter(|m| m.schema >= 6), d.frame.face, d.anchor)
+    else {
+        return true;
+    };
+    let (x, y) = mark.center();
+    let p = m.profile;
+    action != Action::Transfer
+        // A rising pose together with a launch mark can already be the
+        // response to a shot. Only a measured descent remains eligible.
+        || !e.descending
+        || e.hook != crate::control::belief::Hook::Gone
+        || e.projectile
+        || e.latch
+        || e.ambiguous
+        || !matches!(e.progress, Some(1..))
+        || e.target_samples < 3
+        || d.frame.anchor != Some(lamp)
+        || d.frame.feet.is_none()
+        || d.frame.hook.is_some()
+        || mark.quality <= 0
+        || hooks.next().is_some()
+        || f64::from(mark.top) <= p.hook_row + p.row_error
+        || x >= lamp
+        || (f64::from(x - ROOT_X) - p.launch_dx).abs() > p.scroll_error
+        || (f64::from(y - face) - p.launch_dy).abs() > p.launch_spread
+}
+
 pub(in crate::control) fn choose(
     scene: &Scene,
     d: &mut Decision,
@@ -78,7 +116,7 @@ pub(in crate::control) fn choose(
     // reach the initial cooldown with an unspent, recent takeoff.
     if !d.frame.active
         || d.frame.hook.is_some()
-        || scene.find(HOOK).is_some()
+        || hook_conflict(scene, d, action)
         || !scene
             .objects()
             .iter()

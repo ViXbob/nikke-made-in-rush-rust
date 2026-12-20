@@ -11,8 +11,6 @@ impl Scene {
             metres: 0,
             gold: 0,
             silver: 0,
-            legacy_gold: 0,
-            legacy_silver: 0,
             total_score: -1,
             training_restart: 0,
             menu: 0,

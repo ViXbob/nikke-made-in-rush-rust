@@ -138,7 +138,7 @@ pub(super) fn write_diagnostics(
 }
 
 // Kept separate so the Phase 5.5 schema and existing exports stay stable.
-pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points";
+pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points,hook_view,hook_age_ms,hook_x,hook_y,hook_candidates";
 
 pub(super) fn write_learning(
     out: &mut impl Write,
@@ -146,6 +146,7 @@ pub(super) fn write_learning(
     capture: u64,
     observed: u64,
     d: &crate::control::Decision,
+    scene: &crate::vision::Scene,
 ) -> Result<()> {
     let m = d.evidence.learned;
     let e = m.and_then(|p| p.event);
@@ -208,9 +209,23 @@ pub(super) fn write_learning(
                 v.fatal, v.damage, v.unresolved, v.reward
             )?;
         }
-        writeln!(out)?;
     } else {
-        writeln!(out, ",,,,,,,,,,,,,")?;
+        write!(out, ",,,,,,,,,,,,,")?;
+    }
+    let support = d.evidence.support;
+    write!(out, ",{:?},", support.hook)?;
+    if support.observed && support.hook_age.is_finite() {
+        write!(out, "{:.3}", support.hook_age * 1000.)?;
+    }
+    let candidates = scene
+        .objects()
+        .iter()
+        .filter(|m| m.kind == kind::HOOK)
+        .count();
+    if let Some((x, y)) = d.frame.hook {
+        writeln!(out, ",{x},{y},{candidates}")?;
+    } else {
+        writeln!(out, ",,,{candidates}")?;
     }
     Ok(())
 }

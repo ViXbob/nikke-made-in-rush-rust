@@ -10,13 +10,27 @@ fn coin_check_compares_adjacent_readings_only() {
         (-1, -1),
         (7, 7),
         (8, 8),
+        (-1, 9),
+        (10, -1),
+        (1, 1),
     ] {
         silver.observe(a, b);
     }
     assert_eq!(silver.readable_pairs, 3);
     assert_eq!(silver.changed_frames, 1);
+    assert_eq!(silver.prior_missing, 2);
+    assert_eq!(silver.revised_missing, 2);
+    assert_eq!(silver.changed_visibility, 2);
     assert_eq!(silver.prior_decreases, 1);
     assert_eq!(silver.revised_decreases, 0);
+}
+
+#[test]
+fn transfer_velocity_and_spread_use_the_same_supported_legs() {
+    let legs = [(38., 27.), (38., 28.), (39., 29.), (75., 60.), (76., 58.)];
+    let (rise, spread) = transfer_rise(&legs, 38., 1.).unwrap();
+    assert_eq!((rise, spread), (28., 1.));
+    assert!(transfer_rise(&legs, 10., 1.).is_err());
 }
 
 #[test]

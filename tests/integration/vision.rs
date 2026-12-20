@@ -386,6 +386,55 @@ fn result_card_decodes_gold_digits_and_rejects_incomplete_panels() -> Result<()>
 }
 
 #[test]
+fn slanted_one_requires_a_flag_and_an_intact_off_center_stem() -> Result<()> {
+    // The two ones in live-38's 110550 score have different covered
+    // center columns after de-skewing. The second has only 11 lit rows.
+    let glyph = [
+        ".##..................",
+        "####.................",
+        "####.................",
+        ".####......##..###.##",
+        ".####################",
+        "...##################",
+        "...##############.###",
+    ];
+    let mut gpu = Detector::new(SIZE, None)?;
+    for defect in ["none", "flag", "stem", "side"] {
+        let mut rgba = vec![0; SIZE.bytes()];
+        let gold = [249, 189, 34, 255];
+        let mut set = |x: usize, y: usize, color: [u8; 4]| {
+            rgba[(960 * y + x) * 4..][..4].copy_from_slice(&color);
+        };
+        for (x, y) in [(361, 392), (370, 548), (490, 545)] {
+            set(x, y, [255; 4]);
+        }
+        set(372, 113, gold);
+        for (col, shape) in glyph.iter().enumerate() {
+            for (row, pixel) in shape.bytes().enumerate() {
+                let lit = match (defect, col, row) {
+                    ("flag", 0, _) => matches!(row, 0 | 4),
+                    ("stem", 4, 10) => false,
+                    ("side", 1, 13) => true,
+                    _ => pixel == b'#',
+                };
+                if lit {
+                    let shear = ((10. - row as f32) / 5.).round() as i32;
+                    set((433 + col as i32 + shear) as usize, 517 + row, gold);
+                }
+            }
+        }
+        let result = gpu.detect(Input::Replay(&rgba), None)?;
+        assert_eq!(
+            result.total_score,
+            if defect == "none" { 1 } else { -1 },
+            "{defect}"
+        );
+        assert_eq!(result.training_restart, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn orange_hp_is_left_aligned_and_distinct_from_rush() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![0; SIZE.bytes()];

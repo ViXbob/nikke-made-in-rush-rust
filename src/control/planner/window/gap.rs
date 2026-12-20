@@ -1,7 +1,8 @@
 //! One remaining shot on a measured gap. Compare the same immediate
 //! action across all launch responses, including misses in the denominator.
 use super::{Decision, Frame, ROOT_X, Scene, physics, route};
-use crate::vision::kind::{ANCHOR, HOOK};
+use crate::control::Action;
+use crate::vision::kind::ANCHOR;
 use physics::{
     Prediction,
     projectile::{self, Hit},
@@ -114,7 +115,7 @@ impl Descent {
                 self.feet + y - self.y,
                 (launch + 1) as f64,
                 self.remaining.min(wait as f64 + 0.135 * 60.),
-                self.learned.map(|m| m.profile),
+                self.learned.map(|m| (m.schema, m.profile)),
             );
             if first == 1 && wait == 0 {
                 out.miss = hit.separation;
@@ -218,7 +219,7 @@ pub(in crate::control) fn rescue(
     if !d.frame.active
         || d.frame.t != f.t
         || f.anchor != Some(x)
-        || scene.find(HOOK).is_some()
+        || super::super::rank::hook_conflict(scene, &d, Action::Transfer)
         || e.ambiguous
         || e.target.is_none()
         || e.target_samples < 3

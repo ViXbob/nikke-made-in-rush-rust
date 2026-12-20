@@ -18,8 +18,8 @@ from the repository root. The player uses a 960 × 740 analysis image at
 ## Review decisions offline
 
 Use a complete automatic attempt and its original focus log. The
-[regression suite](FIXTURES.md) checks 44 fixed attempts and thirteen
-supplementary live-33 through live-37 attempts. Check live-36 with
+[regression suite](FIXTURES.md) checks 44 fixed attempts and nineteen
+supplementary live-33 through live-38 attempts. Check live-36 with
 [saved batch replay](phase-5.6/workflow.md#reproduce-a-saved-batch).
 The following commands run with NIKKE closed and send no input.
 Choose fresh output paths for each replay.

@@ -227,6 +227,31 @@ fn normalized_snapshot(file: &str) -> Result<Vec<u8>> {
 }
 
 #[test]
+#[ignore = "requires the live-38 run 6 training card and CUDA"]
+fn live_38_adjacent_ones_and_training_controls() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let plate = normalized_snapshot("recordings/live-38/analysis/run-06/post-run.png")?;
+    let card = gpu.detect(Input::Replay(&plate), None)?;
+    assert_eq!(
+        (card.total_score, card.training_restart, card.menu),
+        (110_550, 1, 0)
+    );
+    // The score is independently known from the visible counters.
+    // Only a complete training title and unobstructed restart can authorize input.
+    for (x, y, w, h) in [(445, 101, 32, 11), (528, 650, 50, 15), (431, 525, 11, 2)] {
+        let mut covered = plate.clone();
+        for row in y..y + h {
+            covered[4 * (row * 960 + x)..4 * (row * 960 + x + w)].fill(0);
+        }
+        let scene = gpu.detect(Input::Replay(&covered), None)?;
+        assert_eq!(scene.total_score, if y == 525 { -1 } else { 110_550 });
+        assert_eq!(scene.training_restart, 0);
+        assert_eq!(scene.menu, 0);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires live-28 result screenshots and CUDA"]
 fn live_28_training_results_accept_the_record_banner() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;

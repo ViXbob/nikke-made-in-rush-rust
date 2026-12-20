@@ -115,6 +115,7 @@ impl Decisions {
                 sample.timestamp_us,
                 sample.observed_us,
                 candidate.as_ref().unwrap_or(&d),
+                scene,
             )?;
         }
         if let Some(log) = &mut self.trace {

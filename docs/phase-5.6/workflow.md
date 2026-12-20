@@ -32,19 +32,20 @@ tree. A fresh checkout needs the original full archives and logs.
 ```powershell
 cargo build --release --locked
 $rush = '.\target\release\rush.exe'
-$manifest = 'recordings\phase56\corpus-37.json'
-$version = 'recordings\models\phase56-v5'
-& $rush import-auto --through 37 --workers 5 --output $manifest
+$manifest = 'recordings\phase56\corpus-38.json'
+$version = 'recordings\models\phase56-v6'
+& $rush import-auto --through 38 --workers 5 --output $manifest
 & $rush calibrate-auto --manifest $manifest --train-through 29 --output $version
 ```
 
 The [importer](../../src/calibration/corpus.rs) checks session order and
 attempt counts. Each attempt needs `frames.rush`, `frames.csv` and a
-corresponding `runs.csv` row. The fixed corpus contains 44 live-23 through
-live-32 attempts. Live-33 through live-37 add thirteen CLI checks for a total
-of 57 attempts and 505,220 frames. Check these totals after
+corresponding `runs.csv` row. Keep the session-level `detector.id` for
+live-37 and newer sessions. The fixed corpus contains 44 live-23 through
+live-32 attempts. Live-33 through live-38 add nineteen CLI checks for a total
+of 63 attempts and 564,262 frames. Check these totals after
 import. The importer checks the known number of attempts through
-live-37. For later sessions it uses the number of rows in `runs.csv`.
+live-38. For later sessions it uses the number of rows in `runs.csv`.
 An unverified score stays missing and cannot authorize a model update.
 
 Import reads the original archive metadata with `Replay`, checks both
@@ -57,12 +58,31 @@ By default one worker reads the attempts. Set `--workers` from 1 to 5
 to process independent archives concurrently. The importer restores
 chronological order before writing the manifest.
 
-The counter revision changes the detector and the cache format. Run a
-new import after upgrading. Older HUD logs are checked against the
-original GPU readings. Corrected counters feed calibration and new
-annotations. The specific detector transition from live-36 is supported
-for old policy snapshots because the controller does not consume the
-coin counters. A mismatched detector still invalidates a scene cache.
+### Detector migration
+
+Schema 6 uses one hook search across the playfield, improves the narrow
+result digit and removes the redundant pair of coin outputs. The native
+and Rust scene layout is 3,132 bytes. A cached frame uses 76 bytes plus
+24 bytes per object. Never reinterpret old buffers. Run a fresh import
+after upgrading and regenerate the calibration report and journal.
+An old manifest fails the pipeline check. Original RUSH0003 recordings,
+CSV logs, result labels and saved model snapshots remain unchanged.
+
+The [offline comparison](../FIXTURES.md#scene-cache) pairs the original
+detector with the revised measurements for each reviewed attempt.
+Sessions through live-36 used the first counter reader and live-37 and
+live-38 used its revision. The latter two sessions require identical
+coin readings. A blank card total can be recovered only on the same
+unarmed fade after a verified restart at that score. The six reviewed
+frames belong to the 483,215 and 265,130 cards.
+
+A saved profile from schemas 1–3 or 4–5 must have a compatible detector
+identity. Running it with the new measurements compares policies on the
+same inputs. Reproducing a saved batch checks the decision digest, event
+summary and model updates. For a byte-exact reproduction of the original
+object exports, use the original build and its detector in a separate
+workspace. New hook boxes change those exports, even when the decisions
+are identical. For example, the live-38 checkpoint is `4737092`.
 
 Later passes check archive metadata, the detector pipeline, the CSV
 and normalized scene digests. Reimport if a file could have changed
@@ -78,9 +98,10 @@ controller observations. Recorded actions never drive a policy.
 | `events.csv` | Clocks, event anchors, gate times, observable outcomes and censoring. Join to the source frame and object logs to inspect each window. |
 | `inventory.tsv` | Source expressions with [reviewed consumer classifications](numeric-rules.md), units, evidence, constraints and regression checks. |
 
-In `report.json`, `coin_readings` compares the original and revised
-GPU readers per run. Each counter reports the number of changed
-observations and decreases between consecutive readable values.
+In `report.json`, `coin_readings` compares recorded counts against
+the current GPU readings per attempt. Each counter reports differences on
+readable observations, blanks in each stream, changes in visibility and
+decreases between consecutive readable values.
 An unreadable sample breaks continuity. A decrease signals a possible
 reading error. Use independently read pixels and the final card check in
 `score_validation` to verify values. The [live-36 review](design-and-status.md#live-36-follow-up)
@@ -89,7 +110,7 @@ includes the image-level controls.
 The [fitter](../../src/calibration/fit.rs) uses earlier whole sessions
 through live-29 for the default fit. Live-30 tunes cadence decay and
 prior strength. Live-31 and live-32 check subsequent attempts. Live-33
-through live-37 are inspected regression sets. These are retrospective
+through live-38 are inspected regression sets. These are retrospective
 checks. A prospective test requires new, untouched attempts.
 
 The [25 reviewed high-speed labels](../../src/calibration/landings.csv)
@@ -142,7 +163,10 @@ center and the selected measurement. The [projectile tracker](../../src/control/
 can retain a jointly observed lamp and outbound hook through a brief
 missing observation. A new high hook requires a unique lamp consistent
 with measured travel and projectile motion. A missing hook clears the
-settlement sequence. The [motion tests](../../tests/unit/control/belief.rs)
+settlement sequence. Schema 6 estimates vertical travel and its spread
+from the same set of measured transfer legs. The initial grapple has a
+steeper angle. Pooling its legs into the transfer model would make the
+forecast depend on the proportion of each type of shot. The [motion tests](../../tests/unit/control/belief.rs)
 exercise competing targets, repeats, missing measurements and clutter.
 
 ### Version 3 hazard and contact review
@@ -192,8 +216,8 @@ the current action. Later control always depends on a new observation.
 ## Compare and reproduce
 
 ```powershell
-$out = 'recordings\phase56\comparison-v5'
-$old = 'recordings\live-37\run-01\snapshot.json'
+$out = 'recordings\phase56\comparison-v6'
+$old = 'recordings\live-38\run-01\snapshot.json'
 & $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict --ablations
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json"
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json" --session 33 --run 2
@@ -218,9 +242,16 @@ A failed experimental objective cannot replace the active one.
 
 By default the reference is Phase 5.5. For the original 47-attempt
 comparison, pass a manifest imported through live-33 and omit
-`--incumbent`. For all 57 attempts the command above compares each mode
+`--incumbent`. For all 63 attempts the command above compares each mode
 to the same mode of the earlier model with independent batch histories.
-This matters on live-34 run 3. Phase 5.5 proposes frame 7114 while the
+
+A detector change also calls for a comparison with the **original**
+executable on its own pixel measurements. For example, in live-36 run 2
+the frozen schema 5 model vetoes its 5130 shot when given a newly
+visible projectile. The original executable fired at 5130. Compare
+both references before attributing that difference to the new policy.
+
+Matching modes also matters on live-34 run 3. Phase 5.5 proposes frame 7114 while the
 verified live press at 7115 caught at 7123. Both comparisons keep the
 same strict checks. The report saves the model identities in
 `baseline.json`.

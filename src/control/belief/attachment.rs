@@ -13,6 +13,8 @@ pub(crate) enum Visibility {
     Missing,
     Measured,
     Clipped,
+    /// Unchanged measured component. Its support clock is still running.
+    Repeated,
     Exited,
     Contradiction,
 }
@@ -36,7 +38,7 @@ pub(crate) struct Support {
 #[derive(Clone, Copy)]
 struct Contact {
     lamp: i32,
-    bounds: (i32, i32),
+    mark: Mark,
     // Bounds in lamp coordinates, frozen at the last unclipped sample.
     left: i32,
     right: i32,
@@ -63,7 +65,7 @@ fn measured(scene: &Scene, f: Frame) -> Option<Mark> {
 }
 
 impl Attachment {
-    fn hook(&mut self, scene: &Scene, f: Frame, out: &mut Support) -> Visibility {
+    fn hook(&mut self, scene: &Scene, f: Frame, out: &mut Support, repeat: bool) -> Visibility {
         let mark = measured(scene, f);
         let Some(prev) = self.last else {
             if let Some(hook) = mark
@@ -79,7 +81,7 @@ impl Attachment {
             {
                 self.last = Some(Contact {
                     lamp: x,
-                    bounds: (hook.left, hook.right),
+                    mark: hook,
                     left: hook.left - x,
                     right: hook.right - x,
                     t: f.t,
@@ -140,7 +142,14 @@ impl Attachment {
         {
             return Visibility::Contradiction;
         }
-        if x == prev.lamp || (h.left, h.right) == prev.bounds {
+        // Clipping can compress a full step into a few pixels of
+        // centroid movement. Once the measured component is tracked,
+        // a duplicate must not have to prove that movement again.
+        // Return before rotating times or touching the last real contact.
+        if repeat && tracked && x == prev.lamp && h == prev.mark && out.hook_age > 0. {
+            return Visibility::Repeated;
+        }
+        if x == prev.lamp || (h.left, h.right) == (prev.mark.left, prev.mark.right) {
             return Visibility::Missing;
         }
         let (l, r) = if clipped {
@@ -150,7 +159,7 @@ impl Attachment {
         };
         self.last = Some(Contact {
             lamp: x,
-            bounds: (h.left, h.right),
+            mark: h,
             left: l,
             right: r,
             t: f.t,
@@ -172,13 +181,14 @@ impl Attachment {
         scene: &Scene,
         f: Frame,
         fit: Option<(f64, Prediction)>,
+        repeat: bool,
     ) -> Support {
         let mut out = Support {
             observed: true,
             hook_age: f64::INFINITY,
             ..Support::default()
         };
-        out.hook = self.hook(scene, f, &mut out);
+        out.hook = self.hook(scene, f, &mut out, repeat);
         if let Some(feet) = f.feet
             && self.feet.is_none_or(|(_, p)| p != feet)
         {

@@ -2,6 +2,7 @@
 mod cli;
 mod decisions;
 mod gameplay;
+mod hook;
 mod phase56;
 mod vision;
 

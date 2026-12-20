@@ -39,6 +39,105 @@ impl Checks {
             .map_or(0, |m| m.schema);
         let revised = schema >= 4;
         match (id.session, id.run) {
+            (30, 4) if schema >= 6 => {
+                check(
+                    4444,
+                    4453,
+                    "outbound transfer crosses the lamp row before settling",
+                    |d| {
+                        d[0].action == Transfer
+                            && held(&d[1..])
+                            && d[1].evidence.projectile
+                            && d[1..9].iter().all(|v| !v.evidence.latch)
+                            && d[9].evidence.latch
+                    },
+                );
+                check(
+                    4488,
+                    4488,
+                    "scheduled release after row crossing",
+                    scheduled,
+                );
+            }
+            (38, 1) if schema >= 6 => {
+                check(7210, 7228, "healing hold", held);
+                check(7229, 7229, "scheduled healing release", scheduled);
+                check(7249, 7257, "healing transfer", shot);
+            }
+            (38, 2) if schema >= 6 => {
+                check(9464, 9473, "gap at 25% HP", shot);
+                check(
+                    if mode == "Frozen" { 10821 } else { 10823 },
+                    10833,
+                    "gap before a long repeat",
+                    shot,
+                );
+                check(10835, 10835, "repeat after confirmation", held);
+                check(11232, 11241, "gap at 9% HP", shot);
+                check(12042, 12046, "ending interrupts a new shot", |d| {
+                    d[0].action == Grapple
+                        && d.iter().all(|v| !v.evidence.latch)
+                        && d[4].reason == "stationary"
+                });
+            }
+            (38, 3) if schema >= 6 => {
+                check(8183, 8193, "unconfirmed shot during Rush transition", |d| {
+                    d[0].action == Transfer
+                        && d.iter().all(|v| !v.evidence.latch)
+                        && rush_release(&d[10..])
+                });
+            }
+            (38, 4) if schema >= 6 => {
+                check(
+                    5523,
+                    5535,
+                    "transfer before the lamp leaves core reach",
+                    shot,
+                );
+                check(9980, 9989, "late gap at 10% HP", shot);
+                check(10815, 10815, "empty gauge at end", ending);
+            }
+            (38, 5) if schema >= 6 => {
+                check(9372, 9372, "catch at the near lamp", |d| {
+                    d[0].evidence.latch && d[0].action == Hold
+                });
+                check(10372, 10372, "stationary stop after depletion", |d| {
+                    d[0].reason == "stationary" && !d[0].action.down()
+                });
+            }
+            (38, 6) if schema >= 6 => {
+                check(2872, 2907, "clipped repeat into healing hold", |d| {
+                    d[0].evidence.latch
+                        && d[0].deadline.is_some_and(|due| {
+                            let (holds, release) = d.split_at(d.len() - 1);
+                            holds.iter().all(|v| {
+                                v.action == Hold && v.deadline == Some(due) && v.frame.t < due
+                            }) && scheduled(release)
+                                && release[0].frame.t >= due
+                        })
+                });
+                check(2889, 2889, "no new latch from unchanged hook", |d| {
+                    held(d) && !d[0].evidence.latch && d[0].evidence.progress == Some(0)
+                });
+                check(
+                    2977,
+                    2983,
+                    "wait for three distinct settled contacts",
+                    |d| {
+                        d[0].action == Grapple
+                            && held(&d[1..])
+                            && d[1..6].iter().all(|v| !v.evidence.latch)
+                            && d[6].evidence.latch
+                            && d[2].evidence.progress == Some(0)
+                    },
+                );
+                check(
+                    3037,
+                    3041,
+                    "fall stops even after counterfactual launch",
+                    |d| d[4].reason == "stationary" && !d[4].action.down(),
+                );
+            }
             (37, 1) if schema >= 5 => {
                 check(5627, 5637, "catch before healing", shot);
                 check(5662, 5675, "retain confirmed healing hold", held);
@@ -209,6 +308,14 @@ impl Checks {
                 });
             }
             (35, 2) => {
+                if schema >= 6 && mode == "Frozen" {
+                    check(
+                        8040,
+                        8040,
+                        "no new shot on a rising pose with an outbound mark",
+                        |d| d[0].action == Wait,
+                    );
+                }
                 check(10969, 10976, "initial catch", |d| {
                     d[0].action == Grapple && d.last().unwrap().evidence.latch
                 });
@@ -252,6 +359,9 @@ fn rush_release(d: &[Decision]) -> bool {
 }
 fn ending(d: &[Decision]) -> bool {
     d[0].action == Action::Release && d[0].reason == "empty-gauge"
+}
+fn scheduled(d: &[Decision]) -> bool {
+    d[0].action == Action::Release && d[0].reason == "swing-release"
 }
 fn shot(d: &[Decision]) -> bool {
     d[0].action == Action::Transfer

@@ -129,17 +129,24 @@ pub(crate) fn project(
     feet: f64,
     first: f64,
     available: f64,
-    learned: Option<crate::model::Profile>,
+    learned: Option<(u32, crate::model::Profile)>,
 ) -> Intercept {
     let (dy, offset, rise) = launch(face);
     // The shoe line varies more than the face in a rotating pose.
     // Keep their joint estimate within the measured alignment error.
     let y = face + dy + 0.25 * (feet + offset - face - dy).clamp(-16., 16.);
     let step = speed / 60.;
-    let (offset, vx, vy) = learned.map_or((76., 38., rise), |p| {
-        // Preserve the conditional variation of the fitted angle. Recenter
-        // it with the observed outward increments of this calibration.
-        (p.launch_dx, p.hook_dx, rise + p.hook_dy - 28.)
+    let (offset, vx, vy) = learned.map_or((76., 38., rise), |(schema, p)| {
+        // launch() already conditions the slope on face height. In v6
+        // hook_dy describes the mix of observed transfer poses. Adding
+        // its shift again biases every trajectory as visibility changes.
+        // Preserve the original centering only for pinned older policies.
+        let vertical = if schema >= 6 {
+            rise
+        } else {
+            rise + p.hook_dy - 28.
+        };
+        (p.launch_dx, p.hook_dx, vertical)
     });
     let origin = [
         f64::from(ROOT_X - lamp.0) + offset + step * first,
@@ -186,7 +193,7 @@ pub(crate) fn project(
     // above the visible training envelope. A measured rise residual
     // supports a marginal crossing there, never a core one.
     let upper_error = learned
-        .and_then(|p| p.measured)
+        .and_then(|(_, p)| p.measured)
         .map_or(0., |fit| fit.outward_error[1]);
     if (260. - upper_error..=375.).contains(&y)
         && let Some((at, _)) = segment(origin, travel, OUTER, end)

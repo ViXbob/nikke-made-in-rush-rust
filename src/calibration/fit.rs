@@ -52,21 +52,27 @@ fn error(v: &[f64], center: f64, q: f64) -> f64 {
 struct CounterCheck {
     readable_pairs: usize,
     changed_frames: usize,
+    prior_missing: usize,
+    revised_missing: usize,
+    changed_visibility: usize,
     prior_decreases: usize,
     revised_decreases: usize,
     #[serde(skip)]
     previous: Option<(i32, i32)>,
 }
 impl CounterCheck {
-    fn observe(&mut self, legacy: i32, revised: i32) {
-        if legacy < 0 || revised < 0 {
+    fn observe(&mut self, recorded: i32, revised: i32) {
+        self.prior_missing += usize::from(recorded < 0);
+        self.revised_missing += usize::from(revised < 0);
+        self.changed_visibility += usize::from((recorded < 0) != (revised < 0));
+        if recorded < 0 || revised < 0 {
             self.previous = None;
             return;
         }
-        self.changed_frames += usize::from(legacy != revised);
-        if let Some((old, new)) = self.previous.replace((legacy, revised)) {
+        self.changed_frames += usize::from(recorded != revised);
+        if let Some((old, new)) = self.previous.replace((recorded, revised)) {
             self.readable_pairs += 1;
-            self.prior_decreases += usize::from(legacy < old);
+            self.prior_decreases += usize::from(recorded < old);
             self.revised_decreases += usize::from(revised < new);
         }
     }
@@ -86,7 +92,6 @@ struct Pool {
     cross: Vec<f64>,
     steps: Vec<f64>,
     dx: Vec<f64>,
-    dy: Vec<f64>,
     transfers: Vec<(f64, f64)>,
     offset: Vec<f64>,
     drift: Vec<f64>,
@@ -471,7 +476,6 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
                         f64::from(y - w) / f64::from(step),
                     );
                     pool.dx.push(leg.0);
-                    pool.dy.push(leg.1);
                     if kind == 2 {
                         pool.transfers.push(leg);
                     }
@@ -794,6 +798,19 @@ fn persistence(
     }
 }
 
+// The launch table models chandelier transfers. Initial grapples have
+// a steeper angle and often start below the old detector crop. Including
+// them here made the transfer angle depend on which grapples were seen.
+fn transfer_rise(legs: &[(f64, f64)], dx: f64, error_x: f64) -> Result<(f64, f64)> {
+    let rises: Vec<_> = legs
+        .iter()
+        .filter_map(|&(x, y)| ((x - dx).abs() <= error_x).then_some(y))
+        .collect();
+    ensure!(!rises.is_empty(), "no consistent transfer legs");
+    let dy = median(&rises);
+    Ok((dy, error(&rises, dy, 0.975)))
+}
+
 pub fn fit(opts: Fit) -> Result<()> {
     let index = Manifest::read(&opts.manifest)?;
     ensure!(!opts.output.exists(), "choose a new output version");
@@ -843,10 +860,10 @@ pub fn fit(opts: Fit) -> Result<()> {
         let run = corpus::load(archive).with_context(|| archive.id.name())?;
         let mut gold = CounterCheck::default();
         let mut silver = CounterCheck::default();
-        for input in &run.inputs {
+        for (input, &[old_gold, old_silver]) in run.inputs.iter().zip(&run.recorded_coins) {
             let s = &input.scene;
-            gold.observe(s.legacy_gold, s.gold);
-            silver.observe(s.legacy_silver, s.silver);
+            gold.observe(old_gold, s.gold);
+            silver.observe(old_silver, s.silver);
         }
         counters.push(serde_json::json!({"id":run.id,"gold":gold,"silver":silver}));
         hazards.add(&run)?;
@@ -891,7 +908,6 @@ pub fn fit(opts: Fit) -> Result<()> {
             && !train.margin.is_empty()
             && !train.radius.is_empty()
             && !train.dx.is_empty()
-            && !train.dy.is_empty()
             && !train.offset.is_empty()
             && !train.transfer_x.is_empty()
             && !train.width.is_empty()
@@ -970,15 +986,9 @@ pub fn fit(opts: Fit) -> Result<()> {
     // the independently measured near-constant outward speed.
     let hook_dx = median(&train.dx);
     let x_error = error(&train.dx, hook_dx, 0.995);
-    let rises: Vec<_> = train
-        .transfers
-        .iter()
-        .filter_map(|(x, y)| ((x - hook_dx).abs() <= x_error).then_some(*y))
-        .collect();
-    ensure!(!rises.is_empty(), "no consistent transfer legs");
-    let hook_dy = median(&train.dy);
+    let (hook_dy, y_error) = transfer_rise(&train.transfers, hook_dx, x_error)?;
     let measured = train.review.fit(
-        [x_error, error(&rises, hook_dy, 0.975)],
+        [x_error, y_error],
         [hp, payout(&train.magnet), payout(&train.rush_yield)],
         [
             quantile(&train.pickup_y, 0.025),

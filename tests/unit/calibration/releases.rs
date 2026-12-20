@@ -13,6 +13,7 @@ fn rush_wipe_jump_taps_and_endings_are_distinct_from_confirmed_pose_losses() {
             run: 3,
         },
         inputs: vec![],
+        recorded_coins: vec![],
         edges: vec![],
         armed: vec![],
         verified: true,

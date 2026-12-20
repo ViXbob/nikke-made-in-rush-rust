@@ -242,7 +242,9 @@ pub(in crate::control) fn projectile(
         || e.ambiguous
         || e.target.is_none()
         || held > 0.100
-        || y >= 238
+        || e.learned.filter(|m| m.schema >= 6).map_or(y >= 238, |m| {
+            f64::from(y) >= m.profile.hook_row - m.profile.row_error
+        })
         || x >= lamp
         || !(gap || beam)
     {

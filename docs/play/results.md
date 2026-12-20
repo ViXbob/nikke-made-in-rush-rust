@@ -13,8 +13,8 @@ are local. The card is saved at the start of the following attempt.
 
 ## Phase 5.6 training results
 
-All three batches used one elevated process each, three verified training
-restarts and no score cutoff. [Live-34](../../recordings/live-34/analysis/report.md)
+The first three batches used one elevated process each, three verified
+training restarts and no score cutoff. [Live-34](../../recordings/live-34/analysis/report.md)
 used the first profile and scored 396,755, 302,295 and **513,360**.
 It accepted a timing change after run 1 and rolled back after run 2.
 
@@ -91,6 +91,20 @@ an update. The healing hold reached its release at frame 5676.
 Rush interrupted a transfer at 6376, leaving its outcome unknown.
 The [schema 5 comparison](../phase-5.6/design-and-status.md#live-37-follow-up)
 targets the missed transfer over the final gap at 7105.
+
+### Live-38
+
+The [six-attempt batch](../../recordings/live-38/analysis/report.md) used
+schema 5. Runs 1–5 scored 486,330, **589,825**, 575,290, 491,525 and
+489,755 before HP depletion. Run 6 ended in a fall from 99% HP, which
+stopped the batch. Its [training card](../../recordings/live-38/analysis/run-06/post-run.png)
+shows **110,550**, matching 782 metres, 627 gold and 200 silver.
+The original unverified score field stays blank. The corrected result
+reader cannot retroactively authorize another attempt or learner update.
+
+The [schema 6 review](../phase-5.6/design-and-status.md#live-38-follow-up)
+covers the two early releases at 2889 and 2979. The four last-resort
+transfers in runs 2 and 4 remain separate positive controls.
 
 ## Phase 5.5 training results
 

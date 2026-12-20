@@ -1,11 +1,11 @@
 {
-  "schema": 5,
-  "detector": 1538240783424452299,
+  "schema": 6,
+  "detector": 13880443117688625160,
   "size": [
     960,
     740
   ],
-  "training": "80e770abf709fffcc0ed40ff834c35d32ee2c18efa02bb1c50fd4fb41d1943b2",
+  "training": "c9942d007c1f07cff31484f044619cebf4c31169685240eeff9e5780aaec1e7b",
   "train_through": 29,
   "development_through": 30,
   "counts": [
@@ -300,7 +300,7 @@
     "measured": {
       "outward_error": [
         1.0,
-        7.0
+        5.0
       ],
       "relative_error": 2.23606797749979,
       "contacts": [
@@ -344,7 +344,7 @@
     "cross_step": 37.0,
     "scroll_error": 2.264085142979031,
     "hook_dx": 38.0,
-    "hook_dy": 28.0,
+    "hook_dy": 26.0,
     "hook_offset": 84.0,
     "hook_drift": 2.0,
     "hook_width": 35.0,
@@ -355,15 +355,15 @@
     "launch_dy": -60.0,
     "launch_spread": 27.0,
     "first_ticks": [
-      0.4106776180698152,
-      0.5318275154004107,
-      0.057494866529774126
+      0.433264887063655,
+      0.5626283367556468,
+      0.004106776180698152
     ],
     "response_us": [
       54662.0,
-      38995.0,
-      24429.0,
-      57759.0
+      23472.0,
+      23805.0,
+      65998.0
     ],
     "settle_us": 166846.0,
     "tap_visibility_us": 70011.0,

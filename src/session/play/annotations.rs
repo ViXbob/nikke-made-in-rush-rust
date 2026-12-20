@@ -346,6 +346,7 @@ impl Writer {
                                 frame.capture_us,
                                 frame.observed_us,
                                 &d,
+                                &frame.scene,
                             )?;
                         }
                         audit.push(count, frame.capture_us, frame.observed_us, &d)?;
