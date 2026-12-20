@@ -4,6 +4,73 @@ use anyhow::Result;
 use rush::vision::{Detector, Edge, Input, Size, kind::*, menu};
 
 #[test]
+fn counter_crossbars_distinguish_narrow_three_and_asymmetric_zero() -> Result<()> {
+    // Binary silhouettes from live-36. The 3 has the same width as 1,
+    // and the 0 has a right stem that reaches one of its center columns.
+    // The 8 has just one row connecting both center columns.
+    let rows = [
+        ".##..###...####...####.",
+        "###..####.######.######",
+        "###..####.##.###.###.##",
+        ".##....##.##.###.##..##",
+        ".##....##.##.###.##..##",
+        ".##....##.##.###.###.##",
+        ".##..####.##.###.######",
+        ".##..####.##.###.##..##",
+        ".##....##.##.###.##..##",
+        ".##....##.##.###.##..##",
+        ".##....##.##.###.##..##",
+        "####.####.######.######",
+        "####.####.#####..######",
+    ];
+    check_counter(&rows, 1308)
+}
+
+#[test]
+fn counter_stems_distinguish_wide_one_and_closed_upper_bowl() -> Result<()> {
+    // The first and third shapes caused the gold reversals in live-36
+    // run 1 at 6891 and 8070. Controls have the same five and seven
+    // column widths but keep a real 3 and an open-topped 6.
+    let rows = [
+        ".##....###....###....####..",
+        ".###..#####.######..######.",
+        ".###..#####.###.##..#####..",
+        ".###.....##.###.##..###....",
+        ".###.....##.###.##..###....",
+        ".###.....##.###.##..######.",
+        ".###...####..#####..#######",
+        ".###...####.###.##..###.###",
+        ".###.....##.###.###.###.###",
+        ".###.....##.###.###.###.###",
+        ".###.....##.###.###.###.###",
+        "#####.#####.######..#######",
+        "#####.#####..#####...#####.",
+    ];
+    check_counter(&rows, 1386)
+}
+
+fn check_counter(rows: &[&str; 13], expected: i32) -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    let mut pixels = vec![255; SIZE.bytes()];
+    pixels[4 * (53 * 960 + 425) + 2] = 0;
+    pixels[4 * (41 * 960 + 481) + 1] = 0;
+    for left in [445, 528] {
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ink) in row.bytes().enumerate() {
+                if ink == b'#' {
+                    pixels[4 * ((48 + y) * 960 + left + x)..][..3].fill(0);
+                }
+            }
+        }
+    }
+    let scene = gpu.detect(Input::Replay(&pixels), None)?;
+    assert_eq!((scene.gold, scene.silver), (expected, expected));
+    assert_eq!(scene.total_score, -1);
+    assert_eq!(scene.training_restart, 0);
+    Ok(())
+}
+
+#[test]
 fn narrow_one_touching_a_four_keeps_its_own_stem() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
     let mut pixels = vec![255; SIZE.bytes()];

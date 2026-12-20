@@ -47,13 +47,14 @@ uses two distinct paired observations to check a height residual.
 [Recovery limits](../play/controller.md#sources-of-recovery-limits)
 separate the fitted pixel errors and time budgets from the broader
 pose-history filters. A missed image cannot refresh a marker or grant
-a longer hold. Keep all three temporal controls when changing this code.
+a longer hold. Keep the following temporal controls when changing this code.
 
 | Case | Required behavior |
 | --- | --- |
 | Live-26 run 4, 5055–5074 | A stale marker pair cannot veto the short pose bridge when the marker is absent at exit. Keep the original hold and release. |
 | Live-33 run 2, 1607 and 8876 | Fresh full-pose overlap after exit supersedes a pre-exit residual. Preserve the supported healing swings. |
 | Live-35 run 2, 10986–11002 | When the hook leaves view, follow the distinct rising marker within the original deadline. Keep subsequent jump taps independent. |
+| Live-36 run 3, 3313–3344 | Outside swing support, require two distinct measured rises before using crosses on their own. An unchanged observation consumes the repeat allowance. Preserve the original 640 ms fallback. |
 
 ### Projectile support
 

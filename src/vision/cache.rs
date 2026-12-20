@@ -86,9 +86,9 @@ impl Cache {
                 "recordings/.cache/live-scenes/live-{session:02}-run-{run:02}.zst"
             )),
             key: identity(archive)?,
-            // Two u64 clocks, one count, fourteen i32 scene fields and
+            // Two u64 clocks, one count, sixteen i32 scene fields and
             // six i32 fields per measured object. No fixed-size unused slots.
-            bytes: Some(frames * (16 + 15 * 4) + objects * 6 * 4),
+            bytes: Some(frames * (16 + 17 * 4) + objects * 6 * 4),
         })
     }
 
@@ -170,6 +170,8 @@ pub(crate) fn encode(dst: &mut Vec<u8>, capture: u64, observed: u64, s: &Scene) 
         s.training_restart,
         s.menu,
         s.overflow,
+        s.legacy_gold,
+        s.legacy_silver,
     ] {
         dst.extend(n.to_le_bytes());
     }
@@ -223,6 +225,8 @@ pub(crate) fn decode(src: &mut &[u8]) -> Option<(u64, u64, Scene)> {
         training_restart: next()?,
         menu: next()?,
         overflow: next()?,
+        legacy_gold: next()?,
+        legacy_silver: next()?,
         count: count as i32,
         marks: objects,
     };

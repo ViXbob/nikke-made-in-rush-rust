@@ -44,6 +44,12 @@ impl Session {
         }
         fs::create_dir(&dir)
             .with_context(|| format!("need a new data directory at {}", dir.display()))?;
+        // A replay can use a different policy snapshot. Record the
+        // actual detector independently of the selected model.
+        fs::write(
+            dir.join("detector.id"),
+            crate::model::detector().to_string(),
+        )?;
         let runs = csv::create(
             &dir.join("runs.csv"),
             "attempt,stop_reason,key_down,last_key_us,verified_score",
@@ -369,7 +375,7 @@ impl Writer {
                             && frame.scene.fragments >= 0
                             && frame.scene.total_score < 0
                             && fresh(frame.capture_us, frame.processed_us);
-                        clips.observe(count, frame.scene.hp, packet.filter(|_| gameplay))?;
+                        clips.observe(count, &frame.scene, packet.filter(|_| gameplay))?;
                     }
                     count += 1;
                     marks += tracker.tracks.len();

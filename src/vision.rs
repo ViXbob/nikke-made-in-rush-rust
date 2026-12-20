@@ -145,8 +145,11 @@ pub struct Scene {
     count: i32,
     pub overflow: i32,
     marks: [Mark; 128],
+    /// Original GPU readings for comparison with pre-revision archives.
+    pub(crate) legacy_gold: i32,
+    pub(crate) legacy_silver: i32,
 }
-const _: () = assert!(size_of::<Scene>() == 3132);
+const _: () = assert!(size_of::<Scene>() == 3140);
 
 impl Scene {
     // Called only on a private planning copy. Measured objects always
@@ -182,6 +185,8 @@ impl Scene {
         if self.fragments < 0 {
             self.gold = -1;
             self.silver = -1;
+            self.legacy_gold = -1;
+            self.legacy_silver = -1;
             self.metres = -1;
         }
     }

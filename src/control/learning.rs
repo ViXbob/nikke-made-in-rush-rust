@@ -37,7 +37,7 @@ struct Prior {
 }
 
 pub(crate) struct Online {
-    base: Arc<ModelSnapshot>,
+    pub(super) base: Arc<ModelSnapshot>,
     adapt: bool,
     previous: Option<Prior>,
     lamp: Option<(f64, i32)>,

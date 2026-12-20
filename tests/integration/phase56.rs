@@ -188,14 +188,87 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
                 11098 | 11147 => assert_eq!(&r[3..5], ["Release", "lost-player"]),
                 _ => {}
             }
+        } else if session == 36 {
+            match (n, i) {
+                (1, 3829) | (3, 6459) => assert_eq!(&r[3..5], ["Release", "rush-transition"]),
+                (1, 4262..=4265 | 8143..=8145) | (2, 9779..=9781) | (3, 6900..=6903) => {
+                    assert_eq!(diag[29], "", "unsettled HP at {n}/{i}");
+                    assert_eq!(diag[30], "false");
+                }
+                (1, 4266 | 8146) | (2, 9782) | (3, 6904) => assert_eq!(diag[29], src[35]),
+                (1, 7624..=7628) => assert_eq!(&r[3..5], ["Hold", "jump-tap"]),
+                (1, 7629) => assert_eq!(&r[3..5], ["Release", "tap-complete"]),
+                (1, 11232) | (2, 11173) | (3, 11619) => {
+                    assert_eq!(&r[3..5], ["Release", "empty-gauge"])
+                }
+                (2, 5129) => assert_eq!(&r[3..5], ["Transfer", "intercept-transfer"]),
+                (2, 5138) => assert_eq!(diag[27], "true"),
+                (2, 5178) => assert_eq!(&r[3..5], ["Release", "swing-release"]),
+                (3, 3313) => {
+                    assert_eq!(diag[27], "true");
+                    swing_deadline = Some(details[5].parse::<u64>()?);
+                }
+                (3, 3339..=3343) => {
+                    let reason = if i == 3340 {
+                        "healing-grace"
+                    } else {
+                        "healing-swing"
+                    };
+                    assert_eq!(&r[3..5], ["Hold", reason]);
+                    assert_eq!(Some(details[5].parse::<u64>()?), swing_deadline);
+                    assert!(src[2].parse::<u64>()? < swing_deadline.unwrap());
+                    assert!(r[8].is_empty(), "unfitted flight supplied a landing");
+                }
+                (3, 3344) => {
+                    assert_eq!(&r[3..5], ["Release", "swing-release"]);
+                    assert!(src[2].parse::<u64>()? >= swing_deadline.unwrap());
+                }
+                _ => {}
+            }
+        } else if session == 37 {
+            // The original images have no projectile after 7105. Protect
+            // the exact history through 7104, then check a single legal
+            // attempt and safe cleanup without asserting a new catch.
+            if i < 7105 {
+                assert_eq!(r[3], src[11], "first divergence before final gap at {i}");
+            }
+            match i {
+                5627 | 6370 | 6759 => assert_eq!(r[3], "Transfer"),
+                5637 | 6764 | 7049 => assert_eq!(diag[27], "true"),
+                5662..=5675 => assert_eq!(r[3], "Hold"),
+                5676 | 6787 | 7085 => assert_eq!(&r[3..5], ["Release", "swing-release"]),
+                6376 => assert_eq!(&r[3..5], ["Release", "rush-transition"]),
+                7103 | 7104 => assert_eq!(r[3], "Wait"),
+                7105 => {
+                    assert_eq!(&r[3..5], ["Transfer", "marginal-transfer"]);
+                    assert_eq!(details[19], "marginal-transfer");
+                    assert_eq!(details[20], "true");
+                    assert!(details[21].parse::<f64>()? > 0.5 && details[22].parse::<f64>()? < 0.5);
+                    assert_eq!(diag[12], "2");
+                    assert_eq!(r[7], "638");
+                    swing_deadline = Some(details[5].parse::<u64>()?);
+                }
+                7106 => {
+                    assert_eq!(diag[12], "0");
+                    assert_eq!(&r[3..5], ["Hold", "await-hook"]);
+                    assert_eq!(Some(details[5].parse::<u64>()?), swing_deadline);
+                }
+                7107.. => assert!(!matches!(r[3], "Transfer" | "Jump" | "Grapple")),
+                _ => {}
+            }
+            if i >= 7105 {
+                assert_eq!(diag[27], "false", "phantom contact at {i}");
+            }
         }
         assert_eq!(r[4] == "stationary", i + 1 == count);
     }
     assert!(key.is_none());
-    let baseline = match session {
-        33 => [63, 82, 98],
-        34 => [73, 55, 99],
-        35 => [95, 103, 84],
+    let baseline: &[usize] = match session {
+        33 => &[63, 82, 98],
+        34 => &[73, 55, 99],
+        35 => &[95, 103, 84],
+        36 => &[104, 101, 112],
+        37 => &[54],
         _ => unreachable!(),
     };
     assert!(catches >= baseline[n - 1]);
@@ -256,6 +329,30 @@ fn clipped_hook_passes_support_to_healing_markers() -> Result<()> {
 #[ignore = "requires live-35 run 3"]
 fn final_batch_attempt_preserves_catches() -> Result<()> {
     run(35, 3, 9925)
+}
+
+#[test]
+#[ignore = "requires live-36 run 1"]
+fn rush_wipes_and_healing_jump() -> Result<()> {
+    run(36, 1, 11235)
+}
+
+#[test]
+#[ignore = "requires live-36 run 2"]
+fn fatal_gap_intercept_and_ending() -> Result<()> {
+    run(36, 2, 11175)
+}
+
+#[test]
+#[ignore = "requires live-36 run 3"]
+fn unfitted_healing_swing_and_rush_entry() -> Result<()> {
+    run(36, 3, 11621)
+}
+
+#[test]
+#[ignore = "requires live-37 run 1"]
+fn closing_gap_without_a_core_intercept() -> Result<()> {
+    run(37, 1, 7125)
 }
 
 #[test]

@@ -115,10 +115,10 @@ and the supplementary checks. The [shared runner](../tests/unit/control/live.rs)
 always starts at the first frame. Each [listed attempt](../tests/unit/control/live/expectations.rs)
 uses its original `frames.rush` and `frames.csv` to check three controllers.
 The [supplementary CLI tests](../tests/integration/phase56.rs) cover the
-nine live-33 through live-35 attempts. The separate
+thirteen live-33 through live-37 attempts. The separate
 [Phase 5.6 workflow](phase-5.6/workflow.md#compare-and-reproduce) compares
-all 53 attempts through live-35 in chronological order. Check a saved
-session directly with `replay-batch --journal recordings\live-35`.
+all 57 attempts through live-37 in chronological order. Check a saved
+session directly with `replay-batch --journal recordings\live-36`.
 The suite fails on a missing required attempt or clock mismatch.
 
 ```powershell

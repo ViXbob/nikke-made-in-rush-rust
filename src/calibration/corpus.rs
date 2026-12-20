@@ -182,7 +182,7 @@ fn stamp(path: &Path) -> Result<(u64, u64)> {
 /// An explicit lower bound prevents a missing directory or a truncated
 /// runs.csv from silently shrinking the historical corpus.
 fn inventory(through: u32) -> Result<Vec<Id>> {
-    const REQUIRED: [usize; 11] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3];
+    const REQUIRED: [usize; 15] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1];
     ensure!(
         (33..=9999).contains(&through),
         "expected sessions 23 through at least 33"
@@ -194,7 +194,7 @@ fn inventory(through: u32) -> Result<Vec<Id>> {
             .with_context(|| format!("{} missing runs.csv", dir.display()))?;
         let n = log.lines().skip(1).count();
         ensure!(
-            (1..=5).contains(&n)
+            (1..=crate::session::MAX_ATTEMPTS as usize).contains(&n)
                 && REQUIRED
                     .get((session - 23) as usize)
                     .is_none_or(|&k| k == n),
@@ -282,6 +282,21 @@ fn read_dir(
     let (bytes, modified_ns) = stamp(&archive)?;
     let parent = dir.parent().unwrap();
     let info = metadata(parent)?;
+    // Recordings made before detector.id was introduced used the
+    // original coin reader. Never replace a measurement from frames.csv.
+    let source_detector = match fs::read_to_string(parent.join("detector.id")) {
+        Ok(id) => id
+            .trim()
+            .parse::<u64>()
+            .context("invalid recorded detector")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::model::ORIGINAL_COUNTERS,
+        Err(e) => return Err(e.into()),
+    };
+    let legacy = source_detector == crate::model::ORIGINAL_COUNTERS;
+    ensure!(
+        legacy || source_detector == crate::model::detector(),
+        "unrecognized recorded detector"
+    );
     let log = fs::read_to_string(parent.join("runs.csv"))?;
     let stop: Vec<_> = log
         .lines()
@@ -426,8 +441,16 @@ fn read_dir(
                 scene.rush,
                 scene.fragments,
                 scene.metres,
-                scene.gold,
-                scene.silver,
+                if legacy {
+                    scene.legacy_gold
+                } else {
+                    scene.gold
+                },
+                if legacy {
+                    scene.legacy_silver
+                } else {
+                    scene.silver
+                },
                 scene.total_score,
             ];
             for (&k, n) in hud.iter().zip(fields) {
@@ -497,7 +520,7 @@ fn read_dir(
         last_us: [last.capture, last.observed],
         build: text("commit"),
         game: text("game_version"),
-        detector: text("detector_id"),
+        detector: Some(source_detector.to_string()),
         upgrades: info.get("upgrades").cloned(),
         mode: text("mode"),
         stop: stop[1].into(),
@@ -509,9 +532,11 @@ fn read_dir(
     Ok((run, a))
 }
 
-pub fn import(through: u32, fresh: bool) -> Result<Manifest> {
-    let mut archives = vec![];
-    for id in inventory(through)? {
+pub fn import(through: u32, fresh: bool, workers: u8) -> Result<Manifest> {
+    ensure!((1..=5).contains(&workers), "expected one to five readers");
+    let ids = inventory(through)?;
+    let mut archives = Vec::with_capacity(ids.len());
+    let load_one = |id: Id| -> Result<Archive> {
         let (_, a) = read(id, None, fresh).with_context(|| id.name())?;
         eprintln!(
             "{} {} frames, {} objects, {} accepted edges, {} censored",
@@ -521,7 +546,38 @@ pub fn import(through: u32, fresh: bool) -> Result<Manifest> {
             a.accepted_edges,
             a.censored_edges
         );
-        archives.push(a);
+        Ok(a)
+    };
+    // Each worker owns its CUDA streams and archive. Only the compact
+    // metadata survives the read. Restore chronological order before use.
+    if workers == 1 {
+        for id in ids {
+            archives.push(load_one(id)?);
+        }
+    } else {
+        std::thread::scope(|scope| -> Result<()> {
+            let handles: Vec<_> = (0..workers)
+                .map(|worker| {
+                    let shard = ids
+                        .iter()
+                        .skip(usize::from(worker))
+                        .step_by(usize::from(workers));
+                    scope.spawn(move || shard.copied().map(load_one).collect::<Result<Vec<_>>>())
+                })
+                .collect();
+            for h in handles {
+                archives.extend(
+                    h.join()
+                        .map_err(|_| anyhow::anyhow!("archive reader panicked"))??,
+                );
+            }
+            Ok(())
+        })?;
+        archives.sort_by_key(|a| (a.id.session, a.id.run));
+        ensure!(
+            archives.iter().map(|a| a.id).eq(ids),
+            "import order mismatch"
+        );
     }
     Ok(Manifest {
         schema: INDEX_VERSION,

@@ -1,7 +1,7 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
 **Start with the [detailed design and implementation status](design-and-status.md)**
-for the eight schema 3 changes, the live-35 healing replay and the
+for the schema 5 [gap decision](design-and-status.md#live-37-follow-up), earlier fixes and the
 [outcomes requiring new evidence](design-and-status.md#what-still-requires-new-evidence).
 This document retains the long-term specification and acceptance cases.
 

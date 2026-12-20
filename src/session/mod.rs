@@ -12,6 +12,8 @@ pub use live::{CaptureOptions, run as live};
 pub use play::{PlayOptions, run as play};
 pub use replay::{ReplayOptions, run as replay};
 
+pub(crate) const MAX_ATTEMPTS: u32 = 10;
+
 use crate::recording::Sample;
 
 #[derive(Default)]

@@ -33,7 +33,105 @@ impl Checks {
             });
         };
         use Action::*;
+        let schema = trace
+            .iter()
+            .find_map(|d| d.evidence.learned)
+            .map_or(0, |m| m.schema);
+        let revised = schema >= 4;
         match (id.session, id.run) {
+            (37, 1) if schema >= 5 => {
+                check(5627, 5637, "catch before healing", shot);
+                check(5662, 5675, "retain confirmed healing hold", held);
+                check(5676, 5676, "release after healing", |d| {
+                    d[0].action == Release && d[0].reason == "swing-release"
+                });
+                check(6370, 6376, "Rush interrupts unconfirmed transfer", |d| {
+                    d[0].action == Transfer
+                        && d.iter().all(|v| !v.evidence.latch)
+                        && rush_release(&d[6..])
+                });
+                check(6759, 6764, "previous transfer", shot);
+                check(7015, 7085, "last successful jump and grapple", |d| {
+                    d[0].action == Jump
+                        && d[25].action == Grapple
+                        && d[34].evidence.latch
+                        && d[70].action == Release
+                });
+                check(7103, 7104, "preserve credible delayed contact", |d| {
+                    d.iter().all(|v| v.action == Wait)
+                });
+                check(7105, 7106, "shrinking intercept followed by repeat", |d| {
+                    let g = d[0].comparison.gap;
+                    d[0].action == Transfer
+                        && d[0].reason == "marginal-transfer"
+                        && g.selected
+                        && g.now.core == 0.
+                        && g.wait.possible > 0.
+                        && d[0].anchor.is_some()
+                        && d[1].action == Hold
+                        && d[1].evidence.progress == Some(0)
+                });
+                check(7107, 7124, "no retry or invented attachment", |d| {
+                    d.iter().all(|v| !v.action.press() && !v.evidence.latch)
+                        && d.last()
+                            .is_some_and(|v| v.reason == "stationary" && !v.action.down())
+                });
+            }
+            (36, 1) if revised => {
+                check(3829, 3829, "Rush during a gap jump", rush_release);
+                check(4262, 4265, "first recovering gauge", recovering);
+                check(7624, 7629, "healing during a bounded tap", |d| {
+                    d[..5]
+                        .iter()
+                        .all(|v| v.action == Hold && v.reason == "jump-tap")
+                        && d[5].action == Release
+                        && d[5].reason == "tap-complete"
+                });
+                check(8143, 8145, "second recovering gauge", recovering);
+                check(11232, 11232, "terminal unconfirmed shot", ending);
+            }
+            (36, 2) if revised => {
+                // Frozen calibration fires on the next image. Neither
+                // choice may be used to relabel the other one's outcome.
+                check(
+                    if mode == "Frozen" { 5130 } else { 5129 },
+                    5138,
+                    "fatal gap intercept",
+                    shot,
+                );
+                check(5178, 5178, "intercept release", |d| {
+                    d[0].action == Release && d[0].reason == "swing-release"
+                });
+                check(9779, 9781, "recovering gauge after Rush", recovering);
+                check(11173, 11173, "terminal transfer", ending);
+            }
+            (36, 3) if revised => {
+                check(
+                    3313,
+                    3344,
+                    "hold unfitted healing swing to frozen deadline",
+                    |d| {
+                        d[0].evidence.latch
+                            && d[0].deadline.is_some_and(|deadline| {
+                                let (release, holds) = d.split_last().unwrap();
+                                holds.iter().all(|v| {
+                                    v.action == Hold
+                                        && v.deadline == Some(deadline)
+                                        && v.frame.t < deadline
+                                        && v.flight.fit.is_none()
+                                }) && release.action == Release
+                                    && release.frame.t >= deadline
+                                    && release.reason == "swing-release"
+                            })
+                    },
+                );
+                check(3340, 3340, "repeated marker without renewed support", |d| {
+                    d[0].reason == "healing-grace"
+                });
+                check(6459, 6459, "Rush during an attached swing", rush_release);
+                check(6900, 6903, "recovering gauge after Rush", recovering);
+                check(11619, 11619, "terminal transfer", ending);
+            }
             (26, 4) => {
                 check(
                     5055,
@@ -144,6 +242,16 @@ impl Checks {
 fn held(d: &[Decision]) -> bool {
     d.iter()
         .all(|v| v.action == Action::Hold && v.deadline.is_some_and(|t| t > v.frame.t))
+}
+fn recovering(d: &[Decision]) -> bool {
+    d.iter()
+        .all(|v| v.evidence.hp.is_none() && !v.evidence.blink)
+}
+fn rush_release(d: &[Decision]) -> bool {
+    d[0].action == Action::Release && d[0].reason == "rush-transition"
+}
+fn ending(d: &[Decision]) -> bool {
+    d[0].action == Action::Release && d[0].reason == "empty-gauge"
 }
 fn shot(d: &[Decision]) -> bool {
     d[0].action == Action::Transfer

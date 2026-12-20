@@ -18,8 +18,8 @@ from the repository root. The player uses a 960 × 740 analysis image at
 ## Review decisions offline
 
 Use a complete automatic attempt and its original focus log. The
-[regression suite](FIXTURES.md) checks 44 fixed attempts and six
-supplementary live-33 and live-34 attempts. Check live-35 with
+[regression suite](FIXTURES.md) checks 44 fixed attempts and thirteen
+supplementary live-33 through live-37 attempts. Check live-36 with
 [saved batch replay](phase-5.6/workflow.md#reproduce-a-saved-batch).
 The following commands run with NIKKE closed and send no input.
 Choose fresh output paths for each replay.
@@ -193,7 +193,7 @@ fragments. No F8 or manual Space press is needed.
 
 ## Batch limits and score cutoff
 
-Both automatic modes accept `--runs` for one to five attempts in one
+Both automatic modes accept `--runs` for one to ten attempts in one
 process. A single elevated launch covers the batch. The time limit
 applies separately to each attempt.
 
@@ -203,10 +203,20 @@ applies separately to each attempt.
 | Up to five attempts, stop at the default 200,000 points | `--runs 5` |
 | Up to five attempts, stop at 500,000 points | `--runs 5 --stop-score 500000` |
 | Up to five attempts regardless of score | `--runs 5 --stop-score 10000000` |
+| Up to ten attempts, repeat only after HP depletion, no score cutoff | `--runs 10 --repeat-after-depletion` |
 
 The [score reader](../kernels/hud.cuh) accepts at most seven digits.
-The last example places the threshold above every readable score.
+The value 10,000,000 places the threshold above every readable score.
 F12, loss of focus and all other safety stops still apply.
+
+`--repeat-after-depletion` disables the default score cutoff and conflicts
+with `--stop-score`. It requires a verified stationary training result
+with Space up. The [ending check](../src/session/play/ending.rs) also
+requires a 1% to 0% transition, at least two seconds at zero with
+additional travel, and a recent full pose. Falls can show an empty
+gauge immediately before the result. An abrupt drop, a gap in the
+measurements or an uncertain ending stops the batch. The player records
+the evidence for each attempt in `ending.json` when saving annotations.
 
 When scrolling stops, the player releases Space and waits up to six seconds
 for a verified result. The training card must stay stable for two seconds.

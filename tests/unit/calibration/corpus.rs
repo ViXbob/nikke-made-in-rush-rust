@@ -31,3 +31,11 @@ fn missing_numbers_never_become_zero_measurements() {
     assert_eq!(number("0").unwrap(), Some(0));
     assert!(number("nan").is_err());
 }
+
+#[test]
+fn archive_reader_count_is_bounded_before_opening_the_corpus() {
+    for n in [0, 6, u8::MAX] {
+        let error = import(36, true, n).unwrap_err();
+        assert!(error.to_string().contains("one to five readers"));
+    }
+}

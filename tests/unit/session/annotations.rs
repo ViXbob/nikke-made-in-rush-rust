@@ -176,10 +176,15 @@ fn records_every_pose_coin_and_missing_frame_without_inventing_input() -> Result
     let root = session.dir.clone();
     drop(session);
     let summary = root.join("runs.csv");
+    assert_eq!(
+        fs::read_to_string(root.join("detector.id"))?,
+        crate::model::detector().to_string()
+    );
     assert!(fs::read_to_string(&summary)?.ends_with("1,capture stalled,false,1140000,\n"));
     assert!(!dir.join("frames.rush").exists());
     remove_attempt(&dir)?;
     fs::remove_file(summary)?;
+    fs::remove_file(root.join("detector.id"))?;
     fs::remove_dir(root)?;
     Ok(())
 }
@@ -617,6 +622,7 @@ fn saved_shadow_session_reproduces_exactly_and_rejects_a_changed_snapshot() -> R
     }
     remove_attempt(&dir)?;
     fs::remove_file(root.join("runs.csv"))?;
+    fs::remove_file(root.join("detector.id"))?;
     fs::remove_dir(root)?;
     Ok(())
 }

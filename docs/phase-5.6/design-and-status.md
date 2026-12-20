@@ -1,21 +1,132 @@
 # Phase 5.6 design and implementation status
 
-**Schema 3 · offline comparison through live-35 · profile `8f1b237c0`**
+**Schema 5 · offline comparison through live-37 · profile `99b7bcb88`**
 
-The opt-in controller now holds through the live-35 healing failure and
-releases at the original deadline. The [strict comparison](workflow.md#compare-and-reproduce)
-covered 53 attempts and 464,064 observations. It preserved every prior
-press, confirmed shot and stationary stop. The only changed actions
-were in live-35 run 2. A transfer proposed after the changed release
-still needs live verification.
+The opt-in controller now considers how many projectile response
+times remain viable after a delay when every contact is marginal.
+The [strict comparison](workflow.md#compare-and-reproduce) covers
+57 attempts and 505,220 observations.
 
 The goal remains **700,000 points**. The [verified record](../play/results.md#training-record)
-is **671,975**. The three [live-35 attempts](../play/results.md#phase-56-training-results)
-used schema 2 and peaked at **536,805**. Phase 5 remains the default.
+is **671,975**. [Live-37](../play/results.md#live-37) used schema 4
+and ended at **290,990** after a fall. Phase 5 remains the default.
 See the [full design](README.md), [offline commands](workflow.md) and
 [earlier checkpoint](#evidence-at-the-checkpoint).
 
-[Findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Validation](#schema-3-validation)
+[Live-36](#live-36-follow-up) · [Earlier findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Schema 3 validation](#schema-3-validation)
+
+## Live-37 follow-up
+
+The last grapple latched at 7049 and released at 7085. The controller
+tracked the approaching lamp but the ordinary transfer cue never
+opened. At [7103](../../recordings/live-37/analysis/run-01/frame-7103.png)
+a delayed shot still had core coverage. At
+[7105](../../recordings/live-37/analysis/run-01/frame-7105.png)
+the lamp had moved another 29 pixels after a repeated image. Both
+alternatives had only marginal coverage. The old comparison added
+the unresolved weight of both actions to its uncertainty, so the
+overlap fallback kept waiting. After another repeated image the lamp
+moved 29 pixels again. No simulated interception remained at 7107.
+
+The [gap forecast](../../src/control/planner/window/gap.rs) now keeps
+the set of first-visible response ticks that intersect for each
+candidate delay. The [ranker](../../src/control/planner/rank.rs)
+may override an undecided wait only on a measured fatal gap after
+a multi-tick advance with a supported full descent. There must be
+no core alternative, no unsupported immediate continuation and no
+response time that a later shot recovers. After allowing for motion
+error, immediate coverage must exceed half the response weight and
+every delayed shot must retain less than half. This is a policy
+preference for preserving opportunity. Coverage does not estimate
+attachment probability.
+
+At 7105 the immediate shot retained 94.25% of the response weight.
+Even the best later launch retained only 41.07%. The cadence-weighted
+waiting average was 32.67%. The controller now proposes one
+`marginal-transfer` at 7105, holds through the repeat at 7106 and
+does not retry. The old recording has no projectile for the new
+shot, so replay cannot establish whether it would have caught.
+
+The [annotation tracker](../../src/tracking.rs) also had a separate
+identity problem. Projecting the last velocity across repeated images
+shifted associations by one coin in the moving grid. An independent
+scroll estimator now measures translation on the current frame before
+matching. The forward lamp keeps one annotation ID across 7098–7107.
+The controller uses its own tracking history throughout.
+
+## Live-36 follow-up
+
+All 245 routine tests and 240 protected checks passed. Fresh CUDA
+replay covered 498,095 frames and 8,984,912 objects. The only changed
+actions against schema 3 were five holds and one release in live-36
+run 3. Every previous press, confirmation and stationary stop was
+preserved. The 56-attempt chronological replay and the three recorded
+live-36 snapshots reproduced exactly.
+
+### Healing with no supported swing fit
+
+In [run 3](../../recordings/live-36/run-03/flight.csv), the controller
+fired at 3306 and confirmed at 3313. Raw speed was 536 px/s, below the
+584 px/s lower limit for a fitted swing. The online correction gave
+646.71 px/s. Subsequent hook and chandelier motion covered 212 px in
+317.386 ms. This supports a local speed estimate near 668 px/s, but
+those observations were unavailable at confirmation. Substituting the
+later speed would also change the release schedule.
+
+HP rose from 81 to 91 at 3324. After the hook exited, two distinct
+observations showed Ade's face, feet and healing crosses rising together.
+At [3339](../../recordings/live-36/analysis/run-03/frame-3339.png)
+the visible crosses kept rising while both body measurements disappeared.
+With no curve to compare against, the old alignment check failed.
+The floor started at X 277 and the fallback for an exposed gap could
+not apply. Actual key-up came 82.483 ms early.
+
+The [measured recovery](../../src/control/flight/continuity.rs) retains
+the two observations independently of the optional fit. It applies
+only after a confirmed, owned swing and measured hook exit. Fresh
+crosses must keep rising within the fitted movement budget. An unchanged
+image can consume the grace period once without refreshing the last
+observation. Weak or conflicting support ends the hold. This evidence
+cannot supply a landing, a target or a new shot.
+
+On replay the controller holds at 3339, uses grace at 3340, holds
+through 3343 and releases at 3344. That is the first observation after
+the original 640 ms deadline. In the recorded run Ade landed at 3379
+without immediate damage. Testing the alternate hold's actual outcome
+requires new play.
+
+### Counter readings and transitions
+
+The [CUDA reader](../../kernels/hud.cuh) checks the center crossbar,
+open sides and continuous stems in the observed digit columns. The
+old silver reconstruction added 40 points because it read 1,530 as
+1,538 after frame 11491. Run 2 exposed a narrow 3 resembling 1.
+Inspection of temporary gold reversals also found a wide 1 resembling
+3 and a closed 8 resembling 6. The score-card reader remains independent.
+[Full-resolution checks](../../tests/integration/gameplay.rs) cover both
+plates and all three final totals.
+
+All 55 available verified scores agree with the revised final counters.
+In live-36, the number of decreases between adjacent readable counter
+values fell from 276 to zero. Across the whole corpus it fell from
+3,926 to eight. The remaining two gold and six silver decreases occurred
+in live-25 and live-26. The [counter audit](workflow.md#prepare-the-corpus-and-fit)
+is a consistency check. Correct final totals cannot verify every digit
+in intermediate frames.
+
+The [gauge filter](../../src/control/gauge.rs) treats a returning HP
+bar as unknown until the upward sweep stops on distinct observations.
+This excludes the transient readings beginning at run 1 frames 4262
+and 8143, run 2 frame 9779 and run 3 frame 6900. The stabilized values
+were 66, 37, 16 and 57. The clip trigger and offline labels use the
+same rule. Raw gauge values remain available in the frame logs.
+
+The [independent controls](../../src/calibration/evaluate/guards.rs)
+preserve the run 2 gap intercept at 5129, its confirmation at 5138,
+the run 1 jump tap ending at 7629 and the original key-up timing at
+Rush entry and game end. The frozen controller retains its own launch
+at 5130. A verified ending censors the final unconfirmed shot in
+run 1. HP equal to zero alone cannot terminate play or label a miss.
 
 ## Status by finding
 
@@ -107,13 +218,13 @@ key states, future images or final scores.
 | live-23–29 | 29 training attempts | Motion, timing distributions, reviewed contacts, health and score arithmetic |
 | live-30 | Development | Cadence decay, prior strength, timing checks and short-descent support |
 | live-31–32 | Later historical validation | Prediction error and coverage on whole attempts |
-| live-33–35 | Inspected regression examples | Reproduction, changed decisions and failure analysis |
+| live-33–37 | Inspected regression examples | Reproduction, changed decisions and failure analysis |
 | Future untouched sessions | Prospective evaluation | Whether a frozen change improves survival and score |
 
 The [model loader](../../src/model/mod.rs) checks schema, detector
 identity, 960 × 740 geometry, bounds and distributions before control
-starts. It also accepts the original schema 1 and 2 profiles. The
-schema 3 training digest includes calibration and development inputs.
+starts. It also accepts the original schema 1–3 profiles for the reviewed
+counter-only detector migration. The training digest includes calibration and development inputs.
 Later labels enter the report only. A full refit reproduced the
 [built-in profile](../../src/model/default.json) byte for byte.
 
@@ -527,6 +638,11 @@ alone cannot establish a benefit from the update.
 
 ## What still requires new evidence
 
+- Test the live-37 transfer on a fresh gap. Check for an actual latch,
+  safe continuation and any displacement of successful shots.
+
+- Test the live-36 run 3 release at frame 3344 under new inputs.
+  The recording shows a safe landing under the original policy only.
 - Test the release at 11002, the possible transfer at 11017 and the
   later laser on fresh authorized runs. Only a real attempt can establish
   its score or whether Ade stays alive.

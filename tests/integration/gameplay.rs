@@ -7,11 +7,12 @@ use std::path::Path;
 
 fn inspect(
     gpu: &mut Detector,
+    session: usize,
     run: usize,
     frames: &[usize],
     mut check: impl FnMut(usize, &Scene),
 ) -> Result<()> {
-    let path = format!("recordings/live-32/run-{run:02}/frames.rush");
+    let path = format!("recordings/live-{session}/run-{run:02}/frames.rush");
     let mut archive = Replay::open(Path::new(&path))?;
     assert_eq!(archive.format.size, SIZE);
     let mut pixels = vec![0; SIZE.bytes()];
@@ -38,7 +39,7 @@ fn inspect(
 #[ignore = "requires live-32 archives and CUDA"]
 fn labeled_gameplay_frames() -> Result<()> {
     let mut gpu = Detector::new(SIZE, None)?;
-    inspect(&mut gpu, 2, &[3124, 3190], |i, s| {
+    inspect(&mut gpu, 32, 2, &[3124, 3190], |i, s| {
         assert_eq!(s.hp, -1);
         if i == 3124 {
             assert_eq!(s.rush, 21);
@@ -50,7 +51,7 @@ fn labeled_gameplay_frames() -> Result<()> {
             span(s, FLOOR, 209, 751);
         }
     })?;
-    inspect(&mut gpu, 4, &[6342, 6376, 6394], |i, s| match i {
+    inspect(&mut gpu, 32, 4, &[6342, 6376, 6394], |i, s| match i {
         6342 => {
             span(s, GAP, 210, 750);
             point(s, HOOK, 223, 289, 1);
@@ -72,6 +73,7 @@ fn labeled_gameplay_frames() -> Result<()> {
     })?;
     inspect(
         &mut gpu,
+        32,
         5,
         &[2, 575, 601, 2220, 2230, 2271, 8380, 8395, 8815, 10367],
         |i, s| {
@@ -124,6 +126,67 @@ fn labeled_gameplay_frames() -> Result<()> {
             }
         },
     )
+}
+
+#[test]
+#[ignore = "requires live-36 gameplay archives and CUDA"]
+fn actual_coin_plates_preserve_loops_and_narrow_threes() -> Result<()> {
+    let mut gpu = Detector::new(SIZE, None)?;
+    // Independently read labels on the archived pixels. Old frames.csv
+    // is intentionally different on the ambiguous zero and three.
+    for (run, labels) in [
+        (1, &[(11234, 1054)][..]),
+        (
+            2,
+            &[(5138, 487), (11048, 1320), (11074, 1331), (11173, 1335)][..],
+        ),
+        (
+            3,
+            &[
+                (3339, 293),
+                (11491, 1529),
+                (11492, 1530),
+                (11565, 1530),
+                (11620, 1530),
+            ][..],
+        ),
+    ] {
+        let frames = labels.iter().map(|&(frame, _)| frame).collect::<Vec<_>>();
+        inspect(&mut gpu, 36, run, &frames, |frame, scene| {
+            let silver = labels.iter().find(|(i, _)| *i == frame).unwrap().1;
+            assert_eq!(scene.silver, silver, "live-36/{run} frame {frame}");
+            if frame == *frames.last().unwrap() {
+                assert_eq!(
+                    100 * scene.metres + 50 * scene.gold + 5 * scene.silver,
+                    [529620, 503175, 538950][run - 1]
+                );
+            }
+        })?;
+    }
+    for (run, labels) in [
+        (
+            1,
+            &[
+                (6890, 1491),
+                (6891, 1491),
+                (8070, 1983),
+                (8077, 1983),
+                (9050, 2231),
+                (9051, 2231),
+            ][..],
+        ),
+        (
+            2,
+            &[(7583, 1491), (7584, 1491), (7585, 1491), (9458, 1901)][..],
+        ),
+    ] {
+        let frames = labels.iter().map(|&(i, _)| i).collect::<Vec<_>>();
+        inspect(&mut gpu, 36, run, &frames, |i, s| {
+            let gold = labels.iter().find(|(j, _)| *j == i).unwrap().1;
+            assert_eq!(s.gold, gold, "live-36/{run} frame {i}");
+        })?;
+    }
+    Ok(())
 }
 
 fn normalized_snapshot(file: &str) -> Result<Vec<u8>> {

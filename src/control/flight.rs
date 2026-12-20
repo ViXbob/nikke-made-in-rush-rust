@@ -26,6 +26,7 @@ pub(super) struct Swing {
     release_by: Option<f64>,
     marker_support: Option<f64>,
     handoff: Option<continuity::MarkerTrack>,
+    rise: Option<continuity::MeasuredRise>,
     pub(super) fit_time: f64,
     // A latch outside the calibration range is still an observation.
     // Do not use an extrapolated landing for it.
@@ -381,7 +382,10 @@ impl Flight {
                         marker: healing,
                     },
                 );
-                let extra = matches!(choice, Some("last-resort-transfer" | "intercept-transfer"));
+                let extra = matches!(
+                    choice,
+                    Some("last-resort-transfer" | "intercept-transfer" | "marginal-transfer")
+                );
                 if out
                     .evidence
                     .learned

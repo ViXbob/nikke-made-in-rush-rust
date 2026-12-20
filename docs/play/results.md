@@ -13,13 +13,13 @@ are local. The card is saved at the start of the following attempt.
 
 ## Phase 5.6 training results
 
-Both batches used one elevated process each, three verified training
+All three batches used one elevated process each, three verified training
 restarts and no score cutoff. [Live-34](../../recordings/live-34/analysis/report.md)
 used the first profile and scored 396,755, 302,295 and **513,360**.
 It accepted a timing change after run 1 and rolled back after run 2.
 
 [Live-35](../../recordings/live-35/runs.csv) used the
-[version 2 profile](../../src/model/default.json) in `--phase56 batch` mode.
+[version 2 profile](../../recordings/live-35/run-01/snapshot.json) in `--phase56 batch` mode.
 Its best score was **536,805**, below the [record](#training-record).
 This checkpoint preserves the experiment and its open recovery case.
 
@@ -61,6 +61,36 @@ In [schema 3 replay](../phase-5.6/design-and-status.md#two-different-healing-fai
 the controller holds through 11001, releases at the scheduled
 observation 11002 and proposes another transfer at 11017. This change
 has no measured live outcome yet.
+
+### Live-36
+
+The [schema 3 batch](../../recordings/live-36/analysis/report.md)
+ended with depleted HP in all three attempts. No abrupt damage clip
+triggered. Motion updates improved the subsequent scroll error quantile
+loss by 1.70% compared with online-only replay, with no different actions.
+
+| Attempt | Verified score | Frames | Confirmed while held | Processing p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 529,620 | 11,235 | 104 of 105 | 2.641 ms |
+| 2 | 503,175 | 11,175 | 101 of 101 | 3.207 ms |
+| 3 | **538,950** | 11,621 | 112 of 112 | 2.842 ms |
+
+Run 3 released 82.483 ms early during [healing](../../recordings/live-36/run-03/healing-003324.rush)
+at frame 3339. Ade landed at 3379 with HP unchanged at 91. The verified
+result agreed with 3,847 metres, 2,932 gold and 1,530 silver. Reading
+1,538 silver in the detector log added 40 points to the reconstructed
+score only. See the [schema 4 review](../phase-5.6/design-and-status.md#live-36-follow-up)
+for the offline corrections.
+
+### Live-37
+
+The [schema 4 recording](../../recordings/live-37/analysis/report.md)
+ended at **290,990** after Ade fell with 45% HP. The requested batch
+stopped after the first attempt. There was no next attempt to receive
+an update. The healing hold reached its release at frame 5676.
+Rush interrupted a transfer at 6376, leaving its outcome unknown.
+The [schema 5 comparison](../phase-5.6/design-and-status.md#live-37-follow-up)
+targets the missed transfer over the final gap at 7105.
 
 ## Phase 5.5 training results
 

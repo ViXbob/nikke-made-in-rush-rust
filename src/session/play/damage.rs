@@ -10,8 +10,10 @@ use anyhow::Result;
 use clap::Args;
 
 use crate::control::STALE_US;
+use crate::control::gauge::Gauge;
 use crate::recording::{Packet, Recorder, create_output};
 use crate::session::csv;
+use crate::vision::Scene;
 
 const BEFORE_US: u64 = 600_000;
 const AFTER_US: u64 = 1_500_000;
@@ -54,6 +56,7 @@ pub(super) struct Clips {
     index: BufWriter<File>,
     history: VecDeque<(usize, Arc<Packet>)>,
     previous: [i32; 2],
+    gauge: Gauge,
     active: Option<Clip>,
     hits: usize,
 }
@@ -69,6 +72,7 @@ impl Clips {
             )?,
             history: VecDeque::new(),
             previous: [-1; 2],
+            gauge: Gauge::default(),
             active: None,
             hits: 0,
         })
@@ -92,7 +96,12 @@ impl Clips {
         Ok(())
     }
 
-    pub fn observe(&mut self, frame: usize, hp: i32, packet: Option<Arc<Packet>>) -> Result<()> {
+    pub fn observe(
+        &mut self,
+        frame: usize,
+        scene: &Scene,
+        packet: Option<Arc<Packet>>,
+    ) -> Result<()> {
         let Some(packet) = packet else {
             // A result screen can be the last callback. Preserve only
             // preceding gameplay and never bridge a break on resumption.
@@ -100,6 +109,7 @@ impl Clips {
                 self.history.clear();
             }
             self.previous = [-1; 2];
+            self.gauge = Gauge::default();
             return self.close();
         };
         let now = packet.sample.timestamp_us;
@@ -108,6 +118,7 @@ impl Clips {
             if index + 1 != frame || dt == 0 || dt > STALE_US {
                 self.history.clear();
                 self.previous = [-1; 2];
+                self.gauge = Gauge::default();
                 self.close()?;
             }
         }
@@ -128,6 +139,7 @@ impl Clips {
             self.history.pop_front();
         }
 
+        let hp = self.gauge.observe(scene).unwrap_or(-1);
         // Normal drain is one point at a time. Two similar readings
         // exclude the sweeping gauge at startup and after a Rush wipe.
         let [older, before] = self.previous;

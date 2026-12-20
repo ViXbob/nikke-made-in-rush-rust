@@ -22,8 +22,11 @@ __device__ __constant__ unsigned long long digits[2][10][4] = {
      {0x3cf39e71c730fff, 0x3ce39e71cf30fff, 0x1c79aeb0c3187df, 0x18618c31c718fff},
      {0xffbcf3fdfcf3fdf, 0xfffefbfdeefbfde, 0xff7cf3fffcf3fff, 0xfffcf37decf3fde},
      {0xff8e3fffbefbfff, 0xfb0c3fff3cf3fff, 0x7b8e3effbefbfde, 0xff8c3fff3cf3fff}}};
-__device__ int number(const unsigned* cols, int length, bool metres) {
-    int count = 0, result = 0, run = 0;
+// Decode once. The return value preserves checkpoint readings for exact
+// replay. Gameplay also receives the current coin reading via corrected.
+__device__ int number(const unsigned* cols, int length, bool metres, int* corrected = nullptr) {
+    if (corrected) *corrected = -1;
+    int count = 0, result = 0, current = 0, run = 0;
     for (int i = 0; i <= length; ++i) {
         bool occupied = i < length && __popc(cols[i]) > (metres ? 0 : 1);
         if (occupied && (!metres || !run || (cols[i - 1] & cols[i]))) {
@@ -99,9 +102,43 @@ __device__ int number(const unsigned* cols, int length, bool metres) {
                 digit = cross ? 8 : 0;
             if (digit < 0) return -1;
             result = result * 10 + digit;
+            if (corrected) {
+                // A six-column 0 can have a three-column right stem. An
+                // 8 must bridge both center columns on the same row.
+                if (digit == 8) {
+                    unsigned bridge = cols[start + (width - 1) / 2] & cols[start + width / 2];
+                    if (!((bridge >> top) & mid)) digit = 0;
+                } else if (digit == 1 && width == 4) {
+                    // A narrow 3 spans the full width at its waist. Both
+                    // bowls open to the left of the right-hand stem.
+                    unsigned left = cols[start], right = cols[start + 3];
+                    unsigned open = (right & ~left) >> top;
+                    unsigned waist = left & cols[start + 1] & cols[start + 2] & right;
+                    if (((waist >> top) & mid) && (open & upper) && (open & lower))
+                        digit = 3;
+                } else if (digit == 3 && width == 5) {
+                    // A wide foot can make a 1 look like a 3 after
+                    // resampling. Its centered stem has no side strokes.
+                    unsigned band = upper | mid | lower;
+                    unsigned stem = (cols[start + 1] & cols[start + 2] & cols[start + 3]) >> top;
+                    unsigned sides = (cols[start] | cols[start + 4]) >> top;
+                    if ((stem & band) == band && !(sides & band)) digit = 1;
+                } else if (digit == 6 && width == 7) {
+                    // A 6 is open at the upper right. An 8 has two
+                    // continuous sides and an opening above and below the waist.
+                    unsigned band = upper | mid | lower;
+                    unsigned center = cols[start + 3] >> top;
+                    unsigned sides = (cols[start + 1] & cols[start + 5]) >> top;
+                    if ((sides & band) == band && (center & mid) &&
+                        (center & upper) != upper && (center & lower) != lower)
+                        digit = 8;
+                }
+                current = current * 10 + digit;
+            }
             start += width;
         }
     }
+    if (corrected && count) *corrected = current;
     return count ? result : -1;
 }
 
@@ -304,8 +341,8 @@ extern "C" __global__ void hud(const uchar4* pixels, int w, int h, Scene* s) {
     columns[i] = mask;
     __syncthreads();
     if (i == 0) s->metres = number(columns, 46, true);
-    if (i == 1) s->gold = number(columns + 46, 36, false);
-    if (i == 2) s->silver = number(columns + 82, 36, false);
+    if (i == 1) s->legacy_gold = number(columns + 46, 36, false, &s->gold);
+    if (i == 2) s->legacy_silver = number(columns + 82, 36, false, &s->silver);
     if (i != 32) return;
     s->hp = s->rush = s->fragments = -1;
     // Check both white counter plates and the gold icon. Uniform flashes,

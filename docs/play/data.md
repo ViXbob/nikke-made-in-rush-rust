@@ -26,6 +26,7 @@ keystrokes.
 
 | File | Contents |
 | --- | --- |
+| `detector.id` | Detector identity for all attempts in a session, independent of the selected model snapshot. Sessions through live-36 used the original counter reader. |
 | `run-01/frames.rush` | One lossless 960 × 740 RGBA image for each row of `frames.csv`, including startup and the final observation. |
 | `run-01/frames.csv` | One row per controller observation, including startup, missing detections and the last decision. |
 | `run-01/objects.csv` | One row for each detected object, with type, track ID, box, confidence and velocity. |
@@ -35,6 +36,7 @@ keystrokes.
 | `run-01/snapshot.json` | Phase 5.6 model at the start of this attempt. |
 | `run-01/attempt.json` | Phase 5.6 attempt summary, decision digest, validation and update outcome. |
 | `run-01/update.json` | Model schema, mode and between-run processing time in microseconds. |
+| `run-01/ending.json` | With `--repeat-after-depletion`, gauge, elapsed time, last full pose, distance and eligibility for another attempt. Focus, F12 and the stable training card still gate each restart. |
 | `runs.csv` | Stop reason and final key state after cleanup. A verified training score appears only after a stable result. |
 
 The object schema matches [replay detections](../REPLAY.md#object-data).
@@ -44,7 +46,12 @@ Ade's face and `feet` marks her feet. Coins are individual `gold` and
 `anchor`, `hook`, `fragment`, `shield`, `bubble`, `magnet`, `chocolate`,
 `obstacle` and `healing`. The last marks the group of moving crosses
 around Ade. The face and feet fields remain empty when obscured.
-Track IDs restart each attempt. A missing detection ends a track.
+Track IDs restart each attempt. A brief missed detection can be
+reassociated using the measured displacement. At 960 × 740,
+`scroll_px_s` uses signed image displacement between observations
+and the capture clock. Zero means a measured repeat. A blank value
+means translation was unavailable. The independent controller speed
+estimate uses positive forward speed and the observation clock.
 
 - `frame` starts at zero after GPU warm-up. The live player samples
   at up to 60 Hz. Use successive `capture_us` values to find gaps.
@@ -56,6 +63,13 @@ Track IDs restart each attempt. A missing detection ends a track.
   unavailable. `visible_gold` and `visible_silver` count boxes in that
   frame. `gold` and `silver` are collected totals from the HUD. `overflow`
   counts candidates beyond the 128-object buffer.
+- The raw `hp_pct` field can include the sweep when the Rush gauge
+  disappears. Schema 4 leaves the policy estimate unknown until
+  a distinct observation confirms a stable gauge. The fitter writes
+  `gauge-recovery` for the excluded observations.
+- `rush-transition` and `empty-gauge` describe visible context at
+  key-up. Only offline evaluation can use a verified result and
+  terminal pose loss to label an interrupted shot as censored.
 - `action`, `reason` and `proposed_down` describe the policy. `armed`
   and `key_down` describe the input gate. `last_key_us` changes only
   after Windows accepts a press or release. A watchdog release can occur
@@ -149,6 +163,10 @@ the [first-action comparison](controller.md#phase-56-shot-decisions).
 `ranked=true` marks a decisive comparison. Compare `fire_value` and
 `wait_value` with `uncertainty` and the coverage fields in `flight.csv`.
 `short_coast=true` identifies the short descent forecast.
+For `marginal-transfer`, the two values give immediate possible
+coverage and the best possible coverage at any later launch.
+The uncertainty field gives the motion allowance used in the
+majority check. The ordinary weighted wait remains in `flight.csv`.
 
 New learning logs append `immediate` and four estimates per alternative
 under `now_`, `delay_` and `coast_`. A jump or shot competes with waiting

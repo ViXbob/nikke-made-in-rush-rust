@@ -1,11 +1,11 @@
 {
-  "schema": 3,
-  "detector": 17007148509540138739,
+  "schema": 5,
+  "detector": 1538240783424452299,
   "size": [
     960,
     740
   ],
-  "training": "1fd7ee0504d4e14a697fac2a7712932f32c859728cfc052ebe145b9e4bb548fe",
+  "training": "80e770abf709fffcc0ed40ff834c35d32ee2c18efa02bb1c50fd4fb41d1943b2",
   "train_through": 29,
   "development_through": 30,
   "counts": [
@@ -381,13 +381,13 @@
     "max_descent_speed": 1002.902439509389,
     "damage": 10.0,
     "heal": 10.0,
-    "drain": 0.6457902232054985,
+    "drain": 0.6462170958948308,
     "score_per_m": 100.0,
     "gold": 50.0,
     "silver": 5.0,
     "pickup_radius": 56.0,
     "hazard_margin": 15.0,
-    "hit_weight": 15.484904603174638
+    "hit_weight": 15.474675714285745
   },
   "support": {
     "attempts": 29,

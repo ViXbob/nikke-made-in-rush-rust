@@ -1,5 +1,6 @@
 //! Associate CUDA observations across short occlusions. Only current
 //! measurements go to the annotation log and preview.
+use crate::physics::{REFERENCE, Scroll};
 use crate::vision::{Mark, Scene, Size, kind::*};
 
 #[derive(Clone, Debug)]
@@ -12,6 +13,8 @@ pub struct Track {
 #[derive(Default)]
 pub struct Tracker {
     last: Option<u64>,
+    size: Option<Size>,
+    motion: Scroll,
     next_id: u32,
     pub tracks: Vec<Track>,
     pub scroll: Option<i32>,
@@ -22,6 +25,8 @@ struct Missing {
     track: Track,
     seen: u64,
     misses: u8,
+    // Measured cumulative displacement since this object was last seen.
+    displacement: Option<i32>,
 }
 
 pub(crate) fn moves_with_world(kind: i32) -> bool {
@@ -45,10 +50,11 @@ impl Tracker {
 
     fn observe(&mut self, marks: &[Mark], size: Size, us: u64) {
         let dt = us.saturating_sub(self.last.replace(us).unwrap_or(us));
-        if dt == 0 || dt > 100_000 {
+        if self.size.replace(size) != Some(size) || dt == 0 || dt > 100_000 {
             self.tracks.clear();
             self.hidden.clear();
             self.scroll = None;
+            self.motion = Scroll::default();
         }
         self.hidden
             .retain(|m| m.misses <= 2 && us - m.seen <= 60_000);
@@ -57,9 +63,25 @@ impl Tracker {
         let old = std::mem::take(&mut self.tracks);
         let mut available = [true; 128];
         let mut speeds = Vec::new();
-        let drift = self
-            .scroll
-            .map_or(0, |v| (v as i64 * dt as i64 / 1_000_000) as i32);
+        // A compressed callback interval followed by a duplicate used to
+        // extrapolate an entire extra coin spacing. Measure translation
+        // before association so the matched grid cannot reinforce its own
+        // error. This estimator uses the capture clock and owns no inputs.
+        let motion = (size == REFERENCE).then(|| self.motion.update(marks, us as f64 * 1e-6));
+        let measured = motion.and_then(|m| m.step).map(|step| -step);
+        for m in &mut self.hidden {
+            m.displacement = m.displacement.zip(measured).map(|(dx, step)| dx + step);
+        }
+        let drift = match motion {
+            Some(m) => m.step.map_or_else(
+                || -(m.speed.unwrap_or_default() * dt as f64 * 1e-6).round() as i32,
+                |step| -step,
+            ),
+            // The calibrated estimator expects reference coordinates.
+            None => self
+                .scroll
+                .map_or(0, |v| (i64::from(v) * dt as i64 / 1_000_000) as i32),
+        };
         for &mark in marks {
             let (x, y) = mark.center();
             let world = moves_with_world(mark.kind);
@@ -90,7 +112,7 @@ impl Tracker {
             let (id, velocity) = if let Some((_, i, dx, dy)) = best {
                 available[i] = false;
                 let vx = rate(dx);
-                if world {
+                if world && motion.is_none() {
                     speeds.push(vx);
                 }
                 (old[i].id, Some((vx, rate(dy))))
@@ -116,10 +138,15 @@ impl Tracker {
                     track,
                     seen: us - dt,
                     misses: 1,
+                    displacement: measured,
                 });
             }
         }
-        self.scroll = if speeds.is_empty() {
+        self.scroll = if motion.is_some() {
+            // Keep the signed image velocity. Unknown translation is
+            // distinct from a confirmed repeated image (zero px/s).
+            measured.map(rate)
+        } else if speeds.is_empty() {
             None
         } else {
             speeds.sort_unstable();
@@ -148,7 +175,10 @@ impl Tracker {
                 let rate = |d| (i64::from(d) * 1_000_000 / dt) as i32;
                 let (vx, vy) = m.track.velocity?;
                 let cost = if moves_with_world(mark.kind) || mark.kind == LASER {
-                    let error = (dx - project(self.scroll.unwrap_or(vx))).abs();
+                    let expected = m
+                        .displacement
+                        .unwrap_or_else(|| project(self.scroll.unwrap_or(vx)));
+                    let error = (dx - expected).abs();
                     if dx > scale(3) || error > scale(14) || dy.abs() > scale(6) {
                         return None;
                     }

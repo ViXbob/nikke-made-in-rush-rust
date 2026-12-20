@@ -4,7 +4,7 @@ Phase 5.6 is an **opt-in** calibration and control experiment. A normal
 invocation still runs Phase 5. The [checkpoint design and status](design-and-status.md)
 maps the implementation to the [long-term design](README.md). This guide
 shows how to verify it offline. The [live results](../play/results.md#phase-56-training-results)
-cover the first two batches with learning enabled.
+cover the first three batches with learning enabled.
 
 ## Choose a policy
 
@@ -32,19 +32,19 @@ tree. A fresh checkout needs the original full archives and logs.
 ```powershell
 cargo build --release --locked
 $rush = '.\target\release\rush.exe'
-$manifest = 'recordings\phase56\corpus-35.json'
-$version = 'recordings\models\phase56-v3'
-& $rush import-auto --through 35 --output $manifest
+$manifest = 'recordings\phase56\corpus-37.json'
+$version = 'recordings\models\phase56-v5'
+& $rush import-auto --through 37 --workers 5 --output $manifest
 & $rush calibrate-auto --manifest $manifest --train-through 29 --output $version
 ```
 
 The [importer](../../src/calibration/corpus.rs) checks session order and
 attempt counts. Each attempt needs `frames.rush`, `frames.csv` and a
 corresponding `runs.csv` row. The fixed corpus contains 44 live-23 through
-live-32 attempts. Live-33 through live-35 add nine CLI checks for a total
-of 53 attempts and 464,064 frames. Check these totals after
-import. From live-34 onward the importer uses the number of rows in
-each session's `runs.csv`.
+live-32 attempts. Live-33 through live-37 add thirteen CLI checks for a total
+of 57 attempts and 505,220 frames. Check these totals after
+import. The importer checks the known number of attempts through
+live-37. For later sessions it uses the number of rows in `runs.csv`.
 An unverified score stays missing and cannot authorize a model update.
 
 Import reads the original archive metadata with `Replay`, checks both
@@ -53,6 +53,16 @@ checks HUD fields and object counts for comparable detector versions.
 It records BLAKE3 digests for the archives, logs and normalized scenes.
 Missing or invalid scene caches trigger CUDA detection. Add `--fresh`
 to force a full pixel decode and detection on every archive.
+By default one worker reads the attempts. Set `--workers` from 1 to 5
+to process independent archives concurrently. The importer restores
+chronological order before writing the manifest.
+
+The counter revision changes the detector and the cache format. Run a
+new import after upgrading. Older HUD logs are checked against the
+original GPU readings. Corrected counters feed calibration and new
+annotations. The specific detector transition from live-36 is supported
+for old policy snapshots because the controller does not consume the
+coin counters. A mismatched detector still invalidates a scene cache.
 
 Later passes check archive metadata, the detector pipeline, the CSV
 and normalized scene digests. Reimport if a file could have changed
@@ -68,10 +78,18 @@ controller observations. Recorded actions never drive a policy.
 | `events.csv` | Clocks, event anchors, gate times, observable outcomes and censoring. Join to the source frame and object logs to inspect each window. |
 | `inventory.tsv` | Source expressions with [reviewed consumer classifications](numeric-rules.md), units, evidence, constraints and regression checks. |
 
+In `report.json`, `coin_readings` compares the original and revised
+GPU readers per run. Each counter reports the number of changed
+observations and decreases between consecutive readable values.
+An unreadable sample breaks continuity. A decrease signals a possible
+reading error. Use independently read pixels and the final card check in
+`score_validation` to verify values. The [live-36 review](design-and-status.md#live-36-follow-up)
+includes the image-level controls.
+
 The [fitter](../../src/calibration/fit.rs) uses earlier whole sessions
 through live-29 for the default fit. Live-30 tunes cadence decay and
 prior strength. Live-31 and live-32 check subsequent attempts. Live-33
-through live-35 are inspected regression sets. These are retrospective
+through live-37 are inspected regression sets. These are retrospective
 checks. A prospective test requires new, untouched attempts.
 
 The [25 reviewed high-speed labels](../../src/calibration/landings.csv)
@@ -174,8 +192,8 @@ the current action. Later control always depends on a new observation.
 ## Compare and reproduce
 
 ```powershell
-$out = 'recordings\phase56\comparison-v3'
-$old = 'recordings\live-35\run-01\snapshot.json'
+$out = 'recordings\phase56\comparison-v5'
+$old = 'recordings\live-37\run-01\snapshot.json'
 & $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict --ablations
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json"
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json" --session 33 --run 2
@@ -200,7 +218,7 @@ A failed experimental objective cannot replace the active one.
 
 By default the reference is Phase 5.5. For the original 47-attempt
 comparison, pass a manifest imported through live-33 and omit
-`--incumbent`. For all 53 attempts the command above compares each mode
+`--incumbent`. For all 57 attempts the command above compares each mode
 to the same mode of the earlier model with independent batch histories.
 This matters on live-34 run 3. Phase 5.5 proposes frame 7114 while the
 verified live press at 7115 caught at 7123. Both comparisons keep the
@@ -211,7 +229,10 @@ same strict checks. The report saves the model identities in
   incumbent's confirmation status. `events.csv` includes shots, releases,
   forecast coverage, uncertainty, the old recommendation and the final
   ranking. Live-33 includes every frame for detailed review.
-- `metrics.json` contains per-run counts, timing error, decision latency
+- `metrics.json` separates `rush_releases`, `ending_releases`,
+  `tap_pose_losses` and `confirmed_pose_losses`. An unconfirmed
+  projectile interrupted by a transition counts toward `censored_shots`.
+  The file also contains per-run counts, timing error, decision latency
   and update disposition. `groups.json` gives grouped results, approximate
   run-level uncertainty and session means. Lower multiclass Brier loss
   means better forecasts of the next visible progress class.

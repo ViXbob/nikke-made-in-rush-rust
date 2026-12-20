@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn coin_check_compares_adjacent_readings_only() {
+    let mut silver = CounterCheck::default();
+    for (a, b) in [
+        (1319, 1319),
+        (1328, 1320),
+        (1321, 1321),
+        (-1, -1),
+        (7, 7),
+        (8, 8),
+    ] {
+        silver.observe(a, b);
+    }
+    assert_eq!(silver.readable_pairs, 3);
+    assert_eq!(silver.changed_frames, 1);
+    assert_eq!(silver.prior_decreases, 1);
+    assert_eq!(silver.revised_decreases, 0);
+}
+
+#[test]
 fn one_bad_hud_reading_cannot_define_the_value_model() {
     let rows = (1..=8)
         .map(|k| {

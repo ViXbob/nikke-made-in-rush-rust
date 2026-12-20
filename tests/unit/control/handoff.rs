@@ -249,3 +249,143 @@ fn released_blink_checks_remaining_landmarks_and_cannot_press() {
         assert!(f.held.is_none());
     }
 }
+
+// Live-36 run 3 approached the bottom edge of the fitted speed domain.
+// Keep the raw latch unsupported even if the online correction is large.
+fn unfitted(case: &str) -> (Scene, Flight, Decision) {
+    let s = Scene::fixture(&[mark(FLOOR, 277, 751, 591)]);
+    let mut f = Flight {
+        held: Some((Action::Grapple, 0.)),
+        ..Default::default()
+    };
+    let mut d = Controller::new(Policy::predictive(true)).step(&s, 0, 0, true);
+    d.frame.t = 0.121663;
+    d.frame.hook = Some((445, 289));
+    d.frame.motion.speed = Some(536.);
+    let mut m = trained(d.frame);
+    m.schema = if case == "v3" { 3 } else { 4 };
+    if case != "raw" {
+        m.speed = 646.71;
+    }
+    d.evidence.learned = Some(m);
+    f.evidence = d.evidence;
+    f.latch(d.frame, false);
+    f.freeze_release(&d);
+    assert_eq!(f.trace().fit, None);
+    assert_eq!(f.trace().release_by, Some(0.640));
+    let before = case == "before exit";
+    for (t, head, foot, y) in [(0.521624, 419, 442, 444), (0.536250, 408, 434, 432)] {
+        d.frame.t = t;
+        d.frame.face = Some((287, head));
+        d.frame.feet = Some((287, foot));
+        d.frame.healing_y = Some(y);
+        d.frame.hook = before.then_some((if head == 419 { 245 } else { 224 }, 289));
+        let e = &mut d.evidence.support;
+        e.hook = if !before {
+            belief::Visibility::Exited
+        } else if head == 419 {
+            belief::Visibility::Measured
+        } else {
+            belief::Visibility::Clipped
+        };
+        e.rising = true;
+        e.distinct = !(case == "one sample" && head == 408);
+        e.overlap = case != "unrelated";
+        let next = f.update(&s, &[d.frame; 3], d, head);
+        assert_eq!((next.action, next.landing), (Action::Hold, None));
+    }
+    d.frame.t = 0.555899;
+    d.frame.face = None;
+    d.frame.feet = None;
+    d.frame.hook = None;
+    d.frame.healing_y = Some(406);
+    d.evidence.support.hook = belief::Visibility::Exited;
+    d.evidence.support.distinct = true;
+    (s, f, d)
+}
+
+#[test]
+fn no_curve_needed_to_preserve_an_observed_rise_through_the_deadline() {
+    for case in ["before exit", "after exit", "raw"] {
+        let (s, mut f, mut d) = unfitted(case);
+        let mut prev = Frame::default();
+        for (micros, y, reason) in [
+            (555899, 406, "healing-swing"),
+            (569880, 406, "healing-grace"),
+            (584518, 393, "healing-swing"),
+            (605576, 374, "healing-swing"),
+            (619975, 357, "healing-swing"),
+            (640746, 326, "swing-release"),
+        ] {
+            d.frame.t = f64::from(micros) * 1e-6;
+            d.frame.healing_y = Some(y);
+            d.evidence.support.distinct = d.frame.healing_y != prev.healing_y;
+            d.evidence.support.overlap = micros <= 605576;
+            let next = f
+                .reconcile(
+                    &s,
+                    &[Frame::default(), prev, d.frame],
+                    d,
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(next.reason, reason, "{case} at {micros}");
+            assert_eq!(
+                next.action,
+                if micros < 640000 {
+                    Action::Hold
+                } else {
+                    Action::Release
+                }
+            );
+            assert_eq!(f.trace().release_by, Some(0.640));
+            assert!(f.trace().fit.is_none() && next.landing.is_none());
+            prev = d.frame;
+        }
+        assert!(f.held.is_none());
+        assert!(reconcile(&mut f, &s, d).is_none());
+    }
+}
+
+#[test]
+fn unsupported_speed_does_not_justify_a_hold_by_itself() {
+    for case in [
+        "v3",
+        "one sample",
+        "unrelated",
+        "falling",
+        "implausible",
+        "feet",
+        "missing",
+        "uncertain exit",
+        "detached",
+        "stale",
+        "expired repeat",
+        "rush",
+        "dead",
+    ] {
+        let (mut s, mut f, mut d) = unfitted(case);
+        match case {
+            "falling" => d.frame.healing_y = Some(455),
+            "implausible" => d.frame.healing_y = Some(290),
+            "feet" => d.frame.feet = Some((287, 584)),
+            "missing" => d.frame.healing_y = None,
+            "uncertain exit" => d.evidence.support.hook = belief::Visibility::Missing,
+            "detached" => d.evidence.support.hook = belief::Visibility::Contradiction,
+            "stale" => d.frame.t += 0.05,
+            "expired repeat" => {
+                assert_eq!(reconcile(&mut f, &s, d).unwrap().0, Action::Hold);
+                d.evidence.support.distinct = false;
+                d.frame.t += 0.030;
+            }
+            "rush" => {
+                s.rush = 90;
+                d.rush = true;
+            }
+            "dead" => s.hp = 0,
+            _ => {}
+        }
+        let sample = f.reconcile(&s, &[d.frame; 3], d, Default::default());
+        assert!(sample.is_none_or(|x| x.action == Action::Release), "{case}");
+    }
+}

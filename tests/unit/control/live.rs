@@ -239,8 +239,8 @@ fn replay_session(session: usize) -> Result<()> {
                     s.rush,
                     s.fragments,
                     s.metres,
-                    s.gold,
-                    s.silver,
+                    s.legacy_gold,
+                    s.legacy_silver,
                     s.total_score,
                 ]) {
                     let expected = if row[col].is_empty() {

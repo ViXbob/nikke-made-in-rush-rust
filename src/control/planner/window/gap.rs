@@ -12,6 +12,9 @@ pub(crate) struct Coverage {
     pub core: f64,
     pub possible: f64,
     pub unknown: f64,
+    // One bit per first-visible response tick. Only meaningful for
+    // an individual launch, before averaging over future observations.
+    responses: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,6 +30,9 @@ pub(crate) struct Assessment {
     pub miss: f64,
     pub delay: usize,
     pub short: bool,
+    /// Highest possible coverage at any delayed launch, only when all
+    /// later responses already intersect now and no core shot exists.
+    pub marginal_limit: Option<f64>,
 }
 
 // One decision is followed by one, two or three ticks to the first
@@ -35,6 +41,23 @@ const RESPONSE: [(usize, f64); 3] = [(1, 287. / 452.), (2, 141. / 452.), (3, 24.
 const BAND: f64 = 0.08;
 
 impl Coverage {
+    // Can waiting recover any response that is already lost? Compare
+    // against every delayed launch, including the most favorable one.
+    // A supported core anywhere keeps the ordinary ranking in control.
+    fn marginal_limit(self, later: &[Self]) -> Option<f64> {
+        if self.core > 0. || self.unknown > 0. || self.responses == 0 || later.is_empty() {
+            return None;
+        }
+        let mut best = 0.0_f64;
+        for trial in later {
+            if trial.core > 0. || trial.responses & !self.responses != 0 {
+                return None;
+            }
+            best = best.max(trial.possible);
+        }
+        Some(best)
+    }
+
     fn add(&mut self, other: Self, mass: f64) {
         self.core += mass * other.core;
         self.possible += mass * other.possible;
@@ -120,6 +143,9 @@ impl Descent {
                 out.contact = hit.ticks;
             }
             score.possible += weight;
+            if weight > 0. {
+                score.responses |= 1 << (first - 1);
+            }
         }
         score
     }
@@ -262,6 +288,13 @@ pub(in crate::control) fn rescue(
         *score = motion.at(scene, delay, &mut result);
     }
     result.now = scores[0];
+    if e.learned.is_some_and(|m| m.schema >= 5)
+        && result.coast == route::Coast::FatalGap
+        && !result.short
+        && matches!(e.progress, Some(2..))
+    {
+        result.marginal_limit = result.now.marginal_limit(&scores[1..last + 1]);
+    }
     result.reason = "no-intercept";
     if result.now.possible == 0. && e.learned.is_none() {
         return result;
@@ -330,3 +363,7 @@ pub(in crate::control) fn rescue(
     };
     result
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/control/marginal.rs"]
+mod tests;

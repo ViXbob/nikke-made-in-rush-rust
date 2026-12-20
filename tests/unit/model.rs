@@ -71,6 +71,21 @@ fn measured_motion_has_distinct_contact_classes_and_bounded_sensor_support() {
 }
 
 #[test]
+fn only_the_reviewed_coin_reader_change_is_compatible_with_older_profiles() {
+    let mut m = ModelSnapshot::builtin().unwrap();
+    assert_eq!(m.schema, VERSION);
+    assert_eq!(m.detector, REVISED_COUNTERS);
+    m.detector = ORIGINAL_COUNTERS;
+    assert!(m.validate().is_err(), "new model with the old detector");
+    m.schema = 4;
+    assert!(m.validate().is_err(), "schema 4 used the revised reader");
+    m.schema = 3;
+    assert!(m.validate().is_ok());
+    m.detector ^= 1;
+    assert!(m.validate().is_err(), "unrelated detector change");
+}
+
+#[test]
 fn guards_reject_unsafe_replay_and_unsupported_parameter_changes() {
     use validation::{ChangeStats, Comparison, Tape};
     let certain = ChangeStats {

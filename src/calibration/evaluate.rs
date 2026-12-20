@@ -84,6 +84,10 @@ struct Metrics {
     shots: usize,
     latches: usize,
     early_releases: usize,
+    tap_pose_losses: usize,
+    rush_releases: usize,
+    ending_releases: usize,
+    censored_shots: usize,
     changed_actions: usize,
     displaced_presses: usize,
     displaced_catches: usize,
@@ -110,7 +114,6 @@ struct Balance {
     down: Option<u64>,
     shot: Option<usize>,
     catches: Vec<usize>,
-    confirmed: bool,
     jump: bool,
 }
 impl Balance {
@@ -119,7 +122,6 @@ impl Balance {
             ensure!(self.down.replace(now).is_none(), "double press at {i}");
             stats.presses += 1;
             self.jump = d.action == Action::Jump;
-            self.confirmed = false;
             if d.action != Action::Jump {
                 self.shot = Some(i);
                 stats.shots += 1;
@@ -129,7 +131,6 @@ impl Balance {
             && let Some(j) = self.shot.take()
         {
             self.catches.push(j);
-            self.confirmed = true;
             stats.latches += 1;
         }
         if d.action == Action::Release {
@@ -140,10 +141,6 @@ impl Balance {
                 "unbounded hold at {i}"
             );
             self.shot = None;
-            if d.reason == "lost-player" {
-                stats.early_releases += 1;
-                stats.confirmed_pose_losses += usize::from(self.confirmed);
-            }
         }
         if d.evidence.learned.is_some() && d.action == Action::Hold && d.flight.latched.is_some() {
             ensure!(
@@ -169,6 +166,42 @@ impl Balance {
         Ok(())
     }
 }
+
+// Label only after a full pass. Neither raw HP zero nor the current
+// reason alone establishes game over. Keep safety checks in Balance.
+fn releases(run: &Attempt, ds: &[Decision], stats: &mut Metrics) {
+    let labels = super::transition::labels(run, ds);
+    let mut press = None;
+    let mut confirmed = false;
+    for (d, context) in ds.iter().zip(labels) {
+        if d.action.press() {
+            press = Some(d.action);
+            confirmed = false;
+        }
+        if d.action != Action::Release {
+            confirmed |= d.evidence.latch;
+            continue;
+        }
+        let shot = matches!(press.take(), Some(Action::Grapple | Action::Transfer));
+        if !matches!(d.reason, "lost-player" | "rush-transition" | "empty-gauge") {
+            continue;
+        }
+        if context.ending || context.rush_entry {
+            stats.ending_releases += usize::from(context.ending);
+            stats.rush_releases += usize::from(context.rush_entry);
+            stats.censored_shots += usize::from(shot && !confirmed);
+        } else if shot {
+            stats.early_releases += 1;
+            stats.confirmed_pose_losses += usize::from(confirmed);
+        } else {
+            stats.tap_pose_losses += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/calibration/releases.rs"]
+mod release_tests;
 
 // Use identical eligible measurement histories to compare timing models.
 // This comparison never substitutes a recorded action for a proposal.
@@ -238,6 +271,10 @@ fn grouped(stats: &[Metrics], output: &Path) -> Result<()> {
                 "session_means":session_means,"sessions":sessions.keys().collect::<Vec<_>>(),
                 "latches":rows.iter().map(|r|r.latches).sum::<usize>(),
                 "confirmed_pose_losses":rows.iter().map(|r|r.confirmed_pose_losses).sum::<usize>(),
+                "tap_pose_losses":rows.iter().map(|r|r.tap_pose_losses).sum::<usize>(),
+                "rush_releases":rows.iter().map(|r|r.rush_releases).sum::<usize>(),
+                "ending_releases":rows.iter().map(|r|r.ending_releases).sum::<usize>(),
+                "censored_shots":rows.iter().map(|r|r.censored_shots).sum::<usize>(),
                 "unknown_coasts":rows.iter().map(|r|r.unknown_coasts).sum::<usize>()}),
             );
         }
@@ -286,6 +323,7 @@ fn pass(
         metrics.policy_p99_us = quantile(&times, 0.99);
     }
     score_timing(&out, &mut metrics);
+    releases(run, &out, &mut metrics);
     Ok((out, metrics, audit, balance.catches))
 }
 
@@ -637,7 +675,10 @@ pub fn reproduce(opts: Reproduce) -> Result<()> {
 pub(crate) fn reproduce_live(dir: &Path) -> Result<()> {
     let scores = fs::read_to_string(dir.join("runs.csv"))?;
     let count = scores.lines().skip(1).count();
-    ensure!((1..=5).contains(&count), "incomplete or oversized session");
+    ensure!(
+        (1..=crate::session::MAX_ATTEMPTS as usize).contains(&count),
+        "incomplete or oversized session"
+    );
     let mut learner = None;
     let mut mode = None;
     for (index, line) in scores.lines().skip(1).enumerate() {

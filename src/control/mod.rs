@@ -3,6 +3,7 @@
 mod belief;
 mod blink;
 mod flight;
+pub(crate) mod gauge;
 mod history;
 pub(crate) mod learning;
 mod planner;
@@ -113,6 +114,7 @@ impl Decision {
 #[derive(Default)]
 pub(crate) struct Controller {
     online: Option<Box<learning::Online>>,
+    gauge: gauge::Gauge,
     policy: Policy,
     belief: belief::Belief,
     scroll: Scroll,
@@ -146,6 +148,18 @@ impl Controller {
         if self.policy.tracking {
             self.blink.observe(scene, decision);
         }
+        // These annotations never defer key-up or change reset behavior.
+        // Only a verified result can retrospectively confirm the ending.
+        if decision.action == Action::Release
+            && decision.reason == "lost-player"
+            && decision.evidence.learned.is_some_and(|m| m.schema >= 4)
+        {
+            if self.gauge.entering() {
+                decision.reason = "rush-transition"
+            } else if scene.hp == 0 && scene.rush < 0 {
+                decision.reason = "empty-gauge"
+            }
+        }
         decision.evidence.policy = self.policy;
         if self.policy.continuity {
             self.flight.freeze_release(&decision);
@@ -168,6 +182,24 @@ impl Controller {
                         || observed - o > STALE_US
                         || capture - c > STALE_US
                 });
+        let modern = self.online.as_ref().is_some_and(|o| o.base.schema >= 4);
+        let filtered = if modern
+            && focused
+            && !stale
+            && scene.fragments >= 0
+            && scene.total_score < 0
+            && scene.overflow == 0
+            && self.gauge.observe(scene).is_none()
+            && scene.hp >= 0
+        {
+            // Suppress only the private policy view during a gauge sweep.
+            let mut filtered = scene.clone();
+            filtered.hp = -1;
+            Some(filtered)
+        } else {
+            None
+        };
+        let scene = filtered.as_ref().unwrap_or(scene);
         let (mut out, estimate) = self.observe(scene, observed, focused, stale);
         let frame = out.frame;
         let hazards = self.history.hazards(scene, frame);
@@ -481,6 +513,7 @@ impl Controller {
         // Damage flashes hide Ade while terrain keeps moving. Scroll
         // expires old samples itself. Require a fresh pose after every loss.
         if reason != "lost-player" {
+            self.gauge = gauge::Gauge::default();
             if let Some(estimator) = &mut self.online {
                 estimator.reset();
             }

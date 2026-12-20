@@ -4,8 +4,8 @@ The regression set contains **44 complete automatic runs** from live-23
 through live-32. It covers **375,651 frames** at 960 × 740. Each run is
 replayed from frame zero through its final observation. The same CUDA
 detections feed fresh Phase 5, Phase 5.5 and online Phase 5.6 controllers.
-The [nine live-33 through live-35 CLI checks](../tests/integration/phase56.rs) add
-88,413 frames, for **53 attempts and 464,064 frames** in the routine suite.
+The [thirteen live-33 through live-37 CLI checks](../tests/integration/phase56.rs) add
+129,569 frames, for **57 attempts and 505,220 frames** in the routine suite.
 The separate [Phase 5.6 comparison](phase-5.6/workflow.md#compare-and-reproduce)
 checks the same attempts in order, including carryover and rollback.
 Keep `recordings/live-35/run-01/snapshot.json` with the logs. The
@@ -26,9 +26,9 @@ The default release suite works without a `recordings/` directory.
 | Default tests, including the fixture inventory | `cargo test --release --locked` |
 | All 44 runs for controller iteration | `cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture` |
 | One session, for example live-32 | `cargo test --release --locked --lib control::live_runs::live_32 -- --ignored --exact --nocapture` |
-| Supplementary live-33 through live-35 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
-| Routine suite with all 53 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
-| Reproduce the three saved live-35 attempts and their model updates | `.\target\release\rush.exe replay-batch --journal recordings\live-35` |
+| Supplementary live-33 through live-37 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
+| Routine suite with all 57 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
+| Reproduce the three saved live-36 attempts and their model updates | `.\target\release\rush.exe replay-batch --journal recordings\live-36` |
 
 Use the all-44 command for controller development. The routine suite
 also exercises the archive writer, clip exporter, CLI and labeled CUDA
@@ -63,6 +63,12 @@ use about 29 MB. Git ignores them.
 The test harness and [automatic importer](phase-5.6/workflow.md)
 can populate the cache. The importer also covers live-33 and later
 complete sessions. Both leave original recordings untouched.
+
+The revised GPU counter reader retains the original coin counts alongside
+the corrected values. Historical HUD checks still compare every old
+counter to its original log. [Labeled pixels](../tests/integration/gameplay.rs)
+independently exercise the revised reader. New sessions include
+`detector.id` at the root so replay can select the right reading.
 
 On a hit, the controller regression opens the archive and checks its layout. It uses
 the saved scenes instead of decoding the pixel stream. It always reads
@@ -126,7 +132,9 @@ each attempt's `snapshot.json` and `attempt.json`.
 | live-33 | 01–03 | 29,010 | Separate checks for healing repeats, high speeds and side contact |
 | live-34 | 01–03 | 27,406 | Projectile after a repeat, laser timing, released flight, high-speed fallback and five successful rescues |
 | live-35 | 01–03 | 31,997 | [Saved batch](play/results.md#phase-56-training-results), accepted motion change and an early healing release at 10986 |
-| **Routine suite and full history** | **53** | **464,064** | Fixed suite plus nine CLI checks. Chronological evaluation uses the same attempts. |
+| live-36 | 01–03 | 34,031 | [Unfitted healing swing](play/results.md#live-36), Rush gauge recovery, confirmed intercept, terminal shots and coin readings |
+| live-37 | 01 | 7,125 | [Closing transfer](phase-5.6/design-and-status.md#live-37-follow-up), repeated observations, healing hold, Rush entry and fall stop |
+| **Routine suite and full history** | **57** | **505,220** | Fixed suite plus thirteen CLI checks. Chronological evaluation uses the same attempts. |
 
 Keep these files and all exports under the Git-ignored `recordings/`
 directory. A fresh checkout needs the local archives to run ignored

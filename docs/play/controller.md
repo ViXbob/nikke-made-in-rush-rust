@@ -107,6 +107,14 @@ ranking from a decision made with incomplete evidence.
 
 ## Tracking through occlusion
 
+After Rush, the [gauge filter](../../src/control/gauge.rs) waits for
+two observations with a change in pose or distance and a stable or
+one-point lower reading. Identical images cannot verify the gauge.
+The same rule excludes animated gauge fills from clip triggers and
+calibration. Key-up at Rush entry and while the gauge reads empty still
+uses the normal safety path. Offline analysis needs a verified result
+and sustained terminal pose loss before classifying a shot as interrupted.
+
 During healing, CUDA can identify a running or jumping Ade from a
 compact patch of tinted skin above a continuous costume outline. This
 also works during the first flash before the crosses fully appear.
@@ -228,6 +236,14 @@ through 11001, then releases at 11002 on the first observation after
 the original deadline. The jump taps at 11098 and 11147 still end
 independently. The later replay proposals cannot establish whether
 the different hold would have prevented damage.
+
+Schema 4 also covers a confirmed swing without a fitted curve. Two
+distinct rising face, shoe and marker observations can establish
+continuity while the hook is being tracked or after a verified exit.
+When both pose landmarks disappear the crosses must still agree with
+that ascent. A repeated marker cannot supply a new motion sample.
+The [live-36 example](../phase-5.6/design-and-status.md#live-36-follow-up)
+keeps the original hold limit and leaves the landing estimate empty.
 
 ### Sources of recovery limits
 

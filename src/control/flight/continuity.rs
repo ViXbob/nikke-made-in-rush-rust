@@ -36,6 +36,17 @@ pub(super) struct MarkerTrack {
     paired: bool,
 }
 
+/// Without a fitted swing, keep the last measured pose and its cross.
+/// A pair requires distinct, rising observations of all three landmarks.
+#[derive(Clone, Copy)]
+pub(super) struct MeasuredRise {
+    t: f64,
+    face: i32,
+    foot: i32,
+    cross: i32,
+    paired: bool,
+}
+
 // A distinct sample can arrive after one duplicate. The context-specific
 // p95 observation interval and p99 repeat interval (µs) come from
 // calibration/fit.rs. Only the latter can justify holding on a duplicate.
@@ -44,6 +55,109 @@ fn within_observation(last: f64, now: f64, m: Forecast) -> bool {
 }
 
 impl Swing {
+    // The corrected speed is a local estimate. It cannot supply a
+    // calibrated trajectory for an unsupported launch. Instead, track
+    // the measured rotation before and after the hook clips, leaving
+    // the original release schedule and landing support untouched.
+    fn observe_rise(&mut self, d: &Decision, m: Forecast) {
+        let f = d.frame;
+        let e = d.evidence.support;
+        if !self.owned || d.rush || self.during_rush || e.hook == Visibility::Contradiction {
+            self.rise = None;
+            return;
+        }
+        let (Some((_, face)), Some((_, foot))) = (f.face, f.feet) else {
+            return;
+        };
+        if !e.distinct {
+            // A repeated marker cannot refresh an observation. If the
+            // full body moves back down, retire the old ascent as well.
+            if self.rise.is_some_and(|p| foot > p.foot || face > p.face) {
+                self.rise = None;
+            }
+            return;
+        }
+        let last = self.rise.take();
+        let Some(cross) = f.healing_y else { return };
+        if !matches!(
+            e.hook,
+            Visibility::Measured | Visibility::Clipped | Visibility::Exited
+        ) || !e.overlap
+            || !e.rising
+            || f.grounded()
+            || (f64::from(foot - cross) - m.cross_offset).abs() > m.profile.cross_spread
+        {
+            return;
+        }
+        let paired = last.is_some_and(|p| {
+            within_observation(p.t, f.t, m)
+                && face < p.face
+                && foot < p.foot
+                && cross < p.cross
+                && f64::from(p.cross - cross) <= m.profile.cross_step
+        });
+        self.rise = Some(MeasuredRise {
+            t: f.t,
+            face,
+            foot,
+            cross,
+            paired,
+        });
+    }
+
+    // Only an observed exit can pass support to a marker. A fresh pair
+    // is needed to begin, then every distinct cross must keep rising
+    // within measured p99 travel (px). Repeats consume time only.
+    fn rise_evidence(&self, d: &Decision, prev: Frame) -> Option<SwingEvidence> {
+        let m = d.evidence.learned.filter(|m| m.schema >= 4)?;
+        let pair = self.rise.filter(|p| p.paired)?;
+        let f = d.frame;
+        let e = d.evidence.support;
+        let ongoing = self.marker_support.filter(|&t| t > pair.t);
+        let last = ongoing.unwrap_or(pair.t);
+        let previous = if ongoing.is_some() {
+            prev.healing_y
+        } else {
+            Some(pair.cross)
+        };
+        let Some(y) = f.healing_y else {
+            return Some(SwingEvidence::MarkerLost("marker-missing"));
+        };
+        // A surviving landmark must stay near the last measured body
+        // offset, even if the marker itself repeated. This check uses
+        // the fitted overlap spread (px) and never estimates a landing.
+        let agrees = |old: i32, now: i32| {
+            now < old && f64::from((old - now).abs_diff(pair.cross - y)) <= m.profile.cross_spread
+        };
+        if f.hook.is_some()
+            || f.face.is_some_and(|(_, v)| !agrees(pair.face, v))
+            || f.feet.is_some_and(|(_, v)| !agrees(pair.foot, v))
+        {
+            return Some(SwingEvidence::MarkerLost("marker-height"));
+        }
+        if !e.distinct {
+            return Some(
+                if ongoing.is_some() && previous == Some(y) && m.recent(f.t - last) {
+                    SwingEvidence::Grace
+                } else {
+                    SwingEvidence::MarkerExpired
+                },
+            );
+        }
+        if !within_observation(last, f.t, m) || (ongoing.is_none() && !e.overlap) {
+            return Some(SwingEvidence::MarkerExpired);
+        }
+        Some(
+            if e.rising
+                && previous.is_some_and(|v| v > y && f64::from(v - y) <= m.profile.cross_step)
+            {
+                SwingEvidence::Marker
+            } else {
+                SwingEvidence::MarkerLost("marker-motion")
+            },
+        )
+    }
+
     // Estimate support for waiting after key-up. The projected heights
     // cannot renew a measurement or supply a launch position.
     fn released_bridge(
@@ -111,6 +225,10 @@ impl Swing {
         let Some(m) = d.evidence.learned.filter(|m| m.schema >= 3) else {
             return;
         };
+        if m.schema >= 4 && self.prediction.is_none() {
+            self.observe_rise(d, m);
+            return;
+        }
         let e = d.evidence.support;
         let t = d.frame.t;
         // Once the body itself is visible after exit, a later occlusion
@@ -280,6 +398,11 @@ impl Swing {
         let e = d.evidence.support;
         let f = d.frame;
         if let Some(signal) = self.handoff_evidence(&d) {
+            return Some(signal);
+        }
+        if self.prediction.is_none()
+            && let Some(signal) = self.rise_evidence(&d, recent[1])
+        {
             return Some(signal);
         }
         // Compatibility fallback without paired measurements. A gap to

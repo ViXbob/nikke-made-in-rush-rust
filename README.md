@@ -12,7 +12,7 @@ tracking and transfer timing. The optional
 [Phase 5.6 modes](docs/phase-5.6/workflow.md#choose-a-policy) support
 calibration, online adaptation and learning between attempts in one batch.
 See [training results](docs/play/results.md) for the record and the
-[live-35 checkpoint](docs/play/results.md#phase-56-training-results).
+[live-37 results](docs/play/results.md#live-37).
 
 Capture and replay remain read-only. Live control requires
 `play --send-input` and F8 in NIKKE, an explicit
@@ -41,10 +41,10 @@ press and about 372 pixels of travel.
 ## Offline regression
 
 The [live fixture suite](docs/FIXTURES.md) checks **44 fixed runs** from
-live-23 through live-32 and **nine supplementary runs** from live-33 through live-35.
-That covers 464,064 frames with original focus flags. The separate
+live-23 through live-32 and **thirteen supplementary runs** from live-33 through live-37.
+That covers 505,220 frames with original focus flags. The separate
 [full-history comparison](docs/phase-5.6/workflow.md#compare-and-reproduce)
-also checks model updates and protected actions across all 53 runs. All checks run offline.
+also checks model updates and protected actions across all 57 runs. All checks run offline.
 Run the default tests without recordings. Use the second command when
 the local archives are available.
 

@@ -45,6 +45,33 @@ fn error(v: &[f64], center: f64, q: f64) -> f64 {
     quantile(&v.iter().map(|x| (x - center).abs()).collect::<Vec<_>>(), q)
 }
 
+/// A running collection total cannot go backwards. Compare the same
+/// readable pairs, never bridge an unknown sample or repair a label with
+/// future data. A monotone sequence alone does not prove recognition.
+#[derive(Default, Serialize)]
+struct CounterCheck {
+    readable_pairs: usize,
+    changed_frames: usize,
+    prior_decreases: usize,
+    revised_decreases: usize,
+    #[serde(skip)]
+    previous: Option<(i32, i32)>,
+}
+impl CounterCheck {
+    fn observe(&mut self, legacy: i32, revised: i32) {
+        if legacy < 0 || revised < 0 {
+            self.previous = None;
+            return;
+        }
+        self.changed_frames += usize::from(legacy != revised);
+        if let Some((old, new)) = self.previous.replace((legacy, revised)) {
+            self.readable_pairs += 1;
+            self.prior_decreases += usize::from(legacy < old);
+            self.revised_decreases += usize::from(revised < new);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     review: super::reviewed::Review,
@@ -111,6 +138,7 @@ fn label_landings() -> Result<Vec<[usize; 5]>> {
 
 fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write) -> Result<()> {
     pool.review.add(run)?;
+    let labels = super::transition::labels(run, ds);
     let mut rush_start = None;
     let mut magnet_start = None;
     let mut drain_time = 0.;
@@ -125,11 +153,14 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
                 run.id.session, run.id.run, input.capture, input.observed
             )
         };
-        if !run.armed[i] || !input.focus || !f.active {
+        if !labels[i].active {
             last = None;
             rush_start = None;
             magnet_start = None;
             continue;
+        }
+        if s.hp >= 0 && labels[i].hp.is_none() {
+            writeln!(out, "{},,", event("gauge-recovery", "excluded"))?;
         }
         if ds[i].rush && s.silver >= 0 && s.gold >= 0 {
             rush_start.get_or_insert((s.gold, s.silver));
@@ -216,21 +247,22 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
                 if prev.shield && !ds[i].shield {
                     writeln!(out, "{},,", event("shield-loss", "candidate"))?;
                 }
-                if s.hp >= 0 && before.hp > 0 && !prev.rush && !ds[i].rush {
-                    if s.rush < 0 && before.rush < 0 {
-                        drain_time += dt as f64 / 1e6;
-                        drains += usize::from(before.hp - s.hp == 1 && s.hp > 0);
-                    }
+                if labels[i].hp.is_some() && labels[p].hp.is_some_and(|v| v > 0) {
+                    drain_time += dt as f64 / 1e6;
+                    drains += usize::from(before.hp - s.hp == 1 && s.hp > 0);
                     let delta = s.hp - before.hp;
                     if s.hp == 0 {
-                        writeln!(
-                            out,
-                            "{},,{delta}",
-                            event(
-                                if f.support.is_none() { "fall" } else { "end" },
-                                "candidate"
-                            )
-                        )?;
+                        // At the bottom of the gauge a single point of
+                        // passive drain can round to zero long before
+                        // the end screen. Do not mark it as a fall.
+                        let kind = if before.hp == 1 && !labels[i].ending {
+                            "gauge-empty"
+                        } else if f.support.is_none() {
+                            "fall"
+                        } else {
+                            "end"
+                        };
+                        writeln!(out, "{},,{delta}", event(kind, "candidate"))?;
                     } else if delta.abs() >= 5 {
                         if delta > 0 {
                             // Gauge wipes and unreadable HP transitions can mimic
@@ -314,7 +346,14 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
         };
         let Some(Edge::Down(at)) = *edge else {
             if let Some(Edge::Up(up)) = *edge {
-                log(i, "release", "gate", up)?;
+                let context = if labels[i].ending {
+                    "verified-end"
+                } else if labels[i].rush_entry {
+                    "rush-transition"
+                } else {
+                    "gate"
+                };
+                log(i, "release", context, up)?;
             }
             if *edge == Some(Edge::Censored) {
                 log(i, "edge", "censored", 0)?;
@@ -381,7 +420,13 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
             continue;
         }
         let Some(k) = (i + 1..end).find(|&k| ds[k].evidence.latch) else {
-            log(end, "unconfirmed", "ambiguous", at)?;
+            if labels[end].ending {
+                log(end, "shot-censored", "verified-end", at)?;
+            } else if labels[end].rush_entry {
+                log(end, "shot-censored", "rush-transition", at)?;
+            } else {
+                log(end, "unconfirmed", "ambiguous", at)?;
+            }
             continue;
         };
         log(k, "latch", "controller", at)?;
@@ -792,9 +837,18 @@ pub fn fit(opts: Fit) -> Result<()> {
         }
     }
     let mut splits = vec![];
+    let mut counters = vec![];
     for archive in &index.archives {
         let s = archive.id.session;
         let run = corpus::load(archive).with_context(|| archive.id.name())?;
+        let mut gold = CounterCheck::default();
+        let mut silver = CounterCheck::default();
+        for input in &run.inputs {
+            let s = &input.scene;
+            gold.observe(s.legacy_gold, s.gold);
+            silver.observe(s.legacy_silver, s.silver);
+        }
+        counters.push(serde_json::json!({"id":run.id,"gold":gold,"silver":silver}));
         hazards.add(&run)?;
         let mut c = Controller::new(Policy::predictive(true));
         let ds = run
@@ -1029,6 +1083,7 @@ pub fn fit(opts: Fit) -> Result<()> {
          "contact_labels":super::reviewed::CONTACTS,"hazard_labels":super::reviewed::HAZARDS,
          "magnet_events":train.magnet.len(),"rush_events":train.rush_yield.len()},
         "score_validation":cards,
+        "coin_readings":counters,
         "version":m.id(),"splits":splits,"train":m.support,"fast_validation_covered_total":[validation_error.1,validation_error.0],
         "units":"reference pixels, seconds, 60 Hz ticks, microseconds and HP percentage points",
         "landing_labels":include_str!("landings.csv"),"calibration":"grouped medians, robust quantiles, conditional progress counts; use broad priors on sparse contexts",

@@ -1,11 +1,12 @@
 //! One live session. Only an explicitly armed play command can own a key.
 mod annotations;
 mod damage;
+mod ending;
 mod keyboard;
 mod restart;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
@@ -66,9 +67,12 @@ pub struct PlayOptions {
         conflicts_with = "restart"
     )]
     start: bool,
-    /// Maximum attempts (1-5). Each repeat requires a verified training result.
-    #[arg(long, requires = "automatic", value_parser = clap::value_parser!(u32).range(1..=5))]
+    /// Maximum attempts (1-10). Each repeat requires a verified training result.
+    #[arg(long, requires = "automatic", value_parser = clap::value_parser!(u32).range(1..=i64::from(super::MAX_ATTEMPTS)))]
     runs: Option<u32>,
+    /// Repeat only after confirmed HP depletion. Disables the score cutoff.
+    #[arg(long, requires = "runs", conflicts_with = "stop_score")]
+    repeat_after_depletion: bool,
     /// End the training batch at this verified score or higher.
     #[arg(long, requires = "runs", value_parser = clap::value_parser!(i32).range(1..))]
     stop_score: Option<i32>,
@@ -78,6 +82,16 @@ pub struct PlayOptions {
 }
 
 impl PlayOptions {
+    fn repeat(&self, attempt: u32, score: Option<i32>, stationary: bool, depleted: bool) -> bool {
+        attempt < self.runs.unwrap_or(1)
+            && score.is_some_and(|s| {
+                if self.repeat_after_depletion {
+                    stationary && depleted
+                } else {
+                    s < self.stop_score.unwrap_or(200_000)
+                }
+            })
+    }
     fn startup(&self, previous_score: Option<i32>) -> Option<Restart> {
         // Only the first iteration has no verified score. Never go back
         // through START if a subsequent training card disappears.
@@ -152,7 +166,7 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
             println!("Attempt {attempt}/{runs}");
         }
         let snapshot = learner.as_ref().map(BatchLearner::snapshot);
-        let (report, tape) = play_once(
+        let (report, tape, ending) = play_once(
             window,
             &options,
             previous_score,
@@ -161,11 +175,21 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
             snapshot,
         )?;
         let score = report.score;
-        let below = score.is_some_and(|s| s < options.stop_score.unwrap_or(200_000));
+        let stationary = report.stop == "stationary" && report.key_up;
+        let repeat = options.repeat(attempt, score, stationary, ending.depleted());
+        if options.repeat_after_depletion
+            && let Some(data) = &data
+        {
+            serde_json::to_writer_pretty(
+                crate::recording::create_output(&data.attempt(attempt).join("ending.json"))?,
+                &serde_json::json!({"evidence":ending, "verified_depletion":stationary && score.is_some() && ending.depleted(),
+                    "eligible_for_repeat":repeat,"limit":runs}),
+            )?;
+        }
         if let (Some(learner), Some(mode)) = (&mut learner, options.learning.phase56) {
             let started = Instant::now();
             let ready = || !keyboard::interrupted() && capture::focused(window);
-            let another = attempt < runs && below && ready();
+            let another = repeat && ready();
             let log = learner.record(report, mode, another, tape, || !ready())?;
             let update_us = started.elapsed().as_micros();
             if let Some(data) = &data {
@@ -185,14 +209,16 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
             }
             // Worker drain, scoring, adoption and logging are outside
             // the input lock. Restart rechecks the same result in full.
-            if another && !ready() || (attempt < runs && below && !another) {
+            if repeat && (!another || !ready()) {
                 break;
             }
         }
         let Some(score) = score else { break };
         println!("Training result {attempt}/{runs}  score {score}");
-        if score >= options.stop_score.unwrap_or(200_000) {
-            if runs > 1 {
+        if !repeat {
+            if options.repeat_after_depletion && !ending.depleted() {
+                println!("HP depletion was not confirmed. Ending the batch.");
+            } else if attempt < runs {
                 println!("Training stop score reached.");
             }
             break;
@@ -209,7 +235,11 @@ fn play_once(
     data: Option<&mut annotations::Session>,
     attempt: u32,
     snapshot: Option<Arc<ModelSnapshot>>,
-) -> Result<(AttemptReport, crate::model::validation::Tape)> {
+) -> Result<(
+    AttemptReport,
+    crate::model::validation::Tape,
+    ending::Ending,
+)> {
     let enabled = options.send_input;
     let key = options.key.unwrap_or(VK_SPACE);
     let scan = keyboard::scan_code(key)?;
@@ -263,6 +293,11 @@ fn play_once(
     }
     let duration = Duration::from_secs(options.seconds.into());
     let deadline = Instant::now() + duration;
+    let end = Arc::new(OnceLock::new());
+    let complete = end.clone();
+    let mut ending = ending::Ending::default();
+    let mut gauge = crate::control::gauge::Gauge::default();
+    let check_hp = options.repeat_after_depletion;
     let result = capture::run(
         window,
         duration + Duration::from_secs(1),
@@ -388,6 +423,28 @@ fn play_once(
                 processed_us - policy_end,
             ];
             drop(gate);
+            if check_hp && (armed || was_armed) {
+                let pose = decision.frame;
+                let hp = if focused
+                    && pose.active
+                    && scene.total_score < 0
+                    && scene.overflow == 0
+                    && fresh(timestamp, observed)
+                {
+                    gauge.observe(&scene)
+                } else {
+                    None
+                };
+                ending.observe(
+                    observed,
+                    hp,
+                    scene.metres,
+                    pose.face.is_some() && pose.feet.is_some(),
+                );
+                if stopped {
+                    let _ = complete.set(ending);
+                }
+            }
             // Keep startup, occlusion and terminal observations even on early returns.
             // Only enqueue after dispatch and after releasing the watchdog lock.
             if let Some(tx) = &annotations {
@@ -550,5 +607,6 @@ fn play_once(
             summary: audit.summary,
         },
         audit.tape,
+        end.get().copied().unwrap_or_default(),
     ))
 }

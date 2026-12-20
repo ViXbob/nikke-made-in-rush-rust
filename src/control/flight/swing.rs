@@ -179,6 +179,7 @@ impl Flight {
             release_by: None,
             marker_support: None,
             handoff: None,
+            rise: None,
             fit_time: origin.t,
             prediction: origin
                 .hook

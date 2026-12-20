@@ -7,6 +7,7 @@ mod hazards;
 mod inventory;
 mod motion;
 mod reviewed;
+mod transition;
 pub use evaluate::{Evaluate, Reproduce, evaluate, reproduce};
 mod fit;
 pub use fit::{Fit, fit};
@@ -25,11 +26,14 @@ pub struct Import {
     /// Force a fresh decode and CUDA detection instead of using validated scenes.
     #[arg(long)]
     fresh: bool,
+    /// Concurrent archive readers. Limit CUDA and disk use on cold imports.
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u8).range(1..=5))]
+    workers: u8,
 }
 
 pub fn import(options: Import) -> Result<()> {
     anyhow::ensure!(!options.output.exists(), "manifest already exists");
-    let manifest = corpus::import(options.through, options.fresh)?;
+    let manifest = corpus::import(options.through, options.fresh, options.workers)?;
     let mut out = crate::recording::create_output(&options.output)?;
     out.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
     out.flush()?;

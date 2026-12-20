@@ -45,7 +45,12 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 5;
+// Only this reviewed pair is interchangeable for control. Both coin
+// interpretations are computed from the same CUDA samples. Neither HUD
+// count is an input to the controller, gate or learning worker.
+pub(crate) const ORIGINAL_COUNTERS: u64 = 17_007_148_509_540_138_739;
+const REVISED_COUNTERS: u64 = 1_538_240_783_424_452_299;
 
 /// Profile compatibility follows detector semantics. A line-ending
 /// change or updating unrelated CLI dependencies must not invalidate
@@ -199,11 +204,14 @@ impl ModelSnapshot {
         ensure!(
             matches!(
                 (self.schema, self.physics.measured.is_some()),
-                (1, false) | (2 | VERSION, true)
+                (1, false) | (2 | 3 | 4 | VERSION, true)
             ) && (self.schema >= 3) == self.physics.motion.is_some()
                 && (self.schema >= 3) == self.physics.body.is_some()
                 && self.size == [960, 740]
-                && self.detector == detector(),
+                && (self.detector == detector()
+                    || (self.schema <= 3
+                        && self.detector == ORIGINAL_COUNTERS
+                        && detector() == REVISED_COUNTERS)),
             "model schema, reference size or detector mismatch"
         );
         ensure!(

@@ -231,6 +231,28 @@ pub(in crate::control) fn choose(
             rank.ranked = true;
             rank.choice = "prefer-transfer";
             Some(prior.unwrap_or("intercept-transfer"))
+        } else if m.schema >= 5
+            && fatal
+            && d.evidence.policy.rescue
+            && action == Action::Transfer
+            && prior.is_none()
+            && !reference.marker
+            && !outside
+            && g.now.possible - uncertainty > 0.5
+            && let Some(best) = g.marginal_limit
+            && best + uncertainty < 0.5
+        {
+            // Every later shot loses the majority of the response mass.
+            // The same marginal contact uncertainty affects both choices.
+            // Compare lost opportunities, without claiming a catch.
+            // Record the actual conservative comparison, not the
+            // cadence-weighted average that led to the overlap.
+            rank.now = g.now.possible;
+            rank.wait = best;
+            rank.uncertainty = uncertainty;
+            rank.ranked = true;
+            rank.choice = "marginal-transfer";
+            Some(rank.choice)
         } else {
             // Overlapping forecast support cannot justify displacing
             // an ordinary shot. Keep this abstention visible in the log.
