@@ -26,6 +26,7 @@ pub(crate) struct Support {
     pub hook_age: f64,
     pub feet_age: f64,
     pub cross_age: f64,
+    pub previous_cross: Option<(f64, i32)>,
     pub projected: Option<(i32, i32)>,
     pub overlap: bool,
     pub rising: bool,
@@ -46,7 +47,9 @@ struct Contact {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Attachment {
+    pub(super) recovery: Option<crate::model::Recovery>,
     pub(super) contact_bounds: Option<(f64, f64, f64)>,
     last: Option<Contact>,
     times: [Option<f64>; 3],
@@ -199,7 +202,16 @@ impl Attachment {
         if let Some(y) = f.healing_y
             && last.is_none_or(|(_, prev)| prev != y)
         {
-            if last.is_some_and(|(t, p)| f.t - t > TRACE || p.abs_diff(y) > 55) {
+            let descending = usize::from(last.is_some_and(|(_, prev)| y > prev));
+            if last.is_some_and(|(t, p)| {
+                let dt = f.t - t;
+                let allowed = self.recovery.map_or(55., |r| {
+                    // Directional speeds account for multiple ticks. Pixel
+                    // uncertainty and a single game tick cover callback jitter.
+                    r.cross_speed[descending] * (dt + 1. / 60.)
+                });
+                !(0.0..=TRACE).contains(&dt) || f64::from(p.abs_diff(y)) > allowed
+            }) {
                 self.crosses = [None; 3];
                 self.offset = None;
             }
@@ -208,7 +220,15 @@ impl Attachment {
             out.distinct = true;
             if let Some((_, foot)) = f.feet
                 && f.face.is_some()
-                && foot.abs_diff(y) <= 30
+                && self.recovery.map_or_else(
+                    || foot.abs_diff(y) <= 30,
+                    |r| {
+                        let matches = |i: usize| {
+                            (f64::from(foot - y) - r.cross_offset[i]).abs() <= r.cross_spread[i]
+                        };
+                        matches(descending) || (last.is_none() && matches(1 - descending))
+                    },
+                )
             {
                 let delta = f64::from(foot - y);
                 self.offset = Some((
@@ -217,6 +237,7 @@ impl Attachment {
                 ));
             }
         }
+        out.previous_cross = self.crosses[1];
         out.cross_age = self.crosses[2].map_or(f64::INFINITY, |(t, _)| f.t - t);
         out.overlap = self.offset.is_some_and(|(t, _)| f.t - t <= TRACE);
         if let [Some((a, u)), Some((_, v)), Some((b, y))] = self.crosses
@@ -230,7 +251,9 @@ impl Attachment {
             out.aligned = fit.is_some_and(|(origin, p)| {
                 let expected = p.feet_y(b - origin);
                 let prior = p.feet_y(a - origin);
-                let aligned = f64::from(y) + self.offset.map_or(21., |(_, k)| k);
+                let phase = usize::from(expected > prior);
+                let base = self.recovery.map_or(21., |r| r.cross_offset[phase]);
+                let aligned = f64::from(y) + self.offset.map_or(base, |(_, k)| k);
                 out.height_error = Some(aligned - expected);
                 out.motion_error = Some(f64::from(y - u) - (expected - prior));
                 b - origin < p.seconds

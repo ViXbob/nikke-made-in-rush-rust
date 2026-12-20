@@ -78,10 +78,17 @@ fn only_reviewed_detector_revisions_are_compatible_with_older_profiles() {
     m.detector = REVISED_COUNTERS;
     assert!(m.validate().is_err());
     m.schema = 5;
+    m.physics.recovery = None;
+    assert!(m.validate().is_ok());
+    m.schema = 6;
+    m.detector = UNIFIED_DETECTOR;
     assert!(m.validate().is_ok());
     m.schema = VERSION;
+    m.physics.recovery = ModelSnapshot::builtin().unwrap().physics.recovery;
+    assert!(m.validate().is_ok());
     m.detector = ORIGINAL_COUNTERS;
     assert!(m.validate().is_err(), "new model with the old detector");
+    m.physics.recovery = None;
     m.schema = 4;
     assert!(m.validate().is_err(), "schema 4 used the revised reader");
     m.schema = 3;

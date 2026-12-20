@@ -50,3 +50,42 @@ fn lamp_moves_once_and_snap_and_late_flight_are_excluded() {
         Hit::Miss
     );
 }
+
+#[test]
+fn four_tick_lamp_step_needs_the_matching_world_displacement() {
+    use crate::vision::Mark;
+    let s = Scene::fixture(&[Mark {
+        kind: ANCHOR,
+        left: 510,
+        right: 520,
+        top: 281,
+        bottom: 293,
+        quality: 92,
+    }]);
+    for dt in [0.065, 0.066, 0.067] {
+        assert_eq!(lamp(&s, 580, 978., Some(65), dt, 2., 1.), Some(515));
+        assert_eq!(lamp(&s, 580, 978., Some(38), dt, 2., 1.), None);
+        assert_eq!(lamp(&s, 580, 978., None, dt, 2., 1.), None);
+    }
+    assert_eq!(lamp(&s, 580, 978., Some(65), 0.017, 2., 1.), None);
+}
+
+#[test]
+fn small_sensor_errors_do_not_move_supported_launch_outside_the_swept_region() {
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for us in [-1000., 0., 1000.] {
+                let hit = intercept(
+                    (676 + dx, 287),
+                    840.,
+                    399. + f64::from(dy),
+                    443. + f64::from(dy),
+                    2. + 60. * us * 1e-6,
+                    9.,
+                );
+                assert_ne!(hit.hit, Hit::Miss);
+                assert!(hit.ticks <= 9.);
+            }
+        }
+    }
+}

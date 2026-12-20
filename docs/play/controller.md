@@ -297,6 +297,57 @@ overlap, stale markers, mismatched movement, detachment, reappearance
 and key balance. [Full replay tests](../../tests/integration/phase56.rs)
 also preserve the live-33 mixed poses and live-34 released flight.
 
+## Phase 5.6 owned shots
+
+The [schema 7 observer](../../src/control/flight/shot.rs) starts on an
+actual policy press. It records lamp identity, launch pose and the
+last distinct supported hook while Ade is still visible. First appearance,
+ascent, settlement and confirmation use separate timing distributions.
+Ascent must close the distance to the same measured lamp. A row crossing
+does not establish a catch. A target that disappears under the hook can
+be reassociated only with measured contact and compatible movement.
+A repeat spends time without refreshing the evidence. A timeout is
+checked before a new visible or hidden latch.
+
+When the hook has left view during a confirmed swing, one new healing
+marker can be checked against the previous ascent and fitted curve.
+A successful continuity check leaves the existing deadline intact.
+A clear landing interval can independently favor releasing. See the
+[live-39 comparison](../phase-5.6/design-and-status.md#live-39-follow-up)
+and [stress tests](../phase-5.6/workflow.md#schema-7-calibration-and-sensitivity).
+
+### Following a released swing
+
+The [flight observer](../../src/control/flight/visibility.rs) records
+the last distinct full pose before release. A pickup and recent body
+measurement can establish a marker track on an owned swing once the
+hook has exited. At every distinct observation the lowest visible
+cross is compared with the fitted shoe-height interval and the
+directional marker motion limits. Repeats age existing evidence.
+Missing or conflicting markers cannot supply transfer coordinates.
+
+The first measured lamp can seed the descent history while its speed
+is still unknown. A proposal requires measured progress, an unambiguous
+lamp, the existing cooldown and the ordinary trajectory and terrain
+checks. With no usable marker, the controller can retain a flight
+without pressing while the body is recent or motion still supports
+coasting before the earliest forecast landing. A failed grapple stays
+spent until a measured landing. The longest blind part of a jump limits
+the confidence in extended grapple reach and leaves the launch clock
+unchanged. Focus, F12, time, terrain, screen and key limits take priority.
+
+### A gap before the lamp appears
+
+During damage blinking, [RunUp](../../src/control/blink.rs) can track
+the edge for up to 220 ms from a grounded, moving approach even when
+no chandelier has appeared. The positive-quality floor and gap must
+agree. No conflicting hazard, partial body, active hook or new Rush
+state may intervene. The planner can propose a tap only after two
+distinct positions on the same lamp agree with the measured edge
+motion and leave time for the input to take effect. A projected floor
+or missing target cannot justify a tap. The newly proposed jump still
+needs measured takeoff evidence before a grapple.
+
 ## Phase 5.5 recovery checks
 
 - A lamp advance of at least two ticks, corroborated by displacement

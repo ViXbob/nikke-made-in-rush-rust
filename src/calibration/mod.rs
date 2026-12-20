@@ -1,6 +1,8 @@
 //! Offline automatic-run import, fitting and matched policy evaluation.
 pub(crate) mod coins;
 mod corpus;
+#[cfg(test)]
+pub(crate) use corpus::{Manifest, load};
 pub(crate) mod detector;
 mod evaluate;
 #[cfg(test)]

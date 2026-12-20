@@ -3,6 +3,96 @@
 use super::{Frame, ROOT_X};
 use crate::control::learning::Forecast;
 
+/// Descent can be observed after a missed apex. Only distinct, ordered
+/// positions on a measured lamp supply displacement. Observation time
+/// controls freshness even when presentation skips a game tick.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Measured {
+    pub dy: f64,
+    pub uncertainty: f64,
+    pub curve: bool,
+}
+
+pub(crate) fn measure(
+    samples: &[Frame; 3],
+    m: Forecast,
+    spread: f64,
+    fit: Option<(super::Prediction, f64)>,
+) -> Option<Measured> {
+    let [a, b, f] = *samples;
+    let profile = m.profile;
+    let r = profile.recovery?;
+    let (x, y) = f.face?;
+    let y1 = b.face?.1;
+    let dx = b.anchor? - f.anchor?;
+    let dy = y - y1;
+    let dt = f.t - b.t;
+    let age = 3. * f64::from(m.interval_us) * 1e-6;
+    let error = spread.max(1.) + m.noise;
+    // Association uncertainty can exceed an entire tick after a repeat.
+    // Resolve the tick only within the tighter of half a tick and the
+    // measured scroll residual. Otherwise two phases remain plausible.
+    let tolerance = (r.lamp_error + m.noise).min(profile.scroll_error + m.noise);
+    // Across 489 confirmed training transfers with visible faces the
+    // launch X interval was 266..307. The 488 advancing adjacent pairs
+    // moved by at most 13 px laterally and 21 px per tick vertically.
+    // Report wider observations only within their own uncertainty.
+    let pose_x = 266.0 - error..=307.0 + error;
+    if !(dt > 0. && dt <= age && m.speed > 0. && m.speed.is_finite())
+        || !b.active
+        || !f.active
+        || f.hook.is_some()
+        || b.hook.is_some()
+        || f.grounded()
+        || dx <= 0
+        || dy <= 0
+        || !pose_x.contains(&f64::from(x))
+        || f64::from(x.abs_diff(b.face?.0)) > 13. + error
+        || f.feet?.1 <= b.feet?.1
+    {
+        return None;
+    }
+    let leg = |travel: i32, seconds: f64, step: Option<i32>| {
+        let ticks = (f64::from(travel) * 60. / m.speed).round();
+        let bound = (tolerance * ticks.sqrt()).min(m.speed / 120.);
+        (travel > 0
+            && ticks >= 1.
+            && ticks <= (seconds * 60.).ceil() + 1.
+            && (f64::from(travel) - ticks * m.speed / 60.).abs() <= bound
+            && step.is_none_or(|world| world > 0 && f64::from(world.abs_diff(travel)) <= bound))
+        .then_some(ticks)
+    };
+    let steps = leg(dx, dt, f.motion.step)?;
+    let last = f64::from(dy) / steps;
+    // A short pair alone cannot identify the phase. Require positive
+    // fitted descent over the same interval and movement above noise.
+    let curve =
+        fit.is_some_and(|(p, t)| t >= dt && t < p.seconds && p.feet_y(t) > p.feet_y(t - dt));
+    let (rate, uncertainty) = if a.active && a.t < b.t && f.t - a.t <= age {
+        let first = y1 - a.face?.1;
+        if first <= 0 || a.hook.is_some() || a.feet?.1 >= f.feet?.1 {
+            return None;
+        }
+        let n = leg(a.anchor? - b.anchor?, b.t - a.t, b.motion.step)?;
+        let rate = f64::from(first + dy) / (n + steps);
+        let err = (last - rate).abs() + error / (n + steps);
+        (rate, err)
+    } else if curve {
+        (last, error / steps)
+    } else {
+        return None;
+    };
+    // Reject evidence that straddles zero or contradicts the trajectory.
+    if rate <= uncertainty || rate > 21. + uncertainty || (!curve && fit.is_some()) {
+        return None;
+    }
+    Some(Measured {
+        dy: rate,
+        uncertainty,
+        curve,
+    })
+}
+
 pub(crate) fn landing(samples: &[Frame; 3], m: Forecast) -> Option<(i32, i32, f64)> {
     let [a, b, f] = *samples;
     let p = m.profile;
@@ -42,3 +132,7 @@ pub(crate) fn landing(samples: &[Frame; 3], m: Forecast) -> Option<(i32, i32, f6
         ticks / 60.,
     ))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/physics/descent.rs"]
+mod tests;

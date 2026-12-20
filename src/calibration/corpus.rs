@@ -183,7 +183,7 @@ fn stamp(path: &Path) -> Result<(u64, u64)> {
 /// An explicit lower bound prevents a missing directory or a truncated
 /// runs.csv from silently shrinking the historical corpus.
 fn inventory(through: u32) -> Result<Vec<Id>> {
-    const REQUIRED: [usize; 16] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1, 6];
+    const REQUIRED: [usize; 18] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1, 6, 2, 1];
     ensure!(
         (33..=9999).contains(&through),
         "expected sessions 23 through at least 33"

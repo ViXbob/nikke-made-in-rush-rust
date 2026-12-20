@@ -1,11 +1,11 @@
 {
-  "schema": 6,
+  "schema": 8,
   "detector": 13880443117688625160,
   "size": [
     960,
     740
   ],
-  "training": "c9942d007c1f07cff31484f044619cebf4c31169685240eeff9e5780aaec1e7b",
+  "training": "47b55dfcd0dc09820ea9496edb987f7bd40b20f260a25f70ba59bfd056dd5e7c",
   "train_through": 29,
   "development_through": 30,
   "counts": [
@@ -249,6 +249,47 @@
   "max_shift": 0.38853060498795844,
   "guard_tolerance": 0.03436011228655798,
   "physics": {
+    "recovery": {
+      "first_us": [
+        41012.0,
+        41292.0
+      ],
+      "progress_us": [
+        36251.0,
+        54027.0
+      ],
+      "settling_us": [
+        108548.0,
+        128405.0
+      ],
+      "confirmation_us": [
+        153174.0,
+        179592.0
+      ],
+      "confirmation_median_us": [
+        105866.0,
+        134447.0
+      ],
+      "contact_offset": [
+        55.0,
+        48.0
+      ],
+      "lamp_error": 13.678371013955962,
+      "initial_rise": 41.0,
+      "rise_error": 10.0,
+      "cross_offset": [
+        23.0,
+        15.0
+      ],
+      "cross_spread": [
+        39.0,
+        34.0
+      ],
+      "cross_speed": [
+        1445.2607491268216,
+        2859.644003501605
+      ]
+    },
     "motion": {
       "swing": {
         "max_speed": 1006.3943468906034,
@@ -347,7 +388,7 @@
     "hook_dy": 26.0,
     "hook_offset": 84.0,
     "hook_drift": 2.0,
-    "hook_width": 35.0,
+    "hook_width": 28.0,
     "hook_row": 289.0,
     "row_error": 1.0,
     "transfer_x_max": 676.0,
@@ -355,9 +396,9 @@
     "launch_dy": -60.0,
     "launch_spread": 27.0,
     "first_ticks": [
-      0.433264887063655,
-      0.5626283367556468,
-      0.004106776180698152
+      0.43149284253578735,
+      0.5644171779141104,
+      0.00408997955010225
     ],
     "response_us": [
       54662.0,

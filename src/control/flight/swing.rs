@@ -1,12 +1,13 @@
 //! Confirmed swing trajectory, descent samples and release timing.
 use super::{Flight, HEALING_TRACE_SECONDS, Swing};
+use crate::control::planner;
 use crate::physics::{self, Frame};
 use crate::vision::{Scene, kind::GAP};
 
-pub(super) const MAX_SWING_HOLD: f64 = 0.820;
+pub(in crate::control) const MAX_SWING_HOLD: f64 = 0.820;
 // Rush uses a shorter fixed schedule in seconds, even on an entry
 // during a swing. See docs/phase-5.5/healing.md for the held-key limits.
-pub(super) const RUSH_HOLD: f64 = 0.455;
+pub(in crate::control) const RUSH_HOLD: f64 = 0.455;
 
 impl Swing {
     // A repeated capture provides no new velocity measurement. Keep the
@@ -55,13 +56,7 @@ impl Swing {
             RUSH_HOLD
         } else {
             self.prediction.map_or(physics::fast::HOLD, |(p, _)| {
-                if p.fast() {
-                    // The high-speed fit is conditional on the existing
-                    // release policy. It must not move its own deadline.
-                    return physics::fast::HOLD;
-                }
-                (self.fit_time - start + p.seconds - 0.462)
-                    .clamp(crate::control::planner::MIN_RELEASE, MAX_SWING_HOLD)
+                planner::release_after(p, self.fit_time - start)
             })
         }
     }
@@ -185,20 +180,20 @@ impl Flight {
                 .hook
                 .zip(origin.motion.speed)
                 .and_then(|((x, _), v)| {
-                    physics::trajectory(v, Some(x)).or_else(|| {
-                        let (
-                            crate::control::Action::Grapple | crate::control::Action::Transfer,
-                            start,
-                        ) = self.held?
-                        else {
-                            return None;
-                        };
-                        let fit = self.evidence.learned?.profile.motion?.swing?;
-                        if rush || f.t < start || origin.t < start {
-                            return None;
-                        }
-                        fit.predict(v, x, physics::fast::HOLD - (origin.t - start))
-                    })
+                    let delay = self.held.and_then(|(action, start)| {
+                        (!rush
+                            && matches!(
+                                action,
+                                crate::control::Action::Grapple | crate::control::Action::Transfer
+                            )
+                            && f.t >= start
+                            && origin.t >= start)
+                            .then_some(origin.t - start)
+                    });
+                    let fit = self.evidence.learned.and_then(|m| m.profile.motion?.swing);
+                    physics::forecast::Flight::swing(v, x, fit, delay)
+                        .ok()
+                        .map(physics::forecast::Flight::parts)
                 }),
             highest: f.face.map(|p| p.1),
             hook_at_edge: false,
@@ -206,6 +201,7 @@ impl Flight {
             overlap: None,
             during_rush: false,
             descent: [Frame::default(); 3],
+            sight: Default::default(),
         });
         self.attempted = false;
     }

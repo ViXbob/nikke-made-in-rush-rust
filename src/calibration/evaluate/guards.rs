@@ -39,6 +39,94 @@ impl Checks {
             .map_or(0, |m| m.schema);
         let revised = schema >= 4;
         match (id.session, id.run) {
+            (40, 1) if schema >= 8 => {
+                check(
+                    4059,
+                    4065,
+                    "scheduled key-up preserves the original flight",
+                    |d| {
+                        d[0].reason == "swing-release"
+                            && d[0].flight.latched.is_some()
+                            && d[1..].iter().all(|v| {
+                                v.action == Wait
+                                    && v.flight.latched == d[0].flight.latched
+                                    && v.flight.released == d[0].flight.released
+                            })
+                    },
+                );
+                check(
+                    4065,
+                    4076,
+                    "marker descent over laser reaches the measured lamp",
+                    |d| {
+                        let Some(id) = d[0].evidence.target else {
+                            return false;
+                        };
+                        d.iter()
+                            .all(|v| v.evidence.target == Some(id) && !v.evidence.ambiguous)
+                            && d[..11].iter().all(|v| v.action == Wait)
+                            && d[11].action == Transfer
+                            && d[11].reason == "healing-transfer"
+                            && d[11].frame.healing_y.is_some()
+                            && d[11].frame.face.is_none()
+                    },
+                );
+                check(
+                    4077,
+                    4180,
+                    "no fabricated latch or second shot on original damage images",
+                    |d| {
+                        d.iter().all(|v| !v.action.press() && !v.evidence.latch)
+                            && d.iter().filter(|v| v.action == Release).count() == 1
+                    },
+                );
+                check(
+                    4181,
+                    4190,
+                    "retain the lip until the late lamp is measured twice",
+                    |d| {
+                        d[..9]
+                            .iter()
+                            .all(|v| v.action == Wait && v.reason == "track-gap")
+                            && d[8].evidence.target.is_some()
+                            && d[8].evidence.target == d[9].evidence.target
+                            && d[9].action == Jump
+                            && d[9].reason == "gap-route"
+                    },
+                );
+                check(
+                    4191,
+                    4220,
+                    "bounded tap without phantom takeoff or another press",
+                    |d| {
+                        d[..3].iter().all(|v| v.action == Hold)
+                            && d[3].action == Release
+                            && d[4..].iter().all(|v| v.action == Wait && !v.evidence.latch)
+                            && d.last().is_some_and(|v| v.reason == "stationary")
+                    },
+                );
+            }
+            (28, 2) if schema >= 8 => {
+                check(
+                    3760,
+                    3765,
+                    "late lamp during blink before a second recorded fall",
+                    |d| {
+                        d[0].action == Wait
+                            && d[1].action == Jump
+                            && d[2..5].iter().all(|v| v.action == Hold)
+                            && d[5].action == Release
+                    },
+                );
+            }
+            (24, 1) if schema >= 8 => {
+                check(
+                    11986,
+                    11990,
+                    "prime descent on a new lamp, no dispatch on duplicates",
+                    |d| d[..4].iter().all(|v| v.action == Wait) && d[4].action == Transfer,
+                );
+            }
             (30, 4) if schema >= 6 => {
                 check(
                     4444,
@@ -58,6 +146,47 @@ impl Checks {
                     "scheduled release after row crossing",
                     scheduled,
                 );
+            }
+            (39, 1) if schema >= 7 => {
+                check(5989, 5996, "owned transfer without three crosses", |d| {
+                    shot(d)
+                        && held(&d[1..])
+                        && d[1].evidence.projectile
+                        && d[1..7].iter().all(|v| !v.evidence.latch)
+                });
+                check(5998, 5998, "Rush transition remains visible", |d| d[0].rush);
+            }
+            (39, 2) if schema >= 7 => {
+                check(
+                    2358,
+                    2358,
+                    "independent floor release after marker acquisition",
+                    |d| {
+                        d[0].reason == "planned-release"
+                            && d[0].recovery.reason == "marker-clear-floor"
+                    },
+                );
+                check(2390, 2390, "preserve observed landing", |d| {
+                    d[0].frame.grounded() && !d[0].action.down()
+                });
+                check(
+                    5801,
+                    5808,
+                    "rising grapple stays owned across the lamp row",
+                    |d| {
+                        d[0].action == Grapple
+                            && held(&d[1..])
+                            && d[3].evidence.projectile
+                            && d[1..7]
+                                .iter()
+                                .all(|s| !s.evidence.latch && s.deadline == d[0].deadline)
+                            && d[7].evidence.latch
+                    },
+                );
+                check(5809, 5867, "no extra press before the recorded fall", |d| {
+                    d.iter().all(|v| !v.action.press())
+                        && d.last().is_some_and(|v| v.reason == "stationary")
+                });
             }
             (38, 1) if schema >= 6 => {
                 check(7210, 7228, "healing hold", held);
@@ -177,6 +306,19 @@ impl Checks {
                 });
             }
             (36, 1) if revised => {
+                if schema >= 8 {
+                    check(
+                        7623,
+                        7645,
+                        "reacquire after a jump without advancing the first shot",
+                        |d| {
+                            d[0].action == Jump
+                                && d[7..22].iter().all(|v| v.action == Wait)
+                                && d[22].action == Grapple
+                        },
+                    );
+                }
+
                 check(3829, 3829, "Rush during a gap jump", rush_release);
                 check(4262, 4265, "first recovering gauge", recovering);
                 check(7624, 7629, "healing during a bounded tap", |d| {
@@ -247,6 +389,20 @@ impl Checks {
                 check(8553, 8553, "defer ordinary shot", |d| d[0].action == Wait);
             }
             (33, 2) => {
+                if schema >= 8 {
+                    check(
+                        1110,
+                        1115,
+                        "retain key-up interval across ground reacquisition",
+                        |d| {
+                            d[0].action == Release
+                                && d[1..5].iter().all(|v| v.action == Wait)
+                                && d[4].frame.t - d[0].frame.t < 0.060
+                                && d[5].frame.t - d[0].frame.t >= 0.060
+                                && d[5].action == Jump
+                        },
+                    );
+                }
                 check(
                     1097,
                     1097,

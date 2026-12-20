@@ -5,6 +5,7 @@ use super::ROOT_X;
 use crate::vision::{Mark, kind::*};
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Scroll {
     previous: Vec<Mark>,
     last: Option<f64>,
@@ -102,6 +103,46 @@ fn shift(old: &[Mark], new: &[Mark]) -> Option<i32> {
     shifts.get(shifts.len() / 2).copied()
 }
 
+// A four-tick advance can exceed the short matching radius. Confirm
+// the shift independently on a unique lamp and an uncropped terrain
+// edge, with enough elapsed time for the motion. Coins alone have a
+// 38 px alias and cannot establish an exceptional step.
+fn skipped_step(old: &[Mark], new: &[Mark], elapsed: f64, speed: f64) -> Option<i32> {
+    if !(3. / 60.0..=0.100).contains(&elapsed) || !speed.is_finite() || speed <= 0. {
+        return None;
+    }
+    let anchor = |scene: &[Mark]| {
+        let mut lamps = scene.iter().filter(|m| m.kind == ANCHOR && m.quality > 0);
+        let a = lamps.next()?.center();
+        lamps.next().is_none().then_some(a)
+    };
+    let (x, y) = anchor(old)?;
+    let (u, v) = anchor(new)?;
+    let travel = x - u;
+    if travel <= 55
+        || u <= 217
+        || x >= 743
+        || y.abs_diff(v) > 2
+        || (f64::from(travel) - speed * elapsed).abs() > speed / 60. + 2.
+    {
+        return None;
+    }
+    let mut supported = false;
+    for a in old.iter().filter(|m| m.kind == FLOOR && m.quality > 0) {
+        for b in new
+            .iter()
+            .filter(|m| m.kind == FLOOR && m.quality > 0 && m.top.abs_diff(a.top) <= 2)
+        {
+            for (before, now) in [(a.left, b.left), (a.right, b.right)] {
+                if before < 743 && now > 217 && (before - now).abs_diff(travel) <= 2 {
+                    supported = true;
+                }
+            }
+        }
+    }
+    supported.then_some(travel)
+}
+
 impl Scroll {
     /// Pixel error about the nearest whole tick. An image repeat carries
     /// timing information but is not a new sample of translation error.
@@ -130,7 +171,15 @@ impl Scroll {
         }
         // Magnet animation can drag whole groups of coins. Accept large
         // shifts only across a long interval or after a repeated image.
-        let step = shift(&self.previous, marks)
+        let large = if dt >= 3. / 60. && self.history.len() >= 10 {
+            let distance = self.history.iter().map(|s| s.2).sum::<i32>();
+            let elapsed = self.history.iter().map(|s| s.1).sum::<f64>();
+            skipped_step(&self.previous, marks, dt, f64::from(distance) / elapsed)
+        } else {
+            None
+        };
+        let step = large
+            .or_else(|| shift(&self.previous, marks))
             .filter(|&dx| dx <= 20 || self.last_step == Some(0) || dt >= 0.024);
         self.previous.clear();
         self.previous.extend_from_slice(marks);

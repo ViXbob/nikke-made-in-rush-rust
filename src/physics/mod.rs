@@ -4,6 +4,7 @@ mod calibration;
 pub(crate) mod descent;
 pub(crate) mod fast;
 mod fit;
+pub(crate) mod forecast;
 mod motion;
 mod observations;
 pub(crate) mod projectile;
@@ -124,7 +125,12 @@ fn forecast(speed: f64, hook: Option<f64>) -> Result<(Prediction, f64)> {
 }
 
 pub(crate) fn trajectory(speed: f64, hook: Option<i32>) -> Option<(Prediction, f64)> {
-    forecast(speed, hook.map(f64::from)).ok()
+    match hook {
+        Some(x) => forecast::Flight::swing(speed, x, None, None),
+        None => forecast::Flight::jump(speed),
+    }
+    .ok()
+    .map(forecast::Flight::parts)
 }
 
 pub(crate) fn swing_supported(speed: f64) -> bool {

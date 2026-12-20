@@ -31,6 +31,7 @@ pub(crate) struct Assessment {
     pub miss: f64,
     pub delay: usize,
     pub short: bool,
+    pub descent_error: f64,
     /// Highest possible coverage at any delayed launch, only when all
     /// later responses already intersect now and no core shot exists.
     pub marginal_limit: Option<f64>,
@@ -83,6 +84,7 @@ struct Descent {
     remaining: f64,
     model: Option<Prediction>,
     learned: Option<crate::control::learning::Forecast>,
+    measured: bool,
 }
 
 impl Descent {
@@ -126,8 +128,13 @@ impl Descent {
             // The first settled center trails the lamp by about 50 px.
             // Confirm two distinct steps later. Never use this as a latch.
             let settle = hit.ticks.ceil() + 2.;
-            let x = self.lamp.0 - (self.speed * settle / 60.).round() as i32 - 50;
-            if let Some((p, margin)) = physics::trajectory(self.speed, Some(x)) {
+            let contact = super::super::Continuation::new(
+                self.learned.filter(|_| self.measured),
+                true,
+                false,
+                Some((settle - wait as f64) / 60.),
+            );
+            if let Some((p, margin)) = contact.project(self.speed, self.lamp.0, settle / 60.) {
                 let next = route::project(scene, self.speed, settle / 60. + p.seconds, margin);
                 if route::coast(scene, next.x, (self.speed * margin).ceil() as i32)
                     == route::Coast::FatalGap
@@ -214,6 +221,11 @@ pub(in crate::control) fn rescue(
     {
         return result;
     }
+    let revised = e
+        .learned
+        .filter(|m| m.schema >= 7)
+        .and_then(|m| physics::descent::measure(samples, m, e.spread, model.map(|p| (p, elapsed))));
+    let sparse = e.target_samples == 2 && revised.is_some_and(|p| p.curve);
     result.reason = "unverified-lamp";
     let Some(x) = d.anchor else { return result };
     if !d.frame.active
@@ -222,7 +234,7 @@ pub(in crate::control) fn rescue(
         || super::super::rank::hook_conflict(scene, &d, Action::Transfer)
         || e.ambiguous
         || e.target.is_none()
-        || e.target_samples < 3
+        || (e.target_samples < 3 && !sparse)
         || !matches!(e.progress, Some(1..))
         || e.age > 0.070
         || e.modes[0] > 0.25
@@ -241,40 +253,53 @@ pub(in crate::control) fn rescue(
         return result;
     }
     result.reason = "unverified-descent";
-    if !(0.015..=0.080).contains(&(f.t - a.t))
-        || samples
-            .iter()
-            .any(|p| !p.active || p.hook.is_some() || p.feet.is_none() || p.face.is_none())
-    {
-        return result;
-    }
-    let (Some(x0), Some(x1)) = (a.anchor, b.anchor) else {
+    let ordinary = || -> Option<f64> {
+        if !(0.015..=0.080).contains(&(f.t - a.t))
+            || samples
+                .iter()
+                .any(|p| !p.active || p.hook.is_some() || p.feet.is_none() || p.face.is_none())
+        {
+            return None;
+        }
+        let (Some(x0), Some(x1)) = (a.anchor, b.anchor) else {
+            return None;
+        };
+        let [y0, y1, y] = samples.map(|p| p.face.unwrap().1);
+        let [foot0, foot1, foot] = samples.map(|p| p.feet.unwrap().1);
+        if y0 >= y1
+            || y1 >= y
+            || !(1..=55).contains(&(x0 - x1))
+            || !(1..=55).contains(&(x1 - x))
+            || foot <= foot0
+            || foot1 < foot0 - 8
+            || foot < foot1 - 8
+            || f.grounded()
+            || !(a.t < b.t && b.t < f.t)
+            || !(266..=303).contains(&f.face.unwrap().0)
+        {
+            return None;
+        }
+        let ticks = (f64::from(x0 - x) * 60. / v).round().max(2.);
+        let dy = f64::from(y - y0) / ticks;
+        if !(5.0..=25.).contains(&dy) {
+            return None;
+        }
+        Some(dy)
+    };
+    let dy = if let Some(rate) = ordinary().filter(|_| !sparse) {
+        rate
+    } else if let Some(p) = revised {
+        result.descent_error = p.uncertainty;
+        p.dy
+    } else {
         return result;
     };
-    let [y0, y1, y] = samples.map(|p| p.face.unwrap().1);
-    let [foot0, foot1, foot] = samples.map(|p| p.feet.unwrap().1);
-    if y0 >= y1
-        || y1 >= y
-        || !(1..=55).contains(&(x0 - x1))
-        || !(1..=55).contains(&(x1 - x))
-        || foot <= foot0
-        || foot1 < foot0 - 8
-        || foot < foot1 - 8
-        || f.grounded()
-        || !(a.t < b.t && b.t < f.t)
-        || !(266..=303).contains(&f.face.unwrap().0)
-    {
-        return result;
-    }
-    let ticks = (f64::from(x0 - x) * 60. / v).round().max(2.);
-    let dy = f64::from(y - y0) / ticks;
-    if !(5.0..=25.).contains(&dy) {
-        return result;
-    }
+    let y = f.face.unwrap().1;
     let motion = Descent {
         lamp,
         speed: e.learned.map_or(v, |m| m.speed),
         learned: e.learned,
+        measured: d.comparison.forecast.measured,
         y: y.into(),
         feet: f.feet.unwrap().1.into(),
         dy,

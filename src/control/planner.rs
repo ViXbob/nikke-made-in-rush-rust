@@ -26,6 +26,130 @@ pub(in crate::control) const MIN_RELEASE: f64 = 0.45;
 // is smaller than one unshielded hit, and cannot rescue a fatal branch.
 const MISSED_WINDOW: f64 = 30.;
 
+// Release timing is the observed policy of the fitted trajectories.
+// The fast extension was fitted only under its fixed 640 ms schedule.
+pub(super) fn release_after(curve: Prediction, delay: f64) -> f64 {
+    if curve.fast() {
+        physics::fast::HOLD
+    } else {
+        (delay + curve.seconds - 0.462).clamp(MIN_RELEASE, super::flight::MAX_SWING_HOLD)
+    }
+}
+
+/// Estimated third contact, separate from the currently observed hook.
+/// The actual press remains the origin of the fast release schedule.
+#[derive(Clone, Copy)]
+struct Continuation {
+    delay: f64,
+    offset: i32,
+    fit: Option<physics::fast::SwingFit>,
+}
+impl Continuation {
+    fn new(
+        learned: Option<super::learning::Forecast>,
+        transfer: bool,
+        rush: bool,
+        intercept: Option<f64>,
+    ) -> Self {
+        let profile = learned.filter(|m| m.schema >= 7).map(|m| m.profile);
+        let fitted = profile.and_then(|p| p.recovery);
+        let index = usize::from(transfer);
+        let delay = intercept.unwrap_or_else(|| {
+            fitted.map_or(
+                if transfer {
+                    TRANSFER_DELAY
+                } else {
+                    GRAPPLE_DELAY
+                },
+                |f| f.confirmation_median_us[index] * 1e-6,
+            )
+        });
+        let offset = fitted.map_or(
+            if transfer && intercept.is_none() {
+                TRANSFER_OFFSET
+            } else {
+                50
+            },
+            |f| f.contact_offset[index].round() as i32,
+        );
+        let fit = profile.filter(|_| !rush).and_then(|p| p.motion?.swing);
+        Self { delay, offset, fit }
+    }
+
+    fn project(self, speed: f64, lamp: i32, travel_s: f64) -> Option<(Prediction, f64)> {
+        self.at_speed(speed, lamp, speed * travel_s)
+            .ok()
+            .map(physics::forecast::Flight::parts)
+    }
+
+    fn at_speed(
+        self,
+        speed: f64,
+        lamp: i32,
+        distance: f64,
+    ) -> Result<physics::forecast::Flight, physics::forecast::Unsupported> {
+        let x = lamp - distance.round() as i32 - self.offset;
+        physics::forecast::Flight::swing(speed, x, self.fit, Some(self.delay))
+    }
+}
+
+// The projected continuation is conditional on an unobserved contact
+// time and offset. Compare the first action under both fits. If they
+// disagree, keep a supported incumbent and abstain on a newly exposed
+// shot. A hypothetical catch never changes the real flight or key state.
+pub(super) fn compare_shot(
+    d: &mut Decision,
+    action: Action,
+    descent: &'static str,
+    new_opportunity: bool,
+    assess: impl Fn(&mut Decision) -> Option<&'static str>,
+) -> Option<&'static str> {
+    let mut alt = *d;
+    let reference = assess(d);
+    let Some(m) = d.evidence.learned.filter(|m| m.schema >= 7) else {
+        return reference;
+    };
+    alt.comparison.forecast.measured = true;
+    let trial = assess(&mut alt);
+    let future = Continuation::new(
+        Some(m),
+        action == Action::Transfer,
+        d.rush,
+        alt.comparison
+            .gap
+            .selected
+            .then(|| (alt.comparison.gap.contact.ceil() + 2.) * TICK),
+    );
+    use physics::forecast::Unsupported;
+    let support = match d
+        .anchor
+        .map(|x| future.at_speed(m.speed, x, m.speed * future.delay))
+    {
+        Some(Ok(f)) if f.curve.fast() => "conditional-fast",
+        Some(Ok(_)) => "reference",
+        Some(Err(Unsupported::Speed)) => "outside-speed",
+        Some(Err(Unsupported::Hook)) => "outside-hook",
+        Some(Err(Unsupported::Schedule)) => "outside-schedule",
+        None => "missing-lamp",
+    };
+    let trace = &mut d.comparison.forecast;
+    trace.descent = descent;
+    trace.support = support;
+    trace.alternative = Some(if trial.is_some() {
+        action
+    } else {
+        Action::Wait
+    });
+    if new_opportunity && trial.is_some() != reference.is_some() {
+        d.comparison.gap.fire = false;
+        d.comparison.gap.selected = false;
+        d.comparison.rank.ranked = false;
+        d.comparison.rank.choice = "uncertain-descent";
+        return None;
+    }
+    reference
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plan {
     pub next: Action,
@@ -394,40 +518,43 @@ impl<'a> Search<'a> {
             }
             let mut shot = n;
             shot.choose(action, t);
-            let delay = if rescue {
-                (self.current.comparison.gap.contact.ceil() + 2.) * TICK
-            } else if p.swing {
-                TRANSFER_DELAY
-            } else {
-                GRAPPLE_DELAY
-            };
-            shot.t = (t + delay).min(HORIZON);
+            let contact = Continuation::new(
+                self.current
+                    .evidence
+                    .learned
+                    .filter(|_| self.current.comparison.forecast.measured),
+                p.swing,
+                self.current.rush,
+                rescue.then(|| (self.current.comparison.gap.contact.ceil() + 2.) * TICK),
+            );
+            shot.t = (t + contact.delay).min(HORIZON);
             w.travel(&mut shot.outcome, n.t, shot.t, Some(p));
             // The lamp predicts a possible latch, never evidence of a real
             // hook. Replan on the observed third settled hook sample.
-            // In calibration the settled hook trailed the projected lamp
-            // center by ~50 px on first shots and ~60 px on transfers.
-            let hook = lamp
-                - w.distance(shot.t)
-                - if p.swing && !rescue {
-                    TRANSFER_OFFSET
-                } else {
-                    50
-                };
             shot.outcome.risk += 6.;
             if self.current.rush {
                 // Stay on the elevated Rush coin path while it is active.
                 shot.timing_cost -= 12.;
             }
-            if let Some((model, margin)) = physics::trajectory(w.speed, Some(hook)) {
+            if let Some((model, margin)) = contact.project(w.speed, lamp, shot.t) {
                 let swing = Path {
                     start: shot.t,
                     model,
                     margin,
                     swing: true,
                 };
-                let due = (swing.contact() - 0.462).clamp(t + MIN_RELEASE, t + 0.82);
-                shot.stage = Stage::Attached(swing, t + MIN_RELEASE, due);
+                let rush = self.current.rush && self.current.comparison.forecast.measured;
+                let due = t + if rush {
+                    super::flight::RUSH_HOLD
+                } else {
+                    release_after(model, shot.t - t)
+                };
+                let min = if model.fast() || rush {
+                    due
+                } else {
+                    t + MIN_RELEASE
+                };
+                shot.stage = Stage::Attached(swing, min, due);
             } else {
                 shot.outcome.risk += 18. + 4.;
                 shot.stage = Stage::End;
@@ -547,6 +674,9 @@ pub(super) fn airborne(
     })
 }
 
+#[cfg(test)]
+#[path = "../../tests/unit/control/launch.rs"]
+mod launch;
 #[cfg(test)]
 #[path = "../../tests/unit/control/planner.rs"]
 mod tests;

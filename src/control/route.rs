@@ -52,8 +52,23 @@ pub(super) fn coast(scene: &Scene, center: i32, pad: i32) -> Coast {
 // Project the *whole* timing interval onto one visible span. The viewport
 // edges, an unmarked interval and the far side of a gap are not interchangeable.
 pub(super) fn project(scene: &Scene, speed: f64, remaining: f64, margin: f64) -> Landing {
-    let x = ROOT_X + (speed * remaining.max(0.)).round() as i32;
-    let pad = (speed * margin).ceil() as i32;
+    project_contact(
+        scene,
+        speed,
+        crate::physics::forecast::Contact {
+            travel_px: speed * remaining.max(0.),
+            pad_px: (speed * margin).ceil() as i32,
+        },
+    )
+}
+
+pub(super) fn project_contact(
+    scene: &Scene,
+    speed: f64,
+    contact: crate::physics::forecast::Contact,
+) -> Landing {
+    let x = ROOT_X + contact.travel_px.round() as i32;
+    let pad = contact.pad_px;
     let left = x - pad;
     let right = x + pad;
     let clear = scene

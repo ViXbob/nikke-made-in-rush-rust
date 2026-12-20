@@ -24,7 +24,12 @@ pub(crate) fn lamp(
     for m in scene.objects().iter().filter(|m| m.kind == ANCHOR) {
         let x = m.center().0;
         let distance = before - x;
-        if !(1..=55).contains(&distance) {
+        // Only a corroborated scroll step can support a long lamp
+        // displacement. A coin-grid alias or elapsed time alone cannot.
+        let corroborated = step.is_some_and(|s| s > 55 && s.abs_diff(distance) <= 2)
+            && (3. / 60.0..=0.100).contains(&elapsed)
+            && (f64::from(distance) - speed * elapsed).abs() <= speed / 60. + scroll_error;
+        if !(1..=55).contains(&distance) && !corroborated {
             continue;
         }
         let ticks = (f64::from(distance) * 60. / speed).round().max(1.);

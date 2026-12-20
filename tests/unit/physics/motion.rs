@@ -87,3 +87,34 @@ fn speed_uses_elapsed_time_and_expires() {
     let m = scroll.update(&[mark(ANCHOR, 540)], 0.4);
     assert!(m.speed.is_none() && m.step.is_none());
 }
+
+#[test]
+fn four_tick_travel_needs_independent_uncropped_terrain_and_lamp_motion() {
+    let row = |x| {
+        [
+            mark(FLOOR, x),
+            mark(ANCHOR, x + 70),
+            mark(GOLD, x + 105),
+            mark(GOLD, x + 143),
+        ]
+        .map(|m| Mark { quality: 95, ..m })
+    };
+    let (before, after) = (row(525), row(460));
+    for jitter in [-0.001, 0., 0.001] {
+        let dt = 4. / 60. + jitter;
+        assert_eq!(skipped_step(&before, &after, dt, 978.), Some(65));
+        assert_eq!(skipped_step(&before[1..], &after[1..], dt, 978.), None);
+        let mut wrong = after;
+        wrong[0] = row(487)[0]; // 38 px pickup-grid alias on a nominal edge
+        assert_eq!(skipped_step(&before, &wrong, dt, 978.), None);
+        assert_eq!(skipped_step(&after, &after, dt, 978.), None);
+    }
+    assert_eq!(skipped_step(&before, &after, 0.017, 978.), None);
+    assert_eq!(skipped_step(&before, &after, 0.067, 550.), None);
+    let mut scroll = Scroll::default();
+    for i in 0..=10 {
+        scroll.update(&row(525 + 16 * (10 - i)), f64::from(i) / 60.);
+    }
+    assert_eq!(scroll.update(&after, 14. / 60.).step, Some(65));
+    assert_eq!(scroll.update(&after, 15. / 60.).step, Some(0));
+}

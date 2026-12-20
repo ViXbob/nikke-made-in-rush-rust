@@ -62,6 +62,27 @@ the controller holds through 11001, releases at the scheduled
 observation 11002 and proposes another transfer at 11017. This change
 has no measured live outcome yet.
 
+### Live-40
+
+The [recorded batch](../../recordings/live-40/analysis/report.md) used
+schema 7. Its first attempt scored **157,940** at 1,112 metres. All 27
+shots confirmed while held. The controller missed the next transfer
+during healing, took laser damage at 4084 and missed a jump during
+the blink. The fall from 78% HP ended the batch with Space up.
+The [schema 8 follow-up](../phase-5.6/design-and-status.md#live-40-follow-up)
+has only been evaluated offline.
+
+### Live-39
+
+The [schema 6 batch](../../recordings/live-39/analysis/report.md) ran
+two training attempts before stopping on a fall. Run 1 scored **617,545**
+at 4,445 metres and depleted HP. Run 2 scored **219,175** at 1,612 metres
+and fell with 63% HP. The sole accepted adjustment changed scroll
+uncertainty from 2.2641 to 2.2410 px. Run 2 had identical decisions,
+deadlines and latch flags when replayed without the adjustment.
+The [schema 7 comparison](../phase-5.6/design-and-status.md#live-39-follow-up)
+is offline only.
+
 ### Live-36
 
 The [schema 3 batch](../../recordings/live-36/analysis/report.md)

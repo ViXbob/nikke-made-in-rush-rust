@@ -45,7 +45,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 8;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -136,7 +136,50 @@ pub(crate) struct Evidence {
 /// Values near support limits retain their margins and abstention flags.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Recovery {
+    // Shot timing quantiles in microseconds, [initial grapple, transfer].
+    pub first_us: [f64; 2],
+    pub progress_us: [f64; 2],
+    pub settling_us: [f64; 2],
+    pub confirmation_us: [f64; 2],
+    pub confirmation_median_us: [f64; 2],
+    // Signed lamp center minus hook center at confirmation, in pixels.
+    pub contact_offset: [f64; 2],
+    pub lamp_error: f64,
+    pub initial_rise: f64,
+    pub rise_error: f64,
+    // Healing evidence by [ascent, descent]. Offsets are in reference
+    // pixels, speed in pixels per second of distinct measured motion.
+    pub cross_offset: [f64; 2],
+    pub cross_spread: [f64; 2],
+    pub cross_speed: [f64; 2],
+}
+
+impl Recovery {
+    fn valid(self) -> bool {
+        let bounded = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
+        bounded(self.initial_rise, 1., 120.)
+            && bounded(self.rise_error, 0., 120.)
+            && bounded(self.lamp_error, 0., 55.)
+            && (0..2).all(|i| {
+                bounded(self.first_us[i], 1., 260_000.)
+                    && bounded(self.progress_us[i], 1., 260_000.)
+                    && bounded(self.settling_us[i], 1., 260_000.)
+                    && bounded(self.confirmation_us[i], 1., 260_000.)
+                    && bounded(self.confirmation_median_us[i], 1., self.confirmation_us[i])
+                    && bounded(self.contact_offset[i], -180., 180.)
+                    && bounded(self.cross_offset[i], -160., 160.)
+                    && bounded(self.cross_spread[i], 0., 160.)
+                    && bounded(self.cross_speed[i], 1., 20000.)
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Recovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<measured::Motion>,
     /// Horizontal and vertical reference-pixel contact allowances.
@@ -205,9 +248,11 @@ impl ModelSnapshot {
         ensure!(
             matches!(
                 (self.schema, self.physics.measured.is_some()),
-                (1, false) | (2 | 3 | 4 | 5 | VERSION, true)
+                (1, false) | (2..=VERSION, true)
             ) && (self.schema >= 3) == self.physics.motion.is_some()
                 && (self.schema >= 3) == self.physics.body.is_some()
+                && (self.schema >= 7) == self.physics.recovery.is_some()
+                && self.physics.recovery.is_none_or(Recovery::valid)
                 && self.size == [960, 740]
                 && (self.detector == detector()
                     || (detector() == UNIFIED_DETECTOR

@@ -93,7 +93,11 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
         assert_eq!(details[3..5], r[3..5]);
         assert_eq!(diag[..3], src[..3]);
         assert_eq!(r[1], src[2]);
-        if matches!(src[11], "Jump" | "Grapple" | "Transfer")
+        if (session, n, i) == (33, 2, 1114) && checkpoint.is_none() {
+            // The original jump followed the v7 proposed key-up by only
+            // 59.284 ms. Enforce the first eligible press explicitly.
+            assert_eq!((src[11], r[3]), ("Jump", "Wait"));
+        } else if matches!(src[11], "Jump" | "Grapple" | "Transfer")
             && !matches!((session, n, i), (33, 1, 8553) | (34, 1, 3984 | 4107))
         {
             assert_eq!(r[3], src[11], "displaced press {n} {i}");
@@ -114,6 +118,8 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
         }
         if session == 33 {
             match (n, i) {
+                (2, 1110) if checkpoint.is_none() => assert_eq!(r[3], "Release"),
+                (2, 1115) if checkpoint.is_none() => assert_eq!(&r[3..5], ["Jump", "laser"]),
                 (1, 6648) | (2, 1116 | 1203) => assert_eq!(&r[3..5], ["Hold", "jump-tap"]),
                 (1, 7764) | (2, 1097) => assert_eq!(&r[3..5], ["Hold", "tracking-hook"]),
                 (1, 7781) | (2, 1622 | 8884) | (3, 6284) => assert_eq!(r[3], "Release"),
@@ -286,6 +292,56 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
             if i >= 7105 {
                 assert_eq!(diag[27], "false", "phantom contact at {i}");
             }
+        } else if session == 40 {
+            if i < 4076 {
+                assert_eq!(r[3], src[11], "changed prefix at {i}");
+            }
+            match i {
+                4059 => assert_eq!(&r[3..5], ["Release", "swing-release"]),
+                4060..=4075 => {
+                    assert_eq!(&r[3..5], ["Wait", "coast"]);
+                    assert_eq!(diag[27], "false");
+                }
+                4076 => {
+                    assert_eq!(&r[3..5], ["Transfer", "healing-transfer"]);
+                    assert_eq!(diag[46], "released-marker");
+                    assert_eq!(r[7], "603");
+                }
+                4080 => assert_eq!(r[3], "Release"),
+                4181..=4189 => assert_eq!(&r[3..5], ["Wait", "track-gap"]),
+                4190 => assert_eq!(&r[3..5], ["Jump", "gap-route"]),
+                4191..=4193 => assert_eq!(r[3], "Hold"),
+                4194 => assert_eq!(&r[3..5], ["Release", "blink-takeoff"]),
+                4195.. => assert_eq!(r[3], "Wait"),
+                _ => {}
+            }
+            if i > 4076 {
+                assert_eq!(diag[27], "false", "unexpected latch at {i}");
+            }
+        } else if session == 39 {
+            match (n, i) {
+                (1, 5989) => assert_eq!(r[3], "Transfer"),
+                (1, 5990..=5995) | (2, 5802..=5807) => {
+                    assert_eq!(r[3], "Hold", "lost measured projectile at {i}");
+                    assert_eq!(diag[27], "false");
+                    if matches!(i, 5990 | 5804 | 5805) {
+                        assert_eq!(diag[35], "true");
+                        assert_eq!(diag[46], "approaching");
+                    }
+                }
+                (1, 5996) | (2, 5808) => assert_eq!((r[3], diag[27]), ("Hold", "true")),
+                (1, 5998) => assert_eq!(r[10], "true"),
+                (2, 2324) => assert_eq!(diag[27], "true"),
+                (2, 2358) => {
+                    assert_eq!(&r[3..5], ["Release", "planned-release"]);
+                    assert_eq!(diag[46], "marker-clear-floor");
+                    assert_eq!(diag[49], "111009");
+                }
+                (2, 2390) => assert_eq!(src[27], "true"),
+                (2, 5801) => assert_eq!(r[3], "Grapple"),
+                (2, 5809..) => assert!(!matches!(r[3], "Jump" | "Grapple" | "Transfer")),
+                _ => {}
+            }
         } else if session == 38 {
             match (n, i) {
                 (1, 7229) | (2, 9492 | 10866 | 11273) | (4, 10025) => {
@@ -345,6 +401,8 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
         36 => &[104, 101, 112],
         37 => &[54],
         38 => &[94, 115, 116, 99, 96, 17],
+        39 => &[127, 40],
+        40 => &[27],
         _ => unreachable!(),
     };
     assert!(catches >= baseline[n - 1]);
@@ -353,6 +411,23 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
     }
     fs::remove_dir(out)?;
     Ok(())
+}
+
+#[test]
+#[ignore = "live-40 training attempt, full recording and focus log"]
+fn released_flight_then_grounded_damage_blink() -> Result<()> {
+    run(40, 1, 4221)
+}
+
+#[test]
+#[ignore = "supplementary live-39 transfer through healing and Rush"]
+fn visible_transfer_needs_no_third_marker() -> Result<()> {
+    run(39, 1, 12760)
+}
+#[test]
+#[ignore = "supplementary live-39 landing and rising hook"]
+fn confirmed_exit_and_measured_ascent() -> Result<()> {
+    run(39, 2, 5868)
 }
 
 #[test]

@@ -10,11 +10,17 @@ mod planner;
 mod route;
 
 #[cfg(test)]
+#[path = "../../tests/unit/control/lifecycle.rs"]
+mod lifecycle;
+#[cfg(test)]
 #[path = "../../tests/unit/control/live.rs"]
 mod live_runs;
 #[cfg(test)]
 #[path = "../../tests/unit/control/controller.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "../../tests/unit/control/visibility.rs"]
+mod visibility;
 
 use crate::physics::{self, Frame, Scroll};
 use crate::vision::{Scene, kind::*};
@@ -100,6 +106,7 @@ pub(crate) struct Decision {
     pub flight: flight::Trace,
     pub deadline: Option<f64>,
     pub timing_us: [u64; 3],
+    pub recovery: flight::RecoveryTrace,
 }
 
 impl Decision {
@@ -112,6 +119,7 @@ impl Decision {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Controller {
     online: Option<Box<learning::Online>>,
     gauge: gauge::Gauge,
@@ -202,7 +210,15 @@ impl Controller {
         let scene = filtered.as_ref().unwrap_or(scene);
         let (mut out, estimate) = self.observe(scene, observed, focused, stale);
         let frame = out.frame;
-        let hazards = self.history.hazards(scene, frame);
+        // Repeats consume observation time, but cannot renew hazard
+        // tracks or count as separate failed detections.
+        let hazards = if out.evidence.learned.is_some_and(|m| m.schema >= 7)
+            && frame.motion.step == Some(0)
+        {
+            None
+        } else {
+            self.history.hazards(scene, frame)
+        };
         let scene = hazards.as_ref().unwrap_or(scene);
         self.remember(&out);
 
@@ -224,6 +240,12 @@ impl Controller {
         };
         if let Some(reason) = stop {
             return self.suspend(out, reason);
+        }
+        self.flight.observe_visibility(scene, &out);
+        self.flight.observe_shot(scene, &self.recent, &mut out);
+        // Expiry precedes both the full-pose and occluded latch paths.
+        if self.flight.pending_expired(&self.recent) {
+            return self.flight.release(out, State::Falling, "hook-timeout");
         }
         if out.rush && !self.flight.airborne && route::rush_runner(&frame) {
             return self.rush_approach(scene, out);
@@ -305,6 +327,7 @@ impl Controller {
             flight: Default::default(),
             deadline: None,
             timing_us: [0; 3],
+            recovery: Default::default(),
         };
         (out, estimate)
     }
@@ -389,7 +412,8 @@ impl Controller {
         {
             return self.flight.jump_tap(out, start);
         }
-        if evidence.policy.tracking
+        if !self.flight.tracks_shot()
+            && evidence.policy.tracking
             && self.flight.healing_transfer
             && evidence.projectile
             && let Some((Action::Transfer, start)) = self.flight.held
@@ -409,6 +433,7 @@ impl Controller {
                 self.flight.latch(frame, out.rush);
                 return self.recover_swing(scene, out, estimate);
             }
+            None if self.flight.tracks_shot() => return self.missing_pose(out),
             None => {}
         }
         // Finish an owned tap through a short flash. A rising measured
@@ -488,7 +513,7 @@ impl Controller {
         if let Some(y) = self.flight.pending_height(scene, &self.recent) {
             return self.flight.update(scene, &self.recent, out, y);
         }
-        self.suspend(out, "lost-player")
+        self.missing_pose(out)
     }
 
     fn recover_swing(
@@ -502,7 +527,34 @@ impl Controller {
         } else {
             self.flight.coast_hidden(scene, &self.recent, out, estimate)
         };
-        next.unwrap_or_else(|| self.suspend(out, "lost-player"))
+        next.unwrap_or_else(|| {
+            let mut out = out;
+            if out.evidence.learned.is_some_and(|m| m.schema >= 7) && self.flight.held.is_some() {
+                let support = out.evidence.support;
+                out.recovery = flight::RecoveryTrace {
+                    reason: match support.hook {
+                        belief::Visibility::Contradiction => "hook-contradiction",
+                        belief::Visibility::Exited if !support.overlap => "no-paired-support",
+                        belief::Visibility::Repeated => "repeat-expired",
+                        _ => "insufficient-swing-evidence",
+                    },
+                    age: self.flight.held.map(|(_, t)| out.frame.t - t),
+                    remaining: self.flight.deadline(&out).map(|t| t - out.frame.t),
+                    support_age: Some(support.hook_age.min(support.cross_age))
+                        .filter(|a| a.is_finite()),
+                };
+            }
+            self.missing_pose(out)
+        })
+    }
+
+    fn missing_pose(&mut self, out: Decision) -> Decision {
+        if out.evidence.learned.is_some_and(|m| m.schema >= 8) {
+            // A visibility change cannot clear the launch, cooldown or
+            // spent shot. Stop input independently from motion tracking.
+            return self.flight.lose_sight(out);
+        }
+        self.suspend(out, "lost-player")
     }
 
     fn suspend(&mut self, mut out: Decision, reason: &'static str) -> Decision {

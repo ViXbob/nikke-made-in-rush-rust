@@ -1,7 +1,7 @@
 //! One decision under shared timing and motion hypotheses. These are
 //! estimates of geometric window survival, not probabilities of a latch.
 mod gap;
-use super::{INPUT_DELAY, Outcome, TICK, TRANSFER_DELAY, TRANSFER_OFFSET, route};
+use super::{Continuation, INPUT_DELAY, Outcome, TICK, route};
 use crate::control::Decision;
 use crate::physics::{self, Frame, ROOT_X};
 use crate::vision::{Scene, kind::*};
@@ -15,7 +15,16 @@ pub(crate) struct Score {
 }
 
 #[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Forecast {
+    pub descent: &'static str,
+    pub support: &'static str,
+    pub alternative: Option<crate::control::Action>,
+    pub(super) measured: bool,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
+    pub forecast: Forecast,
     pub rank: super::rank::Ranking,
     pub gap: gap::Assessment,
     pub now: Score,
@@ -48,6 +57,7 @@ pub(in crate::control) fn evaluate(
 ) -> Comparison {
     let mut result = Comparison {
         reason: "no-evidence",
+        forecast: d.comparison.forecast,
         ..Default::default()
     };
     let [a, b, f] = *samples;
@@ -104,15 +114,20 @@ pub(in crate::control) fn evaluate(
         result.reason = "motion";
         return result;
     }
-    let hook = x - (v * TRANSFER_DELAY).round() as i32 - TRANSFER_OFFSET;
-    result.supported = physics::trajectory(v, Some(hook)).is_some();
+    let context = Continuation::new(
+        e.learned.filter(|_| d.comparison.forecast.measured),
+        true,
+        false,
+        None,
+    );
+    result.supported = context.project(v, x, context.delay).is_some();
     // Do not extrapolate a swing outside its fit. A marginal speed can
     // still have an in-support timing scenario. Require overlap with the
     // measured speed interval and the observed high-speed neighborhood.
     let dv = (e.sigma / dt).clamp(4., 32.);
     // Live-30 measured successful transfers through 1,010 px/s. This
     // extends the timing check only, never the fitted landing curve.
-    let overlap = v <= 1010. && physics::trajectory(v - dv, Some(hook)).is_some();
+    let overlap = v <= 1010. && context.at_speed(v - dv, x, v * context.delay).is_ok();
     if !result.supported && !overlap {
         result.reason = "outside-fit";
         return result;

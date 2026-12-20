@@ -5,7 +5,11 @@ through live-32. It covers **375,651 frames** at 960 × 740. Each run is
 replayed from frame zero through its final observation. The same CUDA
 detections feed fresh Phase 5, Phase 5.5 and online Phase 5.6 controllers.
 The [nineteen live-33 through live-38 CLI checks](../tests/integration/phase56.rs) add
-188,611 frames, for **63 attempts and 564,262 frames** in the routine suite.
+188,611 frames, for **63 baseline attempts and 564,262 frames**.
+The same suite now runs two separate live-39 CLI cases covering
+18,628 frames and a live-40 case covering 4,221 frames. The combined
+66 attempts contain 587,111 observations. Keep the 63-attempt baseline
+separate when reporting action changes.
 The separate [Phase 5.6 comparison](phase-5.6/workflow.md#compare-and-reproduce)
 checks the same attempts in order, including carryover and rollback.
 Keep `recordings/live-35/run-01/snapshot.json` with the logs. The
@@ -29,8 +33,8 @@ The default release suite works without a `recordings/` directory.
 | Default tests, including the fixture inventory | `cargo test --release --locked` |
 | All 44 runs for controller iteration | `cargo test --release --locked --lib control::live_runs:: -- --ignored --test-threads=10 --nocapture` |
 | One session, for example live-32 | `cargo test --release --locked --lib control::live_runs::live_32 -- --ignored --exact --nocapture` |
-| Supplementary live-33 through live-38 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
-| Routine suite with all 63 runs and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
+| Supplementary live-33 through live-40 checks | `cargo test --release --locked --test integration phase56:: -- --include-ignored` |
+| Routine suite with 66 attempts and the 300-frame archive check | `cargo test --release --locked -- --include-ignored --test-threads=10` |
 | Reproduce the three saved live-36 attempts and their model updates | `.\target\release\rush.exe replay-batch --journal recordings\live-36` |
 
 Use the all-44 command for controller development. The routine suite
@@ -153,7 +157,11 @@ each attempt's `snapshot.json` and `attempt.json`.
 | live-36 | 01–03 | 34,031 | [Unfitted healing swing](play/results.md#live-36), Rush gauge recovery, confirmed intercept, terminal shots and coin readings |
 | live-37 | 01 | 7,125 | [Closing transfer](phase-5.6/design-and-status.md#live-37-follow-up), repeated observations, healing hold, Rush entry and fall stop |
 | live-38 | 01–06 | 59,042 | [Two healing repeats](play/results.md#live-38), early projectile, four gap rescues and a shifted result digit |
-| **Routine suite and full history** | **63** | **564,262** | Fixed suite plus nineteen CLI checks. Chronological evaluation uses the same attempts. |
+| **Through live-38** | **63** | **564,262** | Fixed suite plus nineteen CLI checks |
+| [Live-39](play/results.md#live-39) | 01–02 | 18,628 | Two independent healing and landing cases against schema 6 |
+| **Through live-39** | **65** | **582,890** | Previous schema 7 comparison |
+| [Live-40](play/results.md#live-40) | 01 | 4,221 | Healing after release, laser damage and a late lamp during a blink |
+| **Through live-40** | **66** | **587,111** | All complete attempts |
 
 Keep these files and all exports under the Git-ignored `recordings/`
 directory. A fresh checkout needs the local archives to run ignored

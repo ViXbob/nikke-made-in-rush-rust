@@ -3,6 +3,7 @@
 use super::{Frame, normalize};
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Cadence {
     // Rows conditioned on a repeat, a single tick, or a longer step.
     counts: [[f64; 4]; 3],

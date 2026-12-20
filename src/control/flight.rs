@@ -1,14 +1,18 @@
 //! Flight state and action selection shared by live play and replay.
 mod continuity;
 mod grapple;
+mod shot;
+mod visibility;
+pub(crate) use shot::RecoveryTrace;
 mod healing;
 mod swing;
 
 use continuity::SwingEvidence;
 pub(super) use grapple::Pending;
 pub(super) use healing::Bridge;
+pub(super) use swing::{MAX_SWING_HOLD, RUSH_HOLD};
 
-use super::route::{project, takeoff, transfer_ready};
+use super::route::{takeoff, transfer_ready};
 use super::{Action, Decision, State, belief, planner, route};
 use crate::physics::{self, Frame};
 use crate::vision::{
@@ -19,6 +23,7 @@ use crate::vision::{
 const HEALING_TRACE_SECONDS: f64 = 0.080;
 
 /// Observations and fitted motion since one confirmed attachment.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Swing {
     // Actual confirmation can follow the first sample used by the fit.
     latched_at: f64,
@@ -40,16 +45,21 @@ pub(super) struct Swing {
     overlap: Option<Frame>,
     during_rush: bool,
     pub(super) descent: [Frame; 3],
+    sight: visibility::Sight,
 }
 
 /// Logical actions only. The live session owns keyboard dispatch.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Flight {
     // Observation times identify a flight and an owned shot across
     // visibility changes. Keep the old fitted arc during a transfer.
     pub(super) shot: Option<(f64, Option<u32>)>,
     pub(super) incoming: Option<(f64, physics::Prediction)>,
     pub(super) evidence: belief::Estimate,
+    pub(super) last_body: Option<Frame>,
+    pub(super) last_motion: Option<f64>,
+    pub(super) unseen_jump: f64,
     // Keep the reference time used to fit the swing, even when we
     // must wait another tick for a distinct confirmation measurement.
     pub(super) fit_sample: Option<Frame>,
@@ -62,6 +72,7 @@ pub(super) struct Flight {
     pub(super) swing: Option<Swing>,
     pub(super) attempted: bool,
     pub(super) healing_transfer: bool,
+    pub(super) pending: Option<shot::Progress>,
     pub(super) held: Option<(Action, f64)>,
     pub(super) released: Option<f64>,
 }
@@ -97,7 +108,11 @@ impl Flight {
                 } else if let Some(s) = self.swing.as_ref() {
                     s.hold_time(start, decision.rush)
                 } else if self.healing_transfer && !decision.frame.hook_in_range() {
+                    // Preserve the approach deadline in diagnostics. It
+                    // is separate from the hard limit for settlement.
                     0.135
+                } else if let Some(s) = self.pending {
+                    s.limit
                 } else {
                     0.260
                 }
@@ -106,9 +121,11 @@ impl Flight {
 
     pub(super) fn press(&mut self, out: Decision, action: Action, why: &'static str) -> Decision {
         self.held = Some((action, out.frame.t));
+        self.pending = shot::Progress::launch(&out, action);
         self.healing_transfer =
             action == Action::Transfer && (out.frame.face.is_none() || out.frame.feet.is_none());
         if action == Action::Jump {
+            self.unseen_jump = 0.;
             self.jump_pressed = Some(out.frame.t);
             self.gap_blink =
                 self.evidence.policy.tracking && self.evidence.blink && why == "gap-route";
@@ -131,6 +148,7 @@ impl Flight {
 
     pub(super) fn release(&mut self, out: Decision, state: State, why: &'static str) -> Decision {
         self.held = None;
+        self.pending = None;
         self.released = Some(out.frame.t);
         out.set(state, Action::Release, why)
     }
@@ -161,14 +179,20 @@ impl Flight {
             swing.observe(recent[2], out.rush)
         });
         let estimate = speed.and_then(|v| {
-            let (remaining, margin) = if let Some(s) = &self.swing {
-                let (p, margin) = s.prediction?;
-                (s.fit_time + p.seconds - now, margin)
+            let (flight, elapsed) = if let Some(s) = &self.swing {
+                let (curve, margin_s) = s.prediction?;
+                (
+                    physics::forecast::Flight { curve, margin_s },
+                    now - s.fit_time,
+                )
             } else {
-                let (duration, margin) = physics::landing(v, None)?;
-                (self.launch.unwrap_or(now) + duration - now, margin)
+                (
+                    physics::forecast::Flight::jump(v).ok()?,
+                    now - self.launch.unwrap_or(now),
+                )
             };
-            (remaining >= -margin).then(|| project(scene, v, remaining, margin))
+            let contact = flight.contact(elapsed, v)?;
+            Some(route::project_contact(scene, v, contact))
         });
         out.landing = estimate.map(|l| (l.x, l.clear));
 
@@ -186,9 +210,16 @@ impl Flight {
         let now = f.t;
         let grounded = recent.iter().all(|r| r.grounded() && r.hook.is_none());
         let speed = f.motion.speed.filter(|v| (400.0..=1150.0).contains(v));
-        if grounded && self.airborne {
+        if grounded
+            && (self.airborne
+                || (self.attempted && out.evidence.learned.is_some_and(|m| m.schema >= 8)))
+        {
             let held = self.held.is_some();
+            let recent_up = self
+                .released
+                .filter(|_| out.evidence.learned.is_some_and(|m| m.schema >= 8));
             *self = Self::default();
+            self.released = recent_up;
             if held {
                 return self.release(out, State::Running, "landed");
             }
@@ -201,7 +232,14 @@ impl Flight {
         }
         // After an occlusion a low latch can reappear at floor height over
         // a gap. Three settled hook samples restore the swing, never a hold.
-        if (self.airborne || f.support.is_none()) && self.swing.is_none() && self.attached(recent) {
+        if (self.airborne || f.support.is_none())
+            && self.swing.is_none()
+            && self.attached(recent)
+            && (out.evidence.learned.is_none_or(|m| m.schema < 8)
+                || self
+                    .held
+                    .is_some_and(|(a, _)| matches!(a, Action::Grapple | Action::Transfer)))
+        {
             self.latch(f, out.rush);
         }
 
@@ -293,7 +331,7 @@ impl Flight {
         self.airborne_action(scene, recent, out, tracked_y, new_pose, speed)
     }
 
-    fn ready(&self, now: f64) -> bool {
+    pub(super) fn ready(&self, now: f64) -> bool {
         self.released.is_none_or(|t| now - t >= 0.060)
     }
 
@@ -330,97 +368,136 @@ impl Flight {
             && (compare || out.rush || !clear)
             && !exiting_rush;
         if let Some(swing) = &self.swing {
-            let descending = swing
+            let observed_apex = swing
                 .highest
                 .is_some_and(|y| y <= 305 && tracked_y >= y + 40);
+            let released = swing.owned && self.released.is_some_and(|t| t >= swing.latched_at);
+            let descent = out
+                .evidence
+                .learned
+                .filter(|m| {
+                    m.schema >= 7
+                        && released
+                        && new_pose
+                        && !healing
+                        && !out.rush
+                        && scene.rush < 0
+                        && scene.hp > 0
+                        && out.evidence.target.is_some()
+                        && !out.evidence.ambiguous
+                        && out.evidence.target_samples >= 2
+                        && matches!(out.evidence.progress, Some(1..))
+                })
+                .and_then(|m| {
+                    physics::descent::measure(
+                        &swing.descent,
+                        m,
+                        out.evidence.spread,
+                        swing.prediction.map(|(p, _)| (p, now - swing.fit_time)),
+                    )
+                });
+            let descending = observed_apex || descent.is_some();
             if can_fire
                 && descending
                 && let Some((x, v)) = out.anchor.zip(speed)
             {
-                // Offer the measured descent before the legacy angular and
-                // height tests. An unsupported future swing is not a veto.
-                let gap = if new_pose
-                    && !healing
-                    && out.evidence.policy.intercept
-                    && swing.owned
-                    && self.released.is_some_and(|t| t >= swing.latched_at)
-                {
-                    planner::window::rescue(
-                        scene,
-                        &swing.descent,
-                        out,
-                        v,
-                        now - swing.fit_time,
-                        swing.prediction,
-                    )
-                } else {
-                    Default::default()
+                let basis = match (observed_apex, descent) {
+                    (true, _) => "observed-apex",
+                    (_, Some(p)) if p.curve => "curve-and-motion",
+                    _ => "measured-motion",
                 };
-                let aligned = transfer_ready(x, tracked_y, v)
-                    && (!healing
-                        || route::healing_descent(scene, recent, out.anchor)
-                        || (new_pose && route::healing_descent(scene, &swing.descent, out.anchor)));
-                let closing = new_pose
-                    && ((!healing && planner::closing_transfer(scene, recent, x, v))
-                        || planner::closing_transfer(scene, &swing.descent, x, v));
-                // Consider a legal immediate shot before applying the
-                // nominal range gate. Waiting may skip the entire window.
-                if new_pose && out.evidence.policy.active() {
-                    out.comparison = planner::window::evaluate(scene, &swing.descent, out, x, v);
-                }
-                let advance = out.evidence.policy.timing && out.comparison.advance;
-                out.comparison.gap = gap;
-                let choice = planner::rank::choose(
-                    scene,
+                let decision = planner::compare_shot(
                     &mut out,
                     Action::Transfer,
-                    now - swing.fit_time,
-                    planner::rank::Reference {
-                        aligned,
-                        closing,
-                        advance,
-                        marker: healing,
+                    basis,
+                    !observed_apex,
+                    |out| {
+                        // Offer the measured descent before the legacy angular and
+                        // height tests. An unsupported future swing is not a veto.
+                        let gap =
+                            if new_pose && !healing && out.evidence.policy.intercept && released {
+                                planner::window::rescue(
+                                    scene,
+                                    &swing.descent,
+                                    *out,
+                                    v,
+                                    now - swing.fit_time,
+                                    swing.prediction,
+                                )
+                            } else {
+                                Default::default()
+                            };
+                        let aligned = transfer_ready(x, tracked_y, v)
+                            && (!healing
+                                || route::healing_descent(scene, recent, out.anchor)
+                                || (new_pose
+                                    && route::healing_descent(scene, &swing.descent, out.anchor)));
+                        let closing = new_pose
+                            && ((!healing && planner::closing_transfer(scene, recent, x, v))
+                                || planner::closing_transfer(scene, &swing.descent, x, v));
+                        // Consider a legal immediate shot before applying the
+                        // nominal range gate. Waiting may skip the entire window.
+                        if new_pose && out.evidence.policy.active() {
+                            out.comparison =
+                                planner::window::evaluate(scene, &swing.descent, *out, x, v);
+                        }
+                        let advance = out.evidence.policy.timing && out.comparison.advance;
+                        out.comparison.gap = gap;
+                        let choice = planner::rank::choose(
+                            scene,
+                            out,
+                            Action::Transfer,
+                            now - swing.fit_time,
+                            planner::rank::Reference {
+                                aligned,
+                                closing,
+                                advance,
+                                marker: healing,
+                            },
+                        );
+                        let extra = matches!(
+                            choice,
+                            Some(
+                                "last-resort-transfer" | "intercept-transfer" | "marginal-transfer"
+                            )
+                        );
+                        if out
+                            .evidence
+                            .learned
+                            .is_some_and(|m| m.profile.measured.is_some())
+                        {
+                            out.comparison.gap.fire =
+                                choice.is_some() && out.comparison.rank.ranked;
+                            if out.comparison.rank.ranked {
+                                out.comparison.gap.reason = out.comparison.rank.choice;
+                            }
+                        }
+                        if extra {
+                            out.comparison.gap.selected = true;
+                            out.comparison.reason = out.comparison.gap.reason;
+                            out.comparison.advance = true;
+                            out.comparison.now.lost = 1. - gap.now.possible;
+                            out.comparison.wait.lost = 1. - gap.wait.possible;
+                            out.comparison.now.fatal = out.comparison.now.lost;
+                            out.comparison.wait.fatal = out.comparison.wait.lost;
+                            out.comparison.scenarios = 9;
+                        }
+                        let shot = choice.map(|_| Action::Transfer);
+                        if swing.prediction.is_some() && !healing {
+                            out.plan = planner::airborne(
+                                scene,
+                                *out,
+                                v,
+                                now - swing.fit_time,
+                                swing.prediction,
+                                shot,
+                                None,
+                            );
+                        }
+                        choice.filter(|_| out.plan.is_none_or(|p| p.now() == Action::Transfer))
                     },
                 );
-                let extra = matches!(
-                    choice,
-                    Some("last-resort-transfer" | "intercept-transfer" | "marginal-transfer")
-                );
-                if out
-                    .evidence
-                    .learned
-                    .is_some_and(|m| m.profile.measured.is_some())
-                {
-                    out.comparison.gap.fire = choice.is_some() && out.comparison.rank.ranked;
-                    if out.comparison.rank.ranked {
-                        out.comparison.gap.reason = out.comparison.rank.choice;
-                    }
-                }
-                if extra {
-                    out.comparison.gap.selected = true;
-                    out.comparison.reason = out.comparison.gap.reason;
-                    out.comparison.advance = true;
-                    out.comparison.now.lost = 1. - gap.now.possible;
-                    out.comparison.wait.lost = 1. - gap.wait.possible;
-                    out.comparison.now.fatal = out.comparison.now.lost;
-                    out.comparison.wait.fatal = out.comparison.wait.lost;
-                    out.comparison.scenarios = 9;
-                }
-                let shot = choice.map(|_| Action::Transfer);
-                if swing.prediction.is_some() && !healing {
-                    out.plan = planner::airborne(
-                        scene,
-                        out,
-                        v,
-                        now - swing.fit_time,
-                        swing.prediction,
-                        shot,
-                        None,
-                    );
-                }
-                if let Some(why) = choice
-                    && out.plan.is_none_or(|p| p.now() == Action::Transfer)
-                {
+                if let Some(why) = decision {
                     return self.press(out, Action::Transfer, why);
                 }
             }
@@ -435,30 +512,39 @@ impl Flight {
             );
         }
         if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
-            let choice = planner::rank::choose(
-                scene,
-                &mut out,
-                Action::Grapple,
-                elapsed,
-                planner::rank::Reference {
-                    aligned: route::grapple_ready(x, tracked_y, v, elapsed, scene.rush > 0),
-                    closing: false,
-                    advance: false,
-                    marker: f.feet.is_none(),
-                },
-            );
-            out.plan = planner::airborne(
-                scene,
-                out,
-                v,
-                elapsed,
-                None,
-                choice.map(|_| Action::Grapple),
-                None,
-            );
-            if let Some(reason) = choice
-                && out.plan.is_none_or(|p| p.now() == Action::Grapple)
-            {
+            let decision = planner::compare_shot(&mut out, Action::Grapple, "jump", false, |out| {
+                let choice = planner::rank::choose(
+                    scene,
+                    out,
+                    Action::Grapple,
+                    elapsed,
+                    planner::rank::Reference {
+                        aligned: route::grapple_ready(x, tracked_y, v, elapsed, scene.rush > 0)
+                            && (self.unseen_jump == 0.
+                                || route::grapple_ready(
+                                    x,
+                                    tracked_y,
+                                    v,
+                                    elapsed - self.unseen_jump,
+                                    scene.rush > 0,
+                                )),
+                        closing: false,
+                        advance: false,
+                        marker: f.feet.is_none(),
+                    },
+                );
+                out.plan = planner::airborne(
+                    scene,
+                    *out,
+                    v,
+                    elapsed,
+                    None,
+                    choice.map(|_| Action::Grapple),
+                    None,
+                );
+                choice.filter(|_| out.plan.is_none_or(|p| p.now() == Action::Grapple))
+            });
+            if let Some(reason) = decision {
                 return self.press(out, Action::Grapple, reason);
             }
         }

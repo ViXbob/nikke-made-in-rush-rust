@@ -1,19 +1,87 @@
 # Phase 5.6 design and implementation status
 
-**Schema 6 · offline comparison through live-38**
+**Schema 8 · offline comparison through live-40**
 
-The controller now separates repeats of a confirmed attachment from
-repeats during the first outbound grapple observation. The
-[strict comparison](workflow.md#compare-and-reproduce) covers 63
-attempts and 564,262 observations.
+The [released-flight and damage-blink changes](#live-40-follow-up)
+use the existing CUDA detector and calibration coefficients. The
+[threshold review](threshold-review.md#schema-7-follow-up) records the
+preceding changes. The original 63 attempts through live-38, the two
+live-39 cases and the newest live-40 recording total 587,111 observations.
 
 The goal remains **700,000 points**. The [verified record](../play/results.md#training-record)
-is **671,975**. [Live-38](../play/results.md#live-38) used schema 5
-and peaked at **589,825**. Phase 5 remains the default.
+is **671,975**. [Live-40](../play/results.md#live-40) used schema 7.
+Phase 5 remains the default.
 See the [full design](README.md), [offline commands](workflow.md) and
 [earlier checkpoint](#evidence-at-the-checkpoint).
 
-[Live-38](#live-38-follow-up) · [Live-37](#live-37-follow-up) · [Live-36](#live-36-follow-up) · [Earlier findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Schema 3 validation](#schema-3-validation)
+[Live-40](#live-40-follow-up) · [Live-39](#live-39-follow-up) · [Live-38](#live-38-follow-up) · [Live-37](#live-37-follow-up) · [Live-36](#live-36-follow-up) · [Earlier findings](#status-by-finding) · [Architecture](#system-design) · [Decisions](#how-a-frame-becomes-a-decision) · [Batch updates](#between-attempts) · [Schema 3 validation](#schema-3-validation)
+
+## Live-40 follow-up
+
+The original run scored 157,940. The controller released at its
+scheduled observation 4059 and discarded the swing at 4060 while the
+crosses were still visible. A linear extrapolation from two rising shoe
+positions overshot the apex. Waiting for a forward chandelier before
+accepting evidence also excluded the frame just before it entered view.
+
+[Schema 8](../../src/control/flight/visibility.rs) follows the measured
+healing marker across key-up using the current swing and the calibrated
+timing interval. The original swing, the last distinct marker and
+whether Space is held all have separate clocks. An unavailable pose can
+end an unsupported hold without discarding the cooldown or replenishing
+a spent attempt. A prediction alone permits waiting only. Actual
+descending measurements on a current lamp enter the normal planner.
+
+| Recording | Decision in replay |
+| --- | --- |
+| [4059–4065](../../recordings/live-40/analysis/run-01/review-3980.csv) | Release as scheduled. Preserve the swing across the apex while waiting for the next measured lamp. The repeated marker at 4064 supplies no new motion. |
+| [4076](../../recordings/phase56/fix40/live40-diag.csv) | Propose a transfer with the marker at Y 378 and lamp at X 603 above the laser. No response to this new shot exists in the archive, so release safely at 4080. |
+| [4181–4194](../../recordings/live-40/analysis/run-01/frame-4194.png) | Track the moving lip during the damage blink. The first chandelier appears at 4189. Two matching observations support jumping at 4190. Release the tap at 4194 without assuming takeoff. |
+
+The two changes are tested independently. A second replay retains the
+original schema 7 decisions through 4176 and then checks the new blink
+logic on that state. No recorded key transitions are used as policy
+inputs. The timeline after 4076 is evidence about controller behavior
+on historical images. An alternate catch, landing or score remains
+unverified. See the [offline evaluation](../../recordings/phase56/fix40/report.md).
+
+Across 4,312 paired release windows, hiding the body for three
+observations reduced losses of swing identity from 4,103 to 438.
+In the unmodified 66 attempts, the changed controls were the two
+live-40 opportunities, another late-lamp jump at live-28 run 2 frame
+3761 and a one-frame delay at live-33 run 2 frame 1114. The preceding
+key-up in that last replay was only 59.284 ms earlier. Honoring the
+60 ms spacing moved the tap to 1115. No earlier confirmed catch or
+stationary stop was lost.
+
+## Live-39 follow-up
+
+Each press creates one [pending trajectory](../../src/control/flight/shot.rs).
+The controller updates it before branching on pose visibility. It tracks
+the original action, clock and lamp plus the last distinct hook and
+lamp pair. An outbound hook can cross the lamp row while still moving
+toward its target. An occluded or repeated observation consumes time
+without supplying a motion sample. A measured triple on a consistent
+moving lamp is required for a new latch. A rejected pending shot cannot
+fall through to the old height-only recovery.
+
+| Original event | Schema 7 replay |
+| --- | --- |
+| Run 1, transfer at 5989 with only two markers by 5990 | Retains the measured projectile and confirms at 5996. Rush appears at 5998. The observed wipe ends the hold at 6005. |
+| Run 2, confirmed swing and first marker at 2358 | The prior ascent and fitted curve support continuity. Both projected landing spans are clear on the measured floor. The key goes up at the original time as a planned release and the recorded landing at 2390 is preserved. |
+| Run 2, grapple at 5801 | Holds at 5804 despite the missing pose. The hook is still moving right and upward. It settles at 5806 and confirms at 5808. With no support remaining on the old trajectory it releases at 5826. |
+
+The original key-ups at 5990 and 5804 remain the first input differences
+for their respective runs. The later confirmations describe how the
+controller interprets the same historical pixels. A different landing,
+survival time or score requires new gameplay.
+
+The [reviewed labels](../../recordings/phase56/fit40/review.md)
+trace every delayed high-hook sample to the first measured projectile.
+The median transfer response stayed at 23.805 ms. Its p99 changed
+from 59.008 ms to 38.495 ms measured from dispatch. Decision bounds
+use observation-to-observation timing instead. The [workflow](workflow.md#schema-7-calibration-and-sensitivity)
+describes both clocks and the masked-pose study.
 
 ## Live-38 follow-up
 

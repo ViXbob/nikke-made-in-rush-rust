@@ -6,6 +6,7 @@ use crate::vision::{
 };
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Gauge {
     rush: Option<i32>,
     entering: bool,
@@ -13,6 +14,7 @@ pub(crate) struct Gauge {
     previous: Option<Reading>,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Reading {
     hp: i32,
     metres: i32,

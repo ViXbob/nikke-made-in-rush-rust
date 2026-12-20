@@ -116,6 +116,7 @@ impl Axis {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Belief {
     attachment: attachment::Attachment,
     objects: Objects,
@@ -290,7 +291,35 @@ impl Belief {
         };
         let p = m.profile;
         let ticks = (f64::from(x - physics::ROOT_X) - p.launch_dx) / p.hook_dx;
-        let vertical_error = f64::from(y - face) - p.launch_dy + ticks * p.hook_dy;
+        let recovery = p.recovery.filter(|_| m.schema >= 7);
+        // Horizontal motion is quantized in game ticks. Within the
+        // measured x residual, a one-pixel change in the center should
+        // not manufacture a fractional tick of vertical travel.
+        let ticks = if recovery.is_some()
+            && ((ticks - ticks.round()) * p.hook_dx).abs() <= p.scroll_error
+        {
+            ticks.round()
+        } else {
+            ticks
+        };
+        let rise = recovery
+            .filter(|_| action == Action::Grapple)
+            .map_or(p.hook_dy, |r| r.initial_rise);
+        let first_limit = recovery.map_or(0.100, |r| {
+            ((r.first_us[usize::from(action == Action::Transfer)] + f64::from(m.interval_us))
+                * 1e-6)
+                .min(0.135)
+        });
+        let vertical_error = f64::from(y - face) - p.launch_dy + ticks * rise;
+        // Each measured hook center is rounded to a pixel. Propagate the
+        // half-pixel x and y intervals through the off-grid rise estimate.
+        let off_grid = recovery.is_some() && ticks != ticks.round();
+        let quantization = if off_grid {
+            // Two vertical centers (face and hook) and one horizontal center.
+            1. + 0.5 * rise / p.hook_dx
+        } else {
+            0.
+        };
         // The transfer fit describes a shallower throw than the initial
         // grapple. Pool the latter's angle uncertainty at launch scale.
         let step_error = if action == Action::Grapple {
@@ -305,12 +334,14 @@ impl Belief {
                 .shot
                 .is_none_or(|(at, id)| at == start && id.is_some() && id == flight.evidence.target)
             && launch.anchor.is_none_or(|before| lamp <= before)
-            && (0.0..=0.100).contains(&age)
+            && (0.0..=first_limit).contains(&age)
             && (physics::ROOT_X..lamp).contains(&x)
             && y < face
             && ticks >= -p.launch_spread / p.hook_dx
             && ticks <= age * 60. + 1.
-            && vertical_error.abs() <= p.launch_spread + ticks.max(0.) * step_error
+            // Travel residuals were measured on whole game steps. A
+            // fractional first sighting still has one step of uncertainty.
+            && vertical_error.abs() <= p.launch_spread + (if off_grid {ticks.ceil()}else{ticks}).max(0.) * step_error + quantization
     }
 
     fn observe_hook(
@@ -330,6 +361,15 @@ impl Belief {
             .learned
             .filter(|p| p.profile.motion.is_some());
         let modern = tracked.filter(|m| m.schema >= 6);
+        let recovery = modern.and_then(|m| m.profile.recovery.map(|r| (m, r)));
+        let index = usize::from(matches!(shot, Some((Action::Transfer, _))));
+        let ascent = recovery.map_or(0.100, |(m, r)| {
+            ((r.settling_us[index] + f64::from(m.interval_us)) * 1e-6).min(0.135)
+        });
+        let interval = recovery.map_or(0.055, |(m, r)| {
+            ((r.progress_us[index] + f64::from(m.repeat_us)) * 1e-6)
+                .min(super::STALE_US as f64 * 1e-6)
+        });
         // A planning-only mark has zero quality. The live observer sees
         // raw scenes, but replay callers must not inject a predicted
         // lamp or hook into the measured contact sequence either.
@@ -357,8 +397,8 @@ impl Belief {
             tracked.is_some()
                 && shot.is_some_and(|(_, t)| a.t >= t)
                 && f.t > a.t
-                && f.t - a.t <= 0.055
-                && age.is_some_and(|v| v <= 0.100)
+                && f.t - a.t <= interval
+                && age.is_some_and(|v| v <= ascent)
         });
         let partial = (prior.hook.is_none() || prior.anchor.is_none()) && previous.is_some();
         let last = previous
@@ -400,8 +440,8 @@ impl Belief {
             let contact = y.abs_diff(288) <= row_slack;
             if let Some((u, v)) = last.hook {
                 let elapsed = f.t - last.t;
-                rising = age.is_some_and(|a| a <= 0.100)
-                    && elapsed <= 0.055
+                rising = age.is_some_and(|a| a <= ascent)
+                    && elapsed <= interval
                     && (1..=80).contains(&(x - u))
                     && (1..=55).contains(&(v - y))
                     && f.anchor.is_some_and(|lamp| x < lamp)
@@ -430,13 +470,16 @@ impl Belief {
                     let shift = f64::from(before - lamp);
                     let ticks = (shift * 60. / speed).round().max(1.);
                     let dx = (f64::from(x - u) - p.hook_dx * ticks).abs();
-                    let dy = (f64::from(v - y) - p.hook_dy * ticks).abs();
+                    let grapple = recovery.filter(|_| index == 0).map(|(_, r)| r);
+                    let dy = (f64::from(v - y)
+                        - grapple.map_or(p.hook_dy, |r| r.initial_rise) * ticks)
+                        .abs();
                     let consistent = (shift - speed * ticks / 60.).abs()
                         <= p.scroll_error * ticks.sqrt() + m.noise;
                     cost = (dx + dy).round() as i32;
                     let rise_error =
                         if modern.is_some() && matches!(shot, Some((Action::Grapple, _))) {
-                            p.launch_spread
+                            grapple.map_or(p.launch_spread, |r| r.rise_error)
                         } else {
                             fit.outward_error[1]
                         };
@@ -444,7 +487,7 @@ impl Belief {
                         && dx <= fit.outward_error[0] * ticks + p.scroll_error
                         && dy <= rise_error * ticks;
                     rising = plausible
-                        && age.is_some_and(|age| age <= 0.100)
+                        && age.is_some_and(|age| age <= ascent)
                         && x > u
                         && y < v
                         && x < lamp
@@ -458,7 +501,7 @@ impl Belief {
                 let repeated = !partial
                     && (x, y) == (u, v)
                     && self.hook == Hook::Flying
-                    && age.is_some_and(|a| a <= 0.100)
+                    && age.is_some_and(|a| a <= ascent)
                     && elapsed <= 0.05
                     && f.anchor == last.anchor
                     && f.healing_y == last.healing_y;
@@ -478,18 +521,21 @@ impl Belief {
                     // A measured ascending leg with a briefly obscured lamp
                     // can be retained for association only. Do not label it
                     // a projectile advance or use it to confirm contact.
+                    let (rise, spread) = recovery.filter(|_| index == 0).map_or(
+                        (p.hook_dy, p.measured.map_or(0., |fit| fit.outward_error[1])),
+                        |(_, r)| (r.initial_rise, r.rise_error),
+                    );
                     let partial_leg = f.anchor.is_none()
                         && scene.find(ANCHOR).is_none()
                         && !partial
                         && same
                         && last.anchor.is_some_and(|l| x < l)
                         && self.hook == Hook::Flying
-                        && age.is_some_and(|a| a <= 0.100)
+                        && age.is_some_and(|a| a <= ascent)
                         && elapsed > 0.
-                        && elapsed <= 0.055
+                        && elapsed <= interval
                         && (f64::from(x - u) - p.hook_dx).abs() <= p.scroll_error
-                        && (f64::from(v - y) - p.hook_dy).abs()
-                            <= p.measured.map_or(0., |fit| fit.outward_error[1]);
+                        && (f64::from(v - y) - rise).abs() <= spread;
                     if !contact && !coherent && !duplicate && !partial_leg {
                         continue;
                     }
@@ -603,7 +649,8 @@ impl Belief {
                     } else {
                         Hook::Flying
                     };
-            } else if modern.is_none() && f.t - last.t <= 0.050 && age.is_some_and(|a| a <= 0.100) {
+            } else if modern.is_none() && f.t - last.t <= 0.050 && age.is_some_and(|a| a <= ascent)
+            {
                 projectile = self.hook == Hook::Flying;
             }
         } else {
@@ -801,6 +848,7 @@ impl Belief {
                 .swing
                 .as_ref()
                 .and_then(|s| s.prediction.map(|(p, _)| (s.fit_time, p)));
+            self.attachment.recovery = flight.evidence.learned.and_then(|m| m.profile.recovery);
             self.attachment.contact_bounds = flight.evidence.learned.and_then(|m| {
                 m.profile.measured.map(|_| {
                     (

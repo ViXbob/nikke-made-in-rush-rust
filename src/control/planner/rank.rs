@@ -192,7 +192,7 @@ pub(in crate::control) fn choose(
     // Convert horizontal uncertainty to a fraction of a relative
     // projectile step. Coverage differences smaller than the fraction
     // of the launch interval we cannot resolve remain ties.
-    let uncertainty = (m.noise + d.evidence.sigma) / (p.hook_dx + m.speed * TICK);
+    let uncertainty = (m.noise + d.evidence.sigma + g.descent_error) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
     let preferred = if m.schema >= 3 {
         super::first::shot(d, &mut rank, action, coast, elapsed, m)

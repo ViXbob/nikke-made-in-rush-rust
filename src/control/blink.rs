@@ -5,13 +5,164 @@ use crate::physics::{self, INPUT_DELAY, ROOT_X};
 use crate::vision::{Scene, kind::*};
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct RunUp {
     // Last grounded approach, measured hazard position and optional gap lamp.
     approach: Option<(f64, i32, Option<u32>)>,
     jumped: Option<f64>,
+    edge: Option<Edge>,
+}
+
+// A gap can enter the playfield before the chandelier does. Keep the
+// measured floor boundary separately from the eventual firing target.
+#[derive(Clone, Copy)]
+struct Edge {
+    grounded: f64,
+    observed: f64,
+    lip: i32,
+    lamp: Option<(u32, i32)>,
 }
 
 impl RunUp {
+    fn lip(scene: &Scene, d: &Decision) -> Option<i32> {
+        let f = d.frame;
+        let (left, right) = f.support?;
+        if !d.evidence.learned.is_some_and(|m| m.schema >= 8)
+            || !d.evidence.policy.tracking
+            || !d.evidence.blink
+            || !f.active
+            || scene.hp <= 0
+            || scene.rush >= 0
+            || left > 220
+            || right <= ROOT_X
+            || scene
+                .objects()
+                .iter()
+                .any(|m| matches!(m.kind, LASER | OBSTACLE | HEALING | HOOK))
+        {
+            return None;
+        }
+        let g = scene.find(GAP)?;
+        (g.quality > 0
+            && g.left.abs_diff(right) <= 5
+            && g.right >= 746
+            && g.left > ROOT_X
+            && scene
+                .objects()
+                .iter()
+                .any(|m| m.kind == FLOOR && m.quality > 0 && m.left == left && m.right == right))
+        .then_some(g.left)
+    }
+
+    // A confirmed ground observation supplies the only start time.
+    // Advancing terrain keeps an approach observable but cannot renew
+    // that time, establish a takeoff, or authorize a jump without a lamp.
+    fn late_lamp(
+        &mut self,
+        scene: &Scene,
+        mut d: Decision,
+        flight: &mut Flight,
+    ) -> Option<Decision> {
+        let f = d.frame;
+        if f.grounded() {
+            return None;
+        }
+        let mut edge = self.edge.take()?;
+        let m = d.evidence.learned?;
+        let age = f.t - edge.grounded;
+        let elapsed = f.t - edge.observed;
+        if !(0.0..=0.220).contains(&age)
+            || elapsed <= 0.
+            || elapsed * 1e6 > super::STALE_US as f64
+            || flight.airborne
+            || flight.held.is_some()
+            || flight.launch.is_some()
+            || !flight.ready(f.t)
+            || f.face.is_some()
+            || f.feet.is_some()
+            || d.evidence.modes[0] < 0.9
+            || d.evidence.ambiguous
+        {
+            return None;
+        }
+        let x = Self::lip(scene, &d)?;
+        let speed = f.motion.speed?;
+        let (duration, margin) = physics::landing(speed, None)?;
+        let step = f.motion.step?;
+        let advance = edge.lip - x;
+        if step < 0
+            || advance < 0
+            || advance.abs_diff(step) > 4
+            || f64::from(advance) > speed * (elapsed + 1. / 60.) + 4.
+        {
+            return None;
+        }
+        let mut lamps = scene.objects().iter().filter(|m| m.kind == ANCHOR);
+        let lamp = if let Some(mark) = lamps.next() {
+            let (u, y) = mark.center();
+            if mark.quality <= 0
+                || lamps.next().is_some()
+                || y.abs_diff(287) > 5
+                || u <= x
+                || u >= scene.find(GAP)?.right
+                || d.anchor != Some(u)
+                || f.anchor != Some(u)
+            {
+                return None;
+            }
+            Some((d.evidence.target?, u))
+        } else if d.anchor.is_none() && d.evidence.target.is_none() {
+            None
+        } else {
+            return None;
+        };
+        if step == 0 {
+            if x != edge.lip || lamp != edge.lamp {
+                return None;
+            }
+        } else {
+            if advance <= 0 || !d.evidence.progress.is_some_and(|n| n > 0) {
+                return None;
+            }
+            if let Some((known, previous)) = edge.lamp {
+                let (id, now) = lamp?;
+                if id != known
+                    || previous <= now
+                    || (previous - now).abs_diff(advance) > 4
+                    || (previous - now).abs_diff(step) > 4
+                    || !m.same_lamp
+                {
+                    return None;
+                }
+                // Both the measured floor and the gap must still leave
+                // enough room for the calibrated input-to-takeoff delay.
+                let lead = f64::from(x.min(f.support?.1) - ROOT_X) / speed;
+                if d.evidence.target_samples >= 2
+                    && lead > INPUT_DELAY
+                    && f64::from(now) - speed * 0.197 >= 397.
+                {
+                    let landing = route::project(scene, speed, duration, margin);
+                    d.landing = Some((landing.x, landing.clear));
+                    d.plan = planner::ground(scene, d, speed);
+                    let prior = d
+                        .plan
+                        .map_or(lead <= INPUT_DELAY + 2. / 60., |p| p.now() == Action::Jump);
+                    if route::takeoff(scene, speed, Some(landing), d.anchor, false)
+                        == Some("gap-route")
+                        && planner::jump(scene, &mut d, prior)
+                    {
+                        return Some(flight.press(d, Action::Jump, "gap-route"));
+                    }
+                }
+            }
+            edge.lip = x;
+            edge.lamp = lamp;
+            edge.observed = f.t;
+        }
+        self.edge = Some(edge);
+        Some(d.set(State::Running, Action::Wait, "track-gap"))
+    }
+
     fn hazard(scene: &Scene, d: Decision) -> Option<(i32, Option<u32>)> {
         let f = d.frame;
         let (left, right) = f.support?;
@@ -51,6 +202,28 @@ impl RunUp {
     }
 
     pub fn observe(&mut self, scene: &Scene, d: Decision) {
+        if d.reason != "track-gap" {
+            self.edge = if d.state == State::Running
+                && d.action == Action::Wait
+                && d.frame.grounded()
+                && d.anchor.is_none()
+                && scene.find(ANCHOR).is_none()
+                && let Some(lip) = Self::lip(scene, &d)
+            {
+                match d.frame.motion.step {
+                    Some(0) => self.edge.filter(|old| old.lip == lip && old.lamp.is_none()),
+                    Some(1..) => Some(Edge {
+                        grounded: d.frame.t,
+                        observed: d.frame.t,
+                        lip,
+                        lamp: None,
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        }
         if (d.state == State::Suspended && d.reason != "lost-player")
             || d.state == State::GameOver
             || !d.evidence.blink
@@ -89,6 +262,9 @@ impl RunUp {
         flight: &mut Flight,
     ) -> Option<Decision> {
         let f = d.frame;
+        if let Some(next) = self.late_lamp(scene, d, flight) {
+            return Some(next);
+        }
         if let Some(t) = self.jumped {
             // Do not jump the same table again when the pose returns.
             if f.t - t >= 0.35
@@ -182,6 +358,10 @@ impl RunUp {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/control/blink.rs"]
+mod tests;
 
 impl Flight {
     // A gap takeoff can have just two visible faces before

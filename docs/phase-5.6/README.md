@@ -1,7 +1,7 @@
 # Phase 5.6 · Data-driven calibration and learning across attempts
 
 **Start with the [detailed design and implementation status](design-and-status.md)**
-for the schema 6 [healing and result fixes](design-and-status.md#live-38-follow-up), earlier fixes and the
+for the schema 8 [flight and blink changes](design-and-status.md#live-40-follow-up), earlier fixes and the
 [outcomes requiring new evidence](design-and-status.md#what-still-requires-new-evidence).
 This document retains the long-term specification and acceptance cases.
 

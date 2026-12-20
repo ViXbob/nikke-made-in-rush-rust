@@ -272,7 +272,8 @@ attempts in one authorized batch. Every attempt starts with a fresh
 controller and input gate. The [shot comparison](play/controller.md#phase-56-shot-decisions)
 can advance or defer a transfer over a gap or exposed laser.
 
-Keep the [44 fixed runs](FIXTURES.md) and nineteen supplementary CLI checks.
+Keep the [44 fixed runs](FIXTURES.md) and nineteen supplementary CLI checks through live-38.
+Check both live-39 attempts and the live-40 attempt separately.
 Evaluate newer complete sessions separately. The [live-35 checkpoint](play/results.md#phase-56-training-results)
 demonstrated a motion update and exact replay across three attempts.
 The [healing regression](play/results.md#live-35-healing-release) now

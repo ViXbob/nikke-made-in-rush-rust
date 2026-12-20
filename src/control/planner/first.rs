@@ -318,7 +318,13 @@ pub(super) fn shot(
             d.landing
                 .map(|(u, _)| f64::from(u - ROOT_X) / m.speed + p.swing_error)
         } else {
-            Some(p.jump_duration + p.jump_error - elapsed)
+            if m.schema >= 7 {
+                physics::forecast::Flight::jump(m.speed)
+                    .ok()
+                    .map(|fit| fit.curve.seconds + fit.margin_s - elapsed)
+            } else {
+                Some(p.jump_duration + p.jump_error - elapsed)
+            }
         };
         let Some(left) = remaining.filter(|t| t.is_finite() && *t > 0.) else {
             return rank.compare(action, m, [Risk::unknown(), Risk::unknown(), base]);

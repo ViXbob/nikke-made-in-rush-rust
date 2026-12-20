@@ -36,6 +36,7 @@ struct Prior {
     prediction: [f64; 4],
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Online {
     pub(super) base: Arc<ModelSnapshot>,
     adapt: bool,
@@ -156,7 +157,11 @@ impl Online {
         let support = &self.base.support;
         let same_lamp = self.lamp.zip(f.anchor).is_some_and(|((t, x), u)| {
             let elapsed = f.t - t;
-            elapsed > 0. && x > u && (f64::from(x - u) - elapsed * v).abs() <= p.hook_width / 2.
+            elapsed > 0.
+                && x > u
+                && (f64::from(x - u) - elapsed * v).abs()
+                    <= p.recovery
+                        .map_or(p.hook_width / 2., |r| r.lamp_error + self.noise)
         });
         if self.lamp.map(|p| p.1) != f.anchor {
             self.lamp = f.anchor.map(|x| (f.t, x));

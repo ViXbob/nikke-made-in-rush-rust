@@ -42,9 +42,11 @@ press and about 372 pixels of travel.
 
 The [live fixture suite](docs/FIXTURES.md) checks **44 fixed runs** from
 live-23 through live-32 and **nineteen supplementary runs** from live-33 through live-38.
-That covers 564,262 frames with original focus flags. The separate
+These 63 baseline attempts contain 564,262 frames. Two live-39
+checks add 18,628 frames and the live-40 check adds 4,221.
+Each uses its original focus flags. The separate
 [full-history comparison](docs/phase-5.6/workflow.md#compare-and-reproduce)
-also checks model updates and protected actions across all 63 runs. All checks run offline.
+also checks model updates and protected actions across all 66 runs. All checks run offline.
 Run the default tests without recordings. Use the second command when
 the local archives are available.
 

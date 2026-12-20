@@ -322,3 +322,147 @@ fn predictive_shots_require_a_moving_lamp_descent_and_hazard() {
     bad[1].face = Some((287, 392));
     assert!(!closing_transfer(&gap, &bad, 619, 828.));
 }
+
+#[test]
+fn planned_and_actual_fast_flights_share_the_fixed_release_and_can_abstain() {
+    use crate::{
+        control::learning::Online,
+        model::{Mode, ModelSnapshot},
+    };
+    let base = std::sync::Arc::new(ModelSnapshot::builtin().unwrap());
+    let fit = base.physics.motion.unwrap().swing.unwrap();
+    let mut online = Online::new(base, Mode::Frozen);
+    let mut m = online.observe(Frame::default(), &Default::default(), false);
+    m.speed = fit.max_speed;
+    let future = Continuation::new(Some(m), true, false, Some(0.1));
+    let travel = m.speed * future.delay;
+    let lamp = 410 + travel.round() as i32 + future.offset;
+    let (p, _) = future.project(m.speed, lamp, future.delay).unwrap();
+    assert!(p.fast());
+    assert_eq!(release_after(p, future.delay), physics::fast::HOLD);
+    assert!(future.project(m.speed + 1., lamp, future.delay).is_none());
+    assert!(
+        Continuation::new(Some(m), true, true, Some(0.1))
+            .project(m.speed, lamp, 0.1)
+            .is_none()
+    );
+    assert!(
+        Continuation::new(Some(m), true, false, Some(0.2))
+            .project(m.speed, lamp, 0.2)
+            .is_none()
+    );
+    let mut d = observe(&Scene::fixture(&[]));
+    d.anchor = Some(lamp);
+    d.evidence.learned = Some(m);
+    for new in [false, true] {
+        let decision = compare_shot(&mut d, Action::Transfer, "measured-motion", new, |d| {
+            (!d.comparison.forecast.measured).then_some("next-chandelier")
+        });
+        assert_eq!(decision.is_some(), !new);
+        assert_eq!(d.comparison.forecast.alternative, Some(Action::Wait));
+    }
+}
+
+#[test]
+fn an_unsampled_apex_cannot_erase_a_measured_departure_or_invent_one() {
+    use crate::{
+        control::{Policy, flight::Flight, learning::Online},
+        model::{Mode, ModelSnapshot},
+    };
+    let lamp = mark(ANCHOR, 600, 287);
+    let scene = Scene::fixture(&[span(GAP, 210, 750), lamp]);
+    let model = std::sync::Arc::new(ModelSnapshot::builtin().unwrap());
+    let mut online = Online::new(model, Mode::Frozen);
+    for apex in [304, 305, 306, 307] {
+        for jitter in [-0.001, 0., 0.001] {
+            for case in [
+                "ordinary",
+                "duplicate",
+                "receding",
+                "used",
+                "cooldown",
+                "no lamp",
+            ] {
+                let pose = |t, x, y| {
+                    let mut f = Frame {
+                        active: true,
+                        t,
+                        anchor: Some(x),
+                        face: Some((305, y)),
+                        feet: Some((301, y + 40)),
+                        ..Default::default()
+                    };
+                    f.motion.speed = Some(780.);
+                    f.motion.step = Some(13);
+                    f
+                };
+                let mut q = [
+                    pose(1., 626, 350),
+                    pose(1.017, 613, 368),
+                    pose(1.033 + jitter, 600, 385),
+                ];
+                let mut f = Flight {
+                    held: Some((Action::Grapple, 0.)),
+                    ..Default::default()
+                };
+                f.latch(
+                    Frame {
+                        t: 0.22,
+                        hook: Some((430, 288)),
+                        ..q[0]
+                    },
+                    false,
+                );
+                f.held = None;
+                f.released = Some(0.7);
+                if case == "used" {
+                    f.attempted = true;
+                }
+                if case == "cooldown" {
+                    f.released = Some(1.);
+                }
+                if case == "receding" {
+                    q[1].anchor = Some(590);
+                }
+                if case == "duplicate" {
+                    q[2] = Frame { t: q[2].t, ..q[1] };
+                }
+                if case == "no lamp" {
+                    q[2].anchor = None;
+                }
+                let s = f.swing.as_mut().unwrap();
+                s.highest = Some(apex);
+                s.descent = [Frame::default(), q[0], q[1]];
+                let mut d = observe(&scene);
+                d.anchor = q[2].anchor;
+                d.frame = q[2];
+                d.evidence.policy = Policy::predictive(true);
+                d.evidence.progress = Some(if case == "duplicate" { 0 } else { 1 });
+                d.evidence.target = Some(1);
+                d.evidence.target_samples = 3;
+                d.evidence.modes = [0., 0., 0., 1.];
+                d.evidence.spread = 3.;
+                d.evidence.age = 0.;
+                d.evidence.ambiguous = false;
+                d.evidence.learned = Some(online.observe(q[2], &d.evidence, false));
+                f.evidence = d.evidence;
+                let ans = f.update(&scene, &q, d, 385);
+                if case == "ordinary" {
+                    assert!(ans.comparison.rank.evaluated, "{apex} {jitter} {ans:?}");
+                    assert!(ans.comparison.forecast.alternative.is_some());
+                    assert_eq!(
+                        ans.comparison.forecast.descent,
+                        if apex <= 305 {
+                            "observed-apex"
+                        } else {
+                            "curve-and-motion"
+                        }
+                    );
+                } else if apex > 305 {
+                    assert!(!ans.action.press(), "{case} {ans:?}");
+                    assert!(!ans.comparison.rank.evaluated);
+                }
+            }
+        }
+    }
+}

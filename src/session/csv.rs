@@ -67,7 +67,7 @@ pub(super) const DIAGNOSTICS: &str = concat!(
     "frame,capture_us,observed_us,capture_age_us,detect_sync_us,policy_us,gate_us,action,reason,old_action,old_reason,deadline_us,",
     "progress,p_repeat,p_one,p_two,p_many,scroll_sigma,ground,jump,swing,released,descending,estimated_feet,age_ms,spread,",
     "hook,latch,edge_exit,hp_lower,blink,matched,missing,lamp_id,ambiguous,projectile,choice,scenarios,supported,advance,",
-    "now_risk,wait_risk,now_loss,wait_loss,now_value,wait_value"
+    "now_risk,wait_risk,now_loss,wait_loss,now_value,wait_value,recovery,shot_age_us,support_age_us,remaining_us,descent_evidence,continuation_support,forecast_choice"
 );
 
 pub(super) fn write_diagnostics(
@@ -120,7 +120,7 @@ pub(super) fn write_diagnostics(
         e.projectile
     )?;
     let c = d.comparison;
-    writeln!(
+    write!(
         out,
         "{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.4},{:.4}",
         c.reason,
@@ -134,6 +134,23 @@ pub(super) fn write_diagnostics(
         c.now.value,
         c.wait.value
     )?;
+    let r = d.recovery;
+    let us = |s: Option<f64>| num(s.map(|t| (t * 1e6).round() as i64));
+    let forecast = c.forecast;
+    write!(
+        out,
+        ",{},{},{},{},{},{},",
+        r.reason,
+        us(r.age),
+        us(r.support_age),
+        us(r.remaining),
+        forecast.descent,
+        forecast.support
+    )?;
+    if let Some(a) = forecast.alternative {
+        write!(out, "{a:?}")?;
+    }
+    writeln!(out)?;
     Ok(())
 }
 

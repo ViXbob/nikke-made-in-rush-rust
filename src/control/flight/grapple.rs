@@ -302,6 +302,9 @@ impl Flight {
             return None;
         }
         let attached = self.attached(recent);
+        if self.tracks_shot() {
+            return self.measured_pending(attached);
+        }
         if action == Action::Grapple && !attached && self.pending_grapple(scene, recent, held) {
             return Some(Pending::Hold("pending-grapple"));
         }

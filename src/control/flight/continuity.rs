@@ -21,6 +21,7 @@ pub(super) enum SwingEvidence {
     MarkerExpired,
     Apex,
     Marker,
+    FirstMarker,
     Grace,
     Height(i32),
     Bridge,
@@ -388,6 +389,49 @@ impl Swing {
         true
     }
 
+    // A heal may begin after a witnessed exit. Register the first
+    // marker against the last two real poses and their fitted travel.
+    // Neither a particular apex height nor the floor determines whether
+    // the attachment is still plausible.
+    fn first_marker(&self, d: &Decision, recent: &[Frame; 3]) -> Option<SwingEvidence> {
+        let m = d.evidence.learned?;
+        let p = m.profile.recovery?;
+        let (curve, _) = self.prediction?;
+        let [a, b, f] = *recent;
+        let e = d.evidence.support;
+        if !self.owned
+            || self.during_rush
+            || d.rush
+            || !d.evidence.recent_heal
+            || e.hook != Visibility::Exited
+            || !e.distinct
+            || f.hook.is_some()
+            || a.t < self.latched_at
+            || !within_observation(b.t, f.t, m)
+            || !within_observation(a.t, b.t, m)
+            || b.healing_y.is_some()
+            || a.face?.1 <= b.face?.1
+            || a.feet.is_none()
+            || b.grounded()
+            || f.t - self.fit_time >= curve.seconds
+            || self.marker_support.is_some()
+            || !d.evidence.progress.is_some_and(|n| n > 0)
+        {
+            return None;
+        }
+        let shoe = f64::from(b.feet?.1);
+        let delta = curve.feet_y(f.t - self.fit_time) - curve.feet_y(b.t - self.fit_time);
+        let measured = f64::from(f.healing_y?) + p.cross_offset[0];
+        if delta > 0.
+            || (measured - shoe - delta).abs() > p.cross_spread[0]
+            || (measured - curve.feet_y(f.t - self.fit_time)).abs()
+                > p.cross_spread[0] + m.profile.cross_spread
+        {
+            return None;
+        }
+        Some(SwingEvidence::FirstMarker)
+    }
+
     fn marker_evidence(
         &self,
         scene: &Scene,
@@ -403,6 +447,9 @@ impl Swing {
         if self.prediction.is_none()
             && let Some(signal) = self.rise_evidence(&d, recent[1])
         {
+            return Some(signal);
+        }
+        if let Some(signal) = self.first_marker(&d, recent) {
             return Some(signal);
         }
         // Compatibility fallback without paired measurements. A gap to
@@ -447,6 +494,27 @@ impl Swing {
             return Some(SwingEvidence::Marker);
         }
         let last = self.marker_support?;
+        // Between the first marker and a complete three-sample trace,
+        // require fresh observed movement compatible with the fitted rise.
+        if let Some(m) = d.evidence.learned
+            && let Some(r) = m.profile.recovery
+            && let Some((curve, _)) = self.prediction
+            && within_observation(last, f.t, m)
+            && e.distinct
+            && let Some(((t, a), b)) = e.previous_cross.zip(f.healing_y)
+            && t == last
+            && e.height_error.is_none()
+            && a > b
+            && f.hook.is_none()
+        {
+            let travel = curve.feet_y(last - self.fit_time) - curve.feet_y(f.t - self.fit_time);
+            if travel >= 0.
+                && (f64::from(a - b) - travel).abs() <= r.cross_spread[0]
+                && f64::from(a - b) <= r.cross_speed[0] * (f.t - last + 1. / 60.)
+            {
+                return Some(SwingEvidence::Marker);
+            }
+        }
         let age = f.t - last;
         Some(
             if !e.distinct
@@ -494,6 +562,38 @@ impl Flight {
     ) -> Option<Decision> {
         if self.held.is_some() {
             return None;
+        }
+        if self.tracking_marker() {
+            return self.coast_measured(scene, recent, d);
+        }
+        // A deliberate floor release at the first marker need not erase
+        // an already verified flight. This path can only coast. Never
+        // renew the release deadline or the clock of a repeated marker.
+        if let Some(m) = d.evidence.learned
+            && let Some(r) = m.profile.recovery
+            && !self.attempted
+            && scene.hp > 0
+            && scene.rush < 0
+            && d.frame.hook.is_none()
+            && let Some(s) = self.swing.as_mut()
+            && s.owned
+            && s.following_heal
+            && let (Some(up), Some(last)) = (self.released, s.marker_support)
+            && last >= up
+            && s.release_by.is_some_and(|t| d.frame.t < t)
+            && let (Some(y), Some(z)) = (recent[1].healing_y, d.frame.healing_y)
+            && within_observation(last, d.frame.t, m)
+            && (if y == z {
+                m.recent(d.frame.t - last)
+            } else {
+                f64::from(z.abs_diff(y))
+                    <= r.cross_speed[usize::from(z > y)] * (d.frame.t - last + 1. / 60.)
+            })
+        {
+            if y != z {
+                s.marker_support = Some(d.frame.t);
+            }
+            return Some(d.set(State::Releasing, Action::Wait, "coast"));
         }
         if d.evidence
             .learned
@@ -665,6 +765,28 @@ impl Flight {
             }
             return Some(self.release(d, State::Releasing, "swing-release"));
         }
+        if d.evidence.learned.is_some_and(|m| m.schema >= 7) && signal != Some(SwingEvidence::Pose)
+        {
+            d.recovery = super::RecoveryTrace {
+                reason: match signal {
+                    Some(SwingEvidence::FirstMarker) => "first-marker",
+                    Some(SwingEvidence::Marker) => "marker-track",
+                    Some(SwingEvidence::Hook) => "attached-hook",
+                    Some(SwingEvidence::MarkerExpired) => "marker-expired",
+                    Some(SwingEvidence::MarkerLost(reason)) => reason,
+                    Some(SwingEvidence::Grace) => "marker-repeat",
+                    _ => "swing-support",
+                },
+                age: Some(held),
+                remaining: Some(due),
+                support_age: Some(if signal == Some(SwingEvidence::Hook) {
+                    d.evidence.support.hook_age
+                } else {
+                    d.evidence.support.cross_age
+                })
+                .filter(|v| v.is_finite()),
+            };
+        }
         let evidence = signal?;
         let reason = match evidence {
             SwingEvidence::Pose => {
@@ -689,6 +811,36 @@ impl Flight {
                     }
                 }
                 "attached"
+            }
+            SwingEvidence::FirstMarker => {
+                s.marker_support = Some(f.t);
+                s.following_heal = true;
+                // Releasing on an unobstructed floor was safe at live-39/2
+                // 2358. Score the remaining landing interval separately.
+                // Keep the flight, its evidence and its original deadline.
+                if !fixed_release
+                    && held >= planner::MIN_RELEASE
+                    && let (Some(speed), Some((curve, margin))) = (f.motion.speed, s.prediction)
+                    && d.anchor.is_none()
+                    && !scene
+                        .objects()
+                        .iter()
+                        .any(|v| matches!(v.kind, GAP | LASER | crate::vision::kind::OBSTACLE))
+                {
+                    let remaining = curve.seconds - (f.t - s.fit_time);
+                    let landing = super::route::project(scene, speed, remaining, margin);
+                    let early = super::route::project(scene, speed, remaining - due, margin);
+                    if early.clear
+                        && landing.clear
+                        && f.support
+                            .is_some_and(|(l, r)| l <= ROOT_X && r >= landing.x)
+                    {
+                        d.landing = Some((early.x, true));
+                        d.recovery.reason = "marker-clear-floor";
+                        return Some(self.release(d, State::Releasing, "planned-release"));
+                    }
+                }
+                "healing-swing"
             }
             SwingEvidence::MarkerExpired => {
                 s.following_heal = false;

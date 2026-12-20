@@ -8,6 +8,7 @@ use crate::vision::{Mark, Scene, kind::*};
 mod tests;
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Heights {
     samples: [Option<(f64, i32)>; 2],
 }
@@ -53,6 +54,7 @@ pub(super) struct Estimate {
     pub recently_shielded: bool,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Hazard {
     mark: Mark,
     seen: f64,
@@ -61,6 +63,7 @@ struct Hazard {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct History {
     feet: Heights,
     healing: Heights,

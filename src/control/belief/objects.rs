@@ -24,6 +24,7 @@ pub(super) struct Evidence {
     pub uncertainty: f64,
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Objects {
     tracks: [Track; 128],
     len: usize,

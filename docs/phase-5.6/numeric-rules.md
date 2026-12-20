@@ -1,7 +1,11 @@
 # Phase 5.6 numeric rule audit
 
+See the [threshold review](threshold-review.md) for the live-39
+releases, measured detector gaps and schema 7 regression results.
+
 The [review catalog](../../src/calibration/rule_catalog.tsv) groups the
-consumers of numeric rules in `src/control`, `src/physics` and `kernels`.
+consumers of numeric rules in `src/control`, `src/physics`, `kernels`,
+`src/model` and decision-relevant session code.
 Each group identifies its units, evidence, reason for retaining the
 rule and regression tests. Use the [offline fit](workflow.md#prepare-the-corpus-and-fit)
 to join those reviews to the current source expressions in
@@ -64,8 +68,9 @@ The [pixel tests](../../tests/integration/hook.rs) exercise a full
 playfield search, including a partially occluded Rush projectile at
 live-26 run 5 frame 5729. The [geometry checks](../play/controller.md#hook-recognition-across-the-playfield)
 describe interior dimensions, fill and rim measurements. None defines a
-maximum launch height. The 238 px threshold in earlier profiles is for
-historical policy comparisons. Schema 6 uses the measured lamp row and
+maximum launch height. The 238 px threshold affects historical policy
+comparisons and the [first-hook labels used by the offline fitter](threshold-review.md#the-offline-y-238-cutoff).
+Schema 6 live tracking uses the measured lamp row and
 its error range for the upper flight phase. The first outbound sample
 needs a plausible pose and target. Subsequent motion is checked against
 the previous measured sample and the fitted travel uncertainty.
@@ -115,22 +120,46 @@ questions and must retain their separate denominators.
   A historical replay loses factual outcome attribution after a changed
   input.
 
+## Schema 8 continuity
+
+The [released-flight observer](../../src/control/flight/visibility.rs)
+reuses the measured swing time error, directional marker spread and
+speed, and the existing 80 ms trace limit. Repeats spend time without
+renewing the marker. An uncertain jump preserves the original press time.
+Its longest interval of unseen post-tap motion limits which broader
+grapple ranges can be used after the pose returns.
+
+The [late-lamp check](../../src/control/blink.rs) inherits the 220 ms
+blind approach limit and four-pixel step tolerance. It requires positive
+motion and two matching lamp samples before a jump. The [paired
+study](workflow.md#schema-8-flight-visibility-study) tests both changes.
+
 ## Reviewing a change
 
-1. Update the relevant source group in the tab-separated catalog. List
-   each function and named constant under the source file, with
-   `module` for file-level declarations. Include units, a repository
-   evidence path, a short rationale, and a test path.
-2. Run `cargo test --release --locked --lib calibration::inventory`.
-   The [audit tests](../../tests/unit/calibration/inventory.rs) check
-   for unknown and obsolete consumers, duplicate reviews, missing paths,
-   and classification of nested CUDA guards.
-3. Inspect the generated expressions after refitting. The
-   [scanner](../../src/calibration/inventory.rs) is lexical. It records
-   current line numbers for navigation and groups same-named methods
-   within a file. It cannot decide whether changing a threshold inside
-   an existing consumer is justified. Review those differences and add
-   focused cases for the changed behavior.
-4. Repeat the [matched comparison](workflow.md#compare-and-reproduce)
-   and review divergent presses, releases and stops before considering a
-   new gameplay profile. A new live score requires an authorized run.
+1. Update the tab-separated catalog with the consumer name, units,
+   source, support, constraint, failure mode and regression path.
+2. Generate a **candidate** fingerprint file for review. The command
+   leaves the tracked review intact.
+
+   ```powershell
+   cargo test --release --locked --lib calibration::inventory::tests::export_review_candidate -- --ignored --exact
+   git diff --no-index -- src/calibration/expression_review.tsv target/inventory-hashes.tsv
+   ```
+
+3. Review the code diff and test evidence for each changed consumer.
+   The [scanner](../../src/calibration/inventory.rs) groups ordered
+   tokens by file and consumer. It includes multiline conditions and
+   categorical operands, ignores formatting and cannot infer intent.
+   Same-named methods in one file share a review. A changed hash alone
+   gives no evidence of improvement.
+4. After reviewing each change, replace the approved file and rerun
+   the [inventory tests](../../tests/unit/calibration/inventory.rs).
+
+   ```powershell
+   Copy-Item -LiteralPath target/inventory-hashes.tsv -Destination src/calibration/expression_review.tsv
+   cargo test --release --locked --lib calibration::inventory
+   ```
+
+5. Refit and inspect `inventory.tsv` and `inventory-hashes.tsv`.
+   Repeat the [matched comparison](workflow.md#compare-and-reproduce)
+   and review divergent presses, releases, deadlines and stops.

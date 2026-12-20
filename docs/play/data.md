@@ -117,6 +117,25 @@ During live play `--phase55` and `--phase56` add `diagnostics.csv` and
 and both timestamps.
 The raw object and frame exports keep their original schema.
 
+From schema 7 onward, `diagnostics.csv` appends the recovery reason, shot age,
+support age and remaining deadline in microseconds. Empty fields indicate
+no decision of that type or unavailable evidence. Compare
+`recovery` with `reason`. For example, a pending transfer can have
+`approaching` support and later show `settling` before a measured catch.
+An unchanged hook consumes its last measurement's lifetime. It cannot
+refresh it. `descent_evidence`, `continuation_support` and
+`forecast_choice` record the motion check, support or abstention
+and the alternative first action under the measured continuation.
+Only `action` records the policy proposal.
+
+Schema 8 uses `released-marker` for a distinct supported marker after
+release and `released-grace` for a short wait that adds no measurement.
+On these rows age starts at key-up and remaining time refers to
+forecast contact. `pose-grace` and `flight-coast` describe waiting
+without a usable pose. `track-gap` can precede the first lamp while
+the observed edge still moves consistently. No code infers an input
+from the diagnostic text.
+
 In `flight.csv`, `shot_us` identifies the logical press, `latched_us`
 the measured confirmation and `fit_us` the motion reference. Compare
 `release_by_us` with the actual key edge in `last_key_us`. The projected

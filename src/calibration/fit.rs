@@ -13,6 +13,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Serialize;
+mod recovery;
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -81,6 +82,7 @@ impl CounterCheck {
 #[derive(Default)]
 struct Pool {
     review: super::reviewed::Review,
+    recovery: recovery::Samples,
     pickup_y: Vec<f64>,
     // Counter changes during one magnet passage or a full Rush.
     magnet: Vec<(i32, i32)>,
@@ -95,7 +97,6 @@ struct Pool {
     transfers: Vec<(f64, f64)>,
     offset: Vec<f64>,
     drift: Vec<f64>,
-    width: Vec<f64>,
     row: Vec<f64>,
     transfer_x: Vec<f64>,
     launch_x: Vec<f64>,
@@ -143,6 +144,8 @@ fn label_landings() -> Result<Vec<[usize; 5]>> {
 
 fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write) -> Result<()> {
     pool.review.add(run)?;
+    pool.recovery.observe(run, ds);
+    pool.recovery.check_labels(run, ds)?;
     let labels = super::transition::labels(run, ds);
     let mut rush_start = None;
     let mut magnet_start = None;
@@ -392,29 +395,17 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
             _ => 2,
         };
         log(i, ["jump", "grapple", "transfer"][kind], "gate", at)?;
-        let first = (i + 1..end).find(|&k| {
-            let q = ds[k].frame;
-            if kind == 0 {
-                q.feet.is_some_and(|p| p.1 < 565)
-            } else {
-                q.hook.is_some()
-            }
-        });
-        if let Some(k) = first {
-            log(
-                k,
-                if kind == 0 { "takeoff" } else { "first-hook" },
-                "measured",
-                at,
-            )?;
-            pool.response[kind].push((run.inputs[k].observed - at) as f64);
-        }
         if let Some(k) =
             (end + 1..stop).find(|&k| ds[k].frame.hook.is_none() && ds[end].frame.hook.is_some())
         {
             pool.response[3].push((run.inputs[k].observed - up) as f64);
         }
         if kind == 0 {
+            let first = (i + 1..end).find(|&k| ds[k].frame.feet.is_some_and(|p| p.1 < 565));
+            if let Some(k) = first {
+                log(k, "takeoff", "measured", at)?;
+                pool.response[0].push((run.inputs[k].observed - at) as f64);
+            }
             if let Some(k) = landing
                 && first.is_some()
                 && !d.rush
@@ -424,7 +415,19 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
             }
             continue;
         }
-        let Some(k) = (i + 1..end).find(|&k| ds[k].evidence.latch) else {
+        // Raw CUDA, offline association and weak controller labels must
+        // stay separate. Never learn first visibility from a policy veto.
+        let stages = recovery::stages(run, ds, i, end, at);
+        for (index, label, source) in stages.labels() {
+            if let Some(index) = index {
+                log(index, label, source, at)?;
+            }
+        }
+        if let Some(k) = stages.associated {
+            pool.response[kind].push((run.inputs[k].observed - at) as f64);
+        }
+        pool.recovery.shot(run, i, at, kind, stages, d.rush);
+        let Some(k) = stages.confirmation else {
             if labels[end].ending {
                 log(end, "shot-censored", "verified-end", at)?;
             } else if labels[end].rush_entry {
@@ -443,19 +446,36 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
         {
             pool.transfer_x.push(f64::from(x));
         }
-        let contact = (i + 1..=k)
-            .rev()
-            .take_while(|&j| ds[j].frame.hook.is_some_and(|p| p.1.abs_diff(288) <= 2))
-            .last()
-            .unwrap_or(k);
-        log(contact, "settling", "candidate", at)?;
+        let contact = stages.settling.unwrap_or(k);
+        // The outer acquisition envelope covers the approach onto the
+        // lamp row, including the snap. Fit it from center distances on
+        // the entire contiguous row segment leading to confirmation.
+        // Stable contact alone underestimates that envelope. It still
+        // determines the separate drift and signed-offset measurements.
+        for n in (i + 1..=k).rev() {
+            let scene = &run.inputs[n].scene;
+            let Some((x, y)) = recovery::hook(scene) else {
+                break;
+            };
+            if y.abs_diff(288) > 2 {
+                break;
+            }
+            if let Some(l) = recovery::lamp(scene) {
+                pool.offset.push(f64::from(x.abs_diff(l)));
+            }
+        }
         pool.settle.push((run.inputs[k].observed - at) as f64);
-        if let Some(j) = first
+        if let Some(j) = stages.outbound
             && j < contact
         {
-            log(contact - 1, "outbound-end", "candidate", at)?;
+            if let Some(last) =
+                (j..contact).rfind(|&v| recovery::hook(&run.inputs[v].scene).is_some())
+            {
+                log(last, "outbound-end", "candidate", at)?;
+            }
             if kind == 2
-                && let (Some((x, y)), Some((_, face))) = (ds[j].frame.hook, f.face)
+                && let (Some((x, y)), Some((_, face))) =
+                    (recovery::hook(&run.inputs[j].scene), f.face)
             {
                 let dt = (run.inputs[j].observed - input.observed) as f64;
                 if dt > 0. {
@@ -465,12 +485,14 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
                 pool.launch_x.push(f64::from(x - ROOT_X));
                 pool.launch_y.push(f64::from(y - face));
             }
-            for leg in ds[j..contact].windows(2) {
-                if let (Some((x, y)), Some((u, w))) = (leg[0].frame.hook, leg[1].frame.hook)
-                    && u > x
+            for (n, decision) in ds.iter().enumerate().take(contact).skip(j + 1) {
+                if let (Some((x, y)), Some((u, w))) = (
+                    recovery::hook(&run.inputs[n - 1].scene),
+                    recovery::hook(&run.inputs[n].scene),
+                ) && u > x
                     && w < y
+                    && let Some(step @ 1..) = decision.evidence.progress
                 {
-                    let step = leg[1].evidence.progress.unwrap_or(1).max(1);
                     let leg = (
                         f64::from(u - x) / f64::from(step),
                         f64::from(y - w) / f64::from(step),
@@ -478,21 +500,21 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
                     pool.dx.push(leg.0);
                     if kind == 2 {
                         pool.transfers.push(leg);
+                    } else {
+                        pool.recovery.grapples.push(leg);
                     }
                 }
             }
         }
         for j in contact..=k {
-            let frame = ds[j].frame;
-            if let (Some((x, y)), Some(lamp)) = (frame.hook, frame.anchor) {
+            let scene = &run.inputs[j].scene;
+            if let (Some((x, y)), Some(lamp)) = (recovery::hook(scene), recovery::lamp(scene)) {
                 pool.row.push(y as f64);
-                pool.offset.push(f64::from(x.abs_diff(lamp)));
-                if let Some(m) = run.inputs[j].scene.find(HOOK) {
-                    pool.width.push(f64::from(m.right - m.left));
-                }
                 if j > contact
-                    && let (Some((px, _)), Some(pl)) =
-                        (ds[j - 1].frame.hook, ds[j - 1].frame.anchor)
+                    && let (Some((px, _)), Some(pl)) = (
+                        recovery::hook(&run.inputs[j - 1].scene),
+                        recovery::lamp(&run.inputs[j - 1].scene),
+                    )
                     && px > x
                     && pl > lamp
                 {
@@ -506,6 +528,9 @@ fn events(run: &Attempt, ds: &[Decision], pool: &mut Pool, out: &mut impl Write)
         };
         if ds[k..=j].iter().any(|v| v.rush) {
             continue;
+        }
+        if run.verified && run.inputs[j].observed > up {
+            pool.recovery.landed(kind, run.inputs[j].observed - up);
         }
         let (Some((x, _)), Some(v)) = (ds[k].frame.hook, ds[k].frame.motion.speed) else {
             continue;
@@ -828,6 +853,7 @@ pub fn fit(opts: Fit) -> Result<()> {
     let mut history = Vec::new();
     let mut guard = Vec::new();
     let mut identity = blake3::Hasher::new();
+    identity.update(recovery::METHOD.as_bytes());
     let mut motion = super::motion::Review::default();
     let mut hazards = super::hazards::Review::default();
     for labels in [
@@ -837,6 +863,7 @@ pub fn fit(opts: Fit) -> Result<()> {
         super::reviewed::CONTACTS,
         super::reviewed::HAZARDS,
         include_str!("landings.csv"),
+        recovery::GEOMETRY,
     ] {
         // Held-out reviews can change the report, never a trained ID.
         for (i, line) in labels.lines().enumerate() {
@@ -910,7 +937,6 @@ pub fn fit(opts: Fit) -> Result<()> {
             && !train.dx.is_empty()
             && !train.offset.is_empty()
             && !train.transfer_x.is_empty()
-            && !train.width.is_empty()
             && !train.drift.is_empty()
             && !train.cross.is_empty()
             && !train.launch_y.is_empty()
@@ -987,6 +1013,8 @@ pub fn fit(opts: Fit) -> Result<()> {
     let hook_dx = median(&train.dx);
     let x_error = error(&train.dx, hook_dx, 0.995);
     let (hook_dy, y_error) = transfer_rise(&train.transfers, hook_dx, x_error)?;
+    let widths = recovery::widths(opts.train_through)?;
+    let recovery = train.recovery.fit(hook_dx, x_error)?;
     let measured = train.review.fit(
         [x_error, y_error],
         [hp, payout(&train.magnet), payout(&train.rush_yield)],
@@ -1029,6 +1057,7 @@ pub fn fit(opts: Fit) -> Result<()> {
             heals: train.heal.len() as u32,
         },
         physics: Profile {
+            recovery: Some(recovery),
             motion: Some(motion_fit),
             body: Some(body),
             measured: Some(measured),
@@ -1040,7 +1069,7 @@ pub fn fit(opts: Fit) -> Result<()> {
             hook_dy,
             hook_offset: quantile(&train.offset, 0.995),
             hook_drift: quantile(&train.drift, 0.99),
-            hook_width: median(&train.width),
+            hook_width: median(&widths),
             hook_row: row,
             row_error: error(&train.row, row, 0.99),
             transfer_x_max: quantile(&train.transfer_x, 1.),
@@ -1084,6 +1113,17 @@ pub fn fit(opts: Fit) -> Result<()> {
         .map(|c| serde_json::json!({"source":c,"error":c.error(weights)}))
         .collect::<Vec<_>>();
     let report = serde_json::json!({
+        "recovery":{
+            "method":recovery::METHOD,
+            "mask_labels":recovery::GEOMETRY,
+            "training_width_samples":widths.len(),
+            "first_labels":recovery::FIRST,
+            "marker_order":["rising","descending"],
+            "visibility_order":["marker only","partial","full"],
+            "training":train.recovery.report(recovery),
+            "development":develop.recovery.report(recovery),
+            "validation":validation.recovery.report(recovery)
+        },
         "motion":motion.report(motion_fit,m.physics.scroll_error),
         "hazards":{"review":hazards, "contact_counts":hazards.evaluate(body),"contact_pad_xy":body,
             "count_order":["tp","fn","fp","tn","unmeasurable"],"classes":["laser","obstacle"],

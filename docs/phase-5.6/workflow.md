@@ -32,9 +32,9 @@ tree. A fresh checkout needs the original full archives and logs.
 ```powershell
 cargo build --release --locked
 $rush = '.\target\release\rush.exe'
-$manifest = 'recordings\phase56\corpus-38.json'
-$version = 'recordings\models\phase56-v6'
-& $rush import-auto --through 38 --workers 5 --output $manifest
+$manifest = 'recordings\phase56\corpus-40.json'
+$version = 'recordings\models\phase56-v8'
+& $rush import-auto --through 40 --workers 5 --output $manifest
 & $rush calibrate-auto --manifest $manifest --train-through 29 --output $version
 ```
 
@@ -43,9 +43,10 @@ attempt counts. Each attempt needs `frames.rush`, `frames.csv` and a
 corresponding `runs.csv` row. Keep the session-level `detector.id` for
 live-37 and newer sessions. The fixed corpus contains 44 live-23 through
 live-32 attempts. Live-33 through live-38 add nineteen CLI checks for a total
-of 63 attempts and 564,262 frames. Check these totals after
-import. The importer checks the known number of attempts through
-live-38. For later sessions it uses the number of rows in `runs.csv`.
+of 63 attempts and 564,262 frames. Live-39 adds two separate tests
+and 18,628 frames. Check live-40 separately with one attempt and
+4,221 frames. The full import totals 66 attempts and 587,111 frames.
+The importer checks the known number of attempts through live-40. For later sessions it uses the number of rows in `runs.csv`.
 An unverified score stays missing and cannot authorize a model update.
 
 Import reads the original archive metadata with `Replay`, checks both
@@ -68,7 +69,7 @@ after upgrading and regenerate the calibration report and journal.
 An old manifest fails the pipeline check. Original RUSH0003 recordings,
 CSV logs, result labels and saved model snapshots remain unchanged.
 
-The [offline comparison](../FIXTURES.md#scene-cache) pairs the original
+The [offline comparison](../FIXTURES.md#scene-cache) pairs the recorded
 detector with the revised measurements for each reviewed attempt.
 Sessions through live-36 used the first counter reader and live-37 and
 live-38 used its revision. The latter two sessions require identical
@@ -110,7 +111,7 @@ includes the image-level controls.
 The [fitter](../../src/calibration/fit.rs) uses earlier whole sessions
 through live-29 for the default fit. Live-30 tunes cadence decay and
 prior strength. Live-31 and live-32 check subsequent attempts. Live-33
-through live-38 are inspected regression sets. These are retrospective
+through live-40 are inspected regression sets. These are retrospective
 checks. A prospective test requires new, untouched attempts.
 
 The [25 reviewed high-speed labels](../../src/calibration/landings.csv)
@@ -213,11 +214,83 @@ The shared ranking can advance a laser transfer, defer an unsupported
 early shot or select one last gap rescue. A strict winner commits only
 the current action. Later control always depends on a new observation.
 
+## Schema 7 calibration and sensitivity
+
+The [recovery fitter](../../src/calibration/fit/recovery.rs) emits
+separate events for raw CUDA candidates, the historical controller's
+selection, associated candidates, outward travel, settling and latch.
+The first association uses measured motion and independently reviewed
+geometry. Subsequent images used as evidence for a label are confined to
+offline fitting. Missing or interrupted measurements remain unobserved.
+
+Use `report.json` to distinguish dispatch-to-observation response
+statistics from `decision_clock_us`. Only the latter clock sets the
+controller's shot-age quantiles. The visibility coverage tables report
+the actual denominators for healing and clear observations separately.
+The [geometry sample](../../src/calibration/fit/hook_geometry.csv)
+contains measured pigment interiors plus clipped controls. The detector,
+ABI and scene cache are unchanged. Profiles through schema 7 keep their
+prior interpretation when loaded. Refit the model from a complete import.
+
+The following optional tests fork only causal state. Use new filenames
+under `recordings/`. With no study manifest, the routine suite runs
+the synthetic boundary cases instead.
+
+```powershell
+$env:RUSH_STRESS_MANIFEST = $manifest
+$env:RUSH_STRESS_MODEL = "$version\model.json"
+$env:RUSH_STRESS_OUTPUT = 'recordings\phase56\masked-v8.csv'
+$env:RUSH_LAUNCH_OUTPUT = 'recordings\phase56\launch-v8.csv'
+try {
+    cargo test --release --locked --lib -- --ignored --nocapture control::visibility::pose_loss_and_timing_study control::planner::launch::launch_sensitivity
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST, Env:RUSH_STRESS_MODEL, Env:RUSH_STRESS_OUTPUT, Env:RUSH_LAUNCH_OUTPUT
+}
+```
+
+[Pose masking](../../tests/unit/control/visibility.rs) removes face and
+feet on already dispatched shots. It tests one or three observations,
+hook X ±1 px, both clocks ±1 ms, target loss and contradictions. A
+positive-HP copy isolates contact geometry in the live-36 zero-HP
+example. The original gauge still triggers key-up.
+[Launch sensitivity](../../tests/unit/control/launch.rs) measures changes
+to a proposed press after perturbing the lamp, face, timing, preceding
+image or missing observation. A changed action is a sensitivity flag.
+It cannot establish a missed catch on the alternative trajectory.
+
+### Schema 8 flight visibility study
+
+Use the complete import and the schema 7 starting snapshot. The
+[lifecycle test](../../tests/unit/control/lifecycle.rs) runs two
+independent online controllers. It clones their states at corresponding
+phase boundaries and masks the pose, the marker or the target. It also
+tests a repeated image. Each fork stops at the first proposed press,
+a landing, a safety stop or the end of the window. A missing reset
+means that identity was retained to that point. Some trials end before
+the requested number of masked frames. Only windows with a matching
+initial state are included in the paired counts.
+
+```powershell
+$env:RUSH_STRESS_MANIFEST = $manifest
+$env:RUSH_LIFECYCLE_BASELINE = 'recordings\live-40\run-01\snapshot.json'
+$env:RUSH_LIFECYCLE_OUTPUT = 'recordings\phase56\lifecycle-v8.csv'
+try {
+    cargo test --release --locked --lib -- --ignored --nocapture control::lifecycle::mask_visibility control::blink::tests::blink_after_an_unchanged_healing_and_laser_prefix
+} finally {
+    Remove-Item Env:RUSH_STRESS_MANIFEST, Env:RUSH_LIFECYCLE_BASELINE, Env:RUSH_LIFECYCLE_OUTPUT
+}
+```
+
+The [blink test](../../tests/unit/control/blink.rs) preserves the
+original no-transfer policy through 4176 to isolate the later gap.
+During the full replay the first different action is the transfer at
+4076. No alternate physical outcome is known beyond that frame.
+
 ## Compare and reproduce
 
 ```powershell
-$out = 'recordings\phase56\comparison-v6'
-$old = 'recordings\live-38\run-01\snapshot.json'
+$out = 'recordings\phase56\comparison-v8'
+$old = 'recordings\live-40\run-01\snapshot.json'
 & $rush evaluate-model --manifest $manifest --model "$version\model.json" --incumbent $old --output $out --strict --ablations
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json"
 & $rush replay-batch --manifest $manifest --journal "$out\journal.json" --session 33 --run 2
@@ -242,7 +315,7 @@ A failed experimental objective cannot replace the active one.
 
 By default the reference is Phase 5.5. For the original 47-attempt
 comparison, pass a manifest imported through live-33 and omit
-`--incumbent`. For all 63 attempts the command above compares each mode
+`--incumbent`. For all 66 attempts the command above compares each mode
 to the same mode of the earlier model with independent batch histories.
 
 A detector change also calls for a comparison with the **original**
