@@ -155,7 +155,7 @@ pub(super) fn write_diagnostics(
 }
 
 // Kept separate so the Phase 5.5 schema and existing exports stay stable.
-pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points,hook_view,hook_age_ms,hook_x,hook_y,hook_candidates";
+pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points,hook_view,hook_age_ms,hook_x,hook_y,hook_candidates,grapple_floor_ticks,grapple_hit,grapple_timely,grapple_late,grapple_miss,grapple_contact_ticks,grapple_wait_expired";
 
 pub(super) fn write_learning(
     out: &mut impl Write,
@@ -240,9 +240,24 @@ pub(super) fn write_learning(
         .filter(|m| m.kind == kind::HOOK)
         .count();
     if let Some((x, y)) = d.frame.hook {
-        writeln!(out, ",{x},{y},{candidates}")?;
+        write!(out, ",{x},{y},{candidates}")?;
     } else {
-        writeln!(out, ",,,{candidates}")?;
+        write!(out, ",,,{candidates}")?;
+    }
+    if let Some(v) = d.comparison.grapple {
+        writeln!(
+            out,
+            ",{},{:.8},{:.8},{:.8},{:.8},{:.5},{:.8}",
+            v.floor,
+            v.hit,
+            v.timely,
+            (v.hit - v.timely).max(0.),
+            1. - v.hit,
+            v.contact,
+            v.pair.wait.unspent
+        )?;
+    } else {
+        writeln!(out, ",,,,,,,")?;
     }
     Ok(())
 }

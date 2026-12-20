@@ -166,6 +166,60 @@ across all classified motions. The original predictor uses the ranges
 observed for completed flights, rounded outward to 508–878 px/s for jumps
 and 584–977 px/s for grapples. It rejects extrapolation beyond these ranges.
 
+### Initial grapple during a jump in schema 16
+
+The [vertical jump fit](../src/physics/jump.rs) does not take a scroll
+speed. Ground-route planning and pinned older controllers still use the
+original joint landing fit. An initial rescue can use a measured descent
+even when that joint fit is unavailable. The CLI uses the new vertical
+curve for a ground press. Scroll determines horizontal travel and padding.
+
+The retrospective calibration covers the 84 retained runs through live-46.
+Of 5,123 recorded jump proposals, 1,166 had a grounded press, observable
+lift, apex and three supported landing frames without a new press. Of these,
+921 had a visible takeoff pose within 100 ms and the modal first landing
+pose at face Y 531. The last filter excludes later observations of an
+already standing player. Timing starts at actual key down for calibration
+only. The controller never reads recording key data.
+
+The median first takeoff pose was at 20.556 ms and the first supported
+contact at 500.900 ms. Median per-jump curvature over the middle 60% gave
+gravity 5,233.49 px/s² and initial velocity −1,256.94 px/s. The absolute
+contact-time error at p95 was 15.55 ms. Adding a presentation tick and
+rounding up gives two ticks. The clean subset spans 508–876 px/s with
+Pearson correlation 0.030 between speed and duration. Higher speeds remain
+an extrapolation. A successful grapple interrupts the jump and cannot
+supply a clean landing time.
+
+On descent the median face and foot positions per remaining tick give
+a phase observation. A repeated pose consumes wall time without advancing
+that observation. A skipped pose can advance several steps. The change in
+the foot animation near face Y 465 makes foot velocity alone unreliable.
+The [grapple window](../src/control/planner/window/grapple.rs) requires the
+entire estimated landing interval to lie inside a measured gap. It adds
+the discrepancy between corrected and observed scroll, accumulated motion
+noise and the current tracking error to the horizontal margin.
+
+The game does not reveal the last possible attachment time. Unhooked
+falls in live-23/1, live-29/2 and live-46/1 show up to three more visible
+poses after floor height. Live-46/2 still catches near floor height.
+As an explicit modeling assumption, vary the deadline uniformly from
+floor height through three additional ticks. Perturb that interval by
+one tick plus pose residual. This is a sensitivity model. Visibility,
+physical contact, three-sample confirmation and loss of HP are different
+events. The data cannot establish a calibrated probability of death
+after an alternative input.
+
+For each response lag, intersect the descending projectile with the
+moving lamp up to the settlement limit and the outward segment limit.
+Weight each crossing by conditional attachment probability and the
+fraction of deadlines it precedes. A known fatal continuation cannot
+earn survival. Unseen terrain after attachment is reported as unknown
+and the risk estimates describe the immediate rescue only. The same
+[WAIT recursion](../src/control/planner/window/risk.rs) prices future
+observations, repeats and expiration. Compare the paired differences
+under shared errors. The displayed extrema are sensitivity ranges.
+
 ### Full high-speed swings in Phase 5.6
 
 Schema 3 adds a separate [high-speed fit](../src/physics/fast.rs) for

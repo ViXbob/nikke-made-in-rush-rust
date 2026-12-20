@@ -5,6 +5,7 @@ pub(crate) mod descent;
 pub(crate) mod fast;
 mod fit;
 pub(crate) mod forecast;
+pub(crate) mod jump;
 pub(crate) mod launch;
 mod motion;
 mod observations;
@@ -42,13 +43,21 @@ struct Model {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Prediction {
     pub seconds: f64,
+    vertical: [f64; 2],
     hook: Option<f64>,
     residual: Option<[i16; fast::KNOTS]>,
 }
 
 impl Prediction {
     pub fn feet_y(self, elapsed: f64) -> f64 {
-        reference::CALIBRATED.feet_y(self, elapsed)
+        let [delay, gravity] = self.vertical;
+        let model = Model {
+            delay,
+            gravity,
+            jump_time: self.seconds,
+            ..reference::CALIBRATED
+        };
+        model.feet_y(self, elapsed)
             + self
                 .residual
                 .map_or(0., |v| fast::interpolate(v, elapsed / self.seconds))
@@ -78,6 +87,7 @@ impl Model {
         }
         Some(Prediction {
             seconds,
+            vertical: [self.delay, self.gravity],
             hook,
             residual: None,
         })
@@ -109,30 +119,30 @@ pub struct Forecast {
 
 /// Apply the same support limits and timing margins to control and the CLI.
 fn forecast(speed: f64, hook: Option<f64>) -> Result<(Prediction, f64)> {
-    use reference::*;
-    let (margin, range) = if let Some(x) = hook {
-        ensure!(
-            HOOK.contains(&x),
-            "hook outside the calibrated range {HOOK:?}"
-        );
-        (SWING_MARGIN, SWING_SPEED)
-    } else {
-        (JUMP_MARGIN, JUMP_SPEED)
+    ensure!(speed.is_finite() && speed > 0., "invalid scroll speed");
+    let Some(x) = hook else {
+        return Ok(forecast::Flight::jump().parts());
     };
     ensure!(
-        range.contains(&speed),
-        "speed outside the calibrated range {range:?}"
+        reference::HOOK.contains(&x),
+        "hook outside the calibrated range {:?}",
+        reference::HOOK
     );
-    let p = CALIBRATED
+    ensure!(
+        reference::SWING_SPEED.contains(&speed),
+        "speed outside the calibrated range {:?}",
+        reference::SWING_SPEED
+    );
+    let p = reference::CALIBRATED
         .predict(Some(speed), hook)
         .ok_or_else(|| anyhow::anyhow!("invalid prediction"))?;
-    Ok((p, margin))
+    Ok((p, reference::SWING_MARGIN))
 }
 
 pub(crate) fn trajectory(speed: f64, hook: Option<i32>) -> Option<(Prediction, f64)> {
     match hook {
         Some(x) => forecast::Flight::swing(speed, x, None, None),
-        None => forecast::Flight::jump(speed),
+        None => forecast::Flight::ground_route(speed),
     }
     .ok()
     .map(forecast::Flight::parts)
@@ -151,7 +161,6 @@ pub fn predict(options: Forecast) -> Result<()> {
         speed,
         hook_x: hook,
     } = options;
-    let model = reference::CALIBRATED;
     let (p, margin) = forecast(speed, hook)?;
     let start = if hook.is_some() {
         "confirmed attachment"
@@ -171,12 +180,7 @@ pub fn predict(options: Forecast) -> Result<()> {
     println!("elapsed_ms,travel_px,feet_y");
     for j in 0..KNOTS {
         let t = p.seconds * j as f64 / (KNOTS - 1) as f64;
-        println!(
-            "{:.1},{:.1},{:.1}",
-            1000. * t,
-            t * speed,
-            model.feet_y(p, t)
-        );
+        println!("{:.1},{:.1},{:.1}", 1000. * t, t * speed, p.feet_y(t));
     }
     Ok(())
 }

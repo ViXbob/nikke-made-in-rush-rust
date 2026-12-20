@@ -50,7 +50,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 15;
+pub(crate) const VERSION: u32 = 16;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -270,6 +270,8 @@ impl ModelSnapshot {
                 && (self.schema >= 11) == self.shots.is_some()
                 && (self.schema >= 12) == self.shots.as_ref().is_some_and(|fit| fit.gap.is_some())
                 && self.shots.as_ref().is_none_or(|fit| fit.valid())
+                && (self.schema >= 16
+                    || self.shots.as_ref().is_none_or(|fit| fit.grapple.is_none()))
                 && self
                     .physics
                     .launch

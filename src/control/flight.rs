@@ -187,7 +187,7 @@ impl Flight {
                 )
             } else {
                 (
-                    physics::forecast::Flight::jump(v).ok()?,
+                    physics::forecast::Flight::ground_route(v).ok()?,
                     now - self.launch.unwrap_or(now),
                 )
             };
@@ -534,6 +534,10 @@ impl Flight {
             );
         }
         if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
+            if self.jump_pressed.is_some() && self.unseen_jump == 0. {
+                out.comparison.grapple =
+                    planner::window::grapple::assess(scene, recent, &mut out, elapsed);
+            }
             let decision = planner::compare_shot(&mut out, Action::Grapple, "jump", false, |out| {
                 let choice = planner::rank::choose(
                     scene,

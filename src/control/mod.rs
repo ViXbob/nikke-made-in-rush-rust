@@ -10,6 +10,9 @@ mod planner;
 mod route;
 
 #[cfg(test)]
+#[path = "../../tests/unit/control/grapple_replay.rs"]
+mod grapple_replay;
+#[cfg(test)]
 #[path = "../../tests/unit/control/lifecycle.rs"]
 mod lifecycle;
 #[cfg(test)]
@@ -327,6 +330,9 @@ impl Controller {
                         ..t
                     });
                     learned.transfer = Some(fit.transfer(learned.speed, timing));
+                    if learned.schema >= 16 {
+                        learned.grapple = Some(fit.grapple(learned.speed, timing));
+                    }
                 }
                 evidence.learned = Some(learned);
             } else {

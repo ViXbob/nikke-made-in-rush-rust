@@ -20,7 +20,17 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
-    pub fn jump(speed: f64) -> Result<Self, Unsupported> {
+    /// Initial grapple timing uses vertical motion alone. Projecting a
+    /// contact horizontally is a separate operation with its own error.
+    pub fn jump() -> Self {
+        Self {
+            curve: super::jump::CALIBRATED.predict(None, None).unwrap(),
+            margin_s: super::jump::MARGIN,
+        }
+    }
+
+    /// Original joint ground-route fit, including historical replays.
+    pub fn ground_route(speed: f64) -> Result<Self, Unsupported> {
         if !reference::JUMP_SPEED.contains(&speed) {
             return Err(Unsupported::Speed);
         }

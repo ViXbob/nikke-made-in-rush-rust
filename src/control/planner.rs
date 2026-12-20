@@ -475,6 +475,16 @@ impl<'a> Search<'a> {
         if landing.clear && !self.current.rush {
             return;
         }
+        // The initial gap comparison already searched all future usable
+        // launches. A WAIT must not revive the old reach ladder here.
+        if !p.swing
+            && n.first.is_none()
+            && self.shot.is_none()
+            && self.current.comparison.grapple.is_some()
+            && self.current.comparison.gap.risk.is_some()
+        {
+            return;
+        }
         let Some(lamp) = self.current.anchor else {
             return;
         };

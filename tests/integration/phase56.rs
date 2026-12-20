@@ -67,7 +67,14 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
             "hook_age_ms",
             "hook_x",
             "hook_y",
-            "hook_candidates"
+            "hook_candidates",
+            "grapple_floor_ticks",
+            "grapple_hit",
+            "grapple_timely",
+            "grapple_late",
+            "grapple_miss",
+            "grapple_contact_ticks",
+            "grapple_wait_expired"
         ]
     );
     let fields = header.len();

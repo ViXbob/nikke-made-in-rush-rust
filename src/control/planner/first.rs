@@ -313,8 +313,11 @@ pub(super) fn shot(
             d.landing
                 .map(|(u, _)| f64::from(u - ROOT_X) / m.speed + p.swing_error)
         } else {
-            if m.schema >= 7 {
-                physics::forecast::Flight::jump(m.speed)
+            if m.grapple.is_some() && c == Coast::FatalGap && !d.rush {
+                let fit = physics::forecast::Flight::jump();
+                Some(fit.curve.seconds + fit.margin_s - elapsed)
+            } else if m.schema >= 7 {
+                physics::forecast::Flight::ground_route(m.speed)
                     .ok()
                     .map(|fit| fit.curve.seconds + fit.margin_s - elapsed)
             } else {
@@ -324,7 +327,11 @@ pub(super) fn shot(
         let Some(left) = remaining.filter(|t| t.is_finite() && *t > 0.) else {
             return rank.compare(action, m, [Risk::unknown(), Risk::unknown(), base]);
         };
-        let curve = physics::trajectory(m.speed, None).map(|x| x.0);
+        let curve = if !transfer && m.grapple.is_some() && c == Coast::FatalGap && !d.rush {
+            Some(physics::forecast::Flight::jump().curve)
+        } else {
+            physics::trajectory(m.speed, None).map(|x| x.0)
+        };
         let exposure = |delay: f64| {
             let projected = x - (m.speed * delay).round() as i32;
             let supported = d.frame.face.is_some_and(|(_, face)| {

@@ -199,6 +199,7 @@ pub fn fit_shots(options: ShotFit) -> Result<()> {
         }
     }
     let mut fit = Fit {
+        grapple: None,
         gap: match options.gap_policy {
             GapComparison::Legacy => None,
             GapComparison::Paired => Some(probability::GapPolicy::Paired),

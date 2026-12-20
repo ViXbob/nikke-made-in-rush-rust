@@ -198,6 +198,56 @@ pub(in crate::control) fn choose(
     // of the launch interval we cannot resolve remain ties.
     let uncertainty = (m.noise + d.evidence.sigma + g.descent_error) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
+    if action == Action::Grapple
+        && !reference.marker
+        && let Some(shot) = d
+            .comparison
+            .grapple
+            .filter(|s| s.execute(reference.aligned))
+    {
+        let pair = shot.pair;
+        let cmp = &mut d.comparison;
+        let decision = pair.fire(uncertainty, false).or_else(|| {
+            (shot.timely > 0. && pair.wait.unspent == 1. && pair.now.loss < 1.).then_some(true)
+        });
+        let fallback =
+            if shot.policy == crate::physics::projectile::probability::GrapplePolicy::Full {
+                shot.timely > 0.
+                    && route::grapple_preference(x, d.frame.face?.1, m.speed, elapsed, false)
+            } else {
+                prior.is_some()
+            };
+        let fire = decision.unwrap_or(fallback);
+        rank.evaluated = true;
+        rank.immediate = Some(action);
+        rank.options = [
+            pair.now.risk(),
+            pair.wait.risk(),
+            Risk {
+                fatal: 1.,
+                ..Risk::default()
+            },
+        ];
+        rank.now = -pair.now.loss;
+        rank.wait = -pair.wait.loss;
+        rank.ranked = decision.is_some();
+        rank.choice = match decision {
+            Some(true) => "risk-grapple",
+            Some(false) => "risk-wait",
+            None => "grapple-overlap",
+        };
+        cmp.now.fatal = pair.now.loss;
+        cmp.wait.fatal = pair.wait.loss;
+        cmp.now.lost = 1. - shot.timely;
+        cmp.gap.risk = Some(pair);
+        cmp.reason = rank.choice;
+        cmp.supported = true;
+        cmp.scenarios = 3;
+        cmp.gap.selected = decision == Some(true);
+        cmp.gap.contact = shot.contact;
+        cmp.rank = rank;
+        return fire.then_some(prior.unwrap_or("risk-grapple"));
+    }
     let outer = rescue_reach(m);
     // A measured gap has one decision for both clocks and all response
     // lags. Only unresolved alternatives need the established launch

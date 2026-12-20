@@ -1,6 +1,7 @@
 //! One decision under shared timing and motion hypotheses. These are
 //! estimates of geometric window survival, not probabilities of a latch.
 mod gap;
+pub(in crate::control) mod grapple;
 pub(super) mod risk;
 use super::{Continuation, INPUT_DELAY, Outcome, TICK, route};
 use crate::control::Decision;
@@ -25,6 +26,7 @@ pub(crate) struct Forecast {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
+    pub grapple: Option<grapple::Assessment>,
     /// Only a hypothetical second tick would close the window. Unlike
     /// measured skips, two recent single advances leave time to replan.
     pub projected_skip: bool,

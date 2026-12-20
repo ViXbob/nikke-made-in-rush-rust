@@ -273,6 +273,12 @@ pub(super) fn transfer_aligned(anchor: i32, face: i32, speed: f64) -> bool {
 // The high end of the range is reachable only on the descending half.
 // Hooks passed above the lamp at (609, 417) and (684, 452) live.
 pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64, rush: bool) -> bool {
+    elapsed <= 0.425 && grapple_preference(x, face, speed, elapsed, rush)
+}
+
+/// Pinned timing or a tie on a measured descent. The empirical angle
+/// preference is never an eligibility check for a paired winner.
+pub(super) fn grapple_preference(x: i32, face: i32, speed: f64, elapsed: f64, rush: bool) -> bool {
     // In Rush, wait for the observed first-shot range above the clear
     // floor. A longer shot on descent is for recovering over hazards.
     if rush && x > 530 {
@@ -298,7 +304,7 @@ pub(super) fn grapple_ready(x: i32, face: i32, speed: f64, elapsed: f64, rush: b
         && (x - (speed / 60.).round() as i32) < 397
         && x - (speed * INPUT_DELAY).round() as i32 > ROOT_X + 100;
     let earliest = if last_tick { 0.169 - 1. / 60. } else { 0.169 };
-    (earliest..=0.425).contains(&elapsed)
+    elapsed >= earliest
         && (elapsed >= 0.197 || closing)
         && (395..=lowest).contains(&face)
         && (397..=reach).contains(&x)

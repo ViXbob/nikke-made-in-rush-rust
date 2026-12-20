@@ -25,8 +25,10 @@ fn motion_history() -> Result<()> {
             && manifest.archives.iter().map(|a| a.frames).sum::<usize>() == 757291,
         "expected the retained history through live-45"
     );
-    let after = Arc::new(ModelSnapshot::builtin()?);
-    ensure!(after.schema == 15, "expected Phase 5.7");
+    let mut motion = ModelSnapshot::builtin()?;
+    motion.schema = 15;
+    motion.validate()?;
+    let after = Arc::new(motion);
     let mut before = (*after).clone();
     before.schema = 14;
     before.validate()?;

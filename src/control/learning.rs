@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Forecast {
+    pub grapple: Option<crate::physics::projectile::probability::Grapple>,
     pub transfer: Option<crate::physics::projectile::probability::Transfer>,
     pub schema: u32,
     pub profile: Profile,
@@ -173,6 +174,7 @@ impl Online {
             .lamp
             .map_or(u32::MAX, |(t, _)| ((f.t - t) * 1e6).round() as u32);
         Forecast {
+            grapple: None,
             transfer: None,
             schema: self.base.schema,
             profile: p,

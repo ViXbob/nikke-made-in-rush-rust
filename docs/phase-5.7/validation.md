@@ -115,3 +115,57 @@ the output filter runs. The `ground` column is the posterior, `contact`
 is the evidence available for floor decisions, and `ascent` records
 takeoff evidence. The `old_launch` and `new_launch` clocks can include
 inferred launches. Use the actual actions to count presses.
+
+## Initial grapple study
+
+The [schema 16 replay](../../tests/unit/control/grapple_replay.rs) uses
+84 attempts and 791,710 observations through live-46. The two flagged
+controller recordings remain excluded. Every stage starts with a fresh
+online controller. The original observation clocks and focus are the
+only log inputs. The test checks all actions before selecting rows for
+its local CSVs.
+
+| Stage | Cumulative change | New presses | Displaced presses |
+| --- | --- | ---: | ---: |
+| A | Independent vertical clock and horizontal uncertainty | 0 | 0 |
+| B | Distinct descent poses and remaining ticks | 0 | 0 |
+| C | Shadow projectile and time-to-contact evaluation | 0 | 0 |
+| D | Paired comparison inside the previous launch envelope | 0 | 0 |
+| E | Projected rescue opportunities independent of the 425 ms cutoff | 1 | 0 |
+
+On a qualifying measured descent, a paired winner can override either
+direction of the previous launch recommendation. An inconclusive pair
+uses the historical angle preference with positive timely contact
+support. The old elapsed-time cutoff still applies to pinned models and
+outside the supported rescue path. Transfers and Rush retain their own
+rules. See the [jump calibration and limitations](../PHYSICS.md#initial-grapple-during-a-jump-in-schema-16).
+
+The only changed press in frozen, online and batch mode is live-46/1
+frame 9609. The online replay retains all 5,127 jumps and 7,019 shots,
+including the catch starting at 10387 in live-46/2. Frames 9610–9616
+hold the new input, then 9617 releases it on the recorded fall. There
+is no recording of the alternative shot. Rows tagged `prefix` rerun a
+single independent decision from the schema 15 state just before that
+frame. They show how the alternatives evolve if no earlier press occurs.
+
+The strict evaluation retains ten pre-existing failures across five
+cases in online and batch mode on live-33/3, live-34/3 and live-42/6.
+Compare failed assertions by session, run, mode, frame and expectation.
+Both chronological journals reproduce. The older 44-run test also
+reports transfer displacements in live-28/3, live-29/1 and live-30/3.
+
+Run from the repository root with a fresh output directory.
+
+```powershell
+$dir = 'recordings/grapple-study'
+$rush = 'target/release/rush.exe'
+New-Item -ItemType Directory -Path $dir
+& $rush import-auto --through 46 --workers 5 --output "$dir/history.json"
+$env:RUSH_GRAPPLE_MANIFEST = "$dir/history.json"
+$env:RUSH_GRAPPLE_OUT = "$dir/stages"
+try {
+    cargo test --release --locked --lib control::grapple_replay::history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_GRAPPLE_MANIFEST, Env:RUSH_GRAPPLE_OUT
+}
+```

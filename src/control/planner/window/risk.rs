@@ -328,7 +328,11 @@ fn delayed(later: &[Coverage], m: &Forecast, prior: Attachment, rescue: bool) ->
 }
 
 pub(super) fn compare(scores: &[Coverage], m: Forecast) -> Option<Pair> {
-    let prior = m.profile.motion?.attachment(true)?;
+    compare_action(scores, m, true)
+}
+
+pub(super) fn compare_action(scores: &[Coverage], m: Forecast, transfer: bool) -> Option<Pair> {
+    let prior = m.profile.motion?.attachment(transfer)?;
     let (current, later) = scores.split_first()?;
     let now = current.shot.evaluate(prior);
     let mut wait = delayed(later, &m, prior, false);

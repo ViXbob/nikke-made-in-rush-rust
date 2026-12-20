@@ -57,6 +57,17 @@ pub(crate) enum GapPolicy {
     Both,
 }
 
+/// Cumulative ablations for reproducible schema 16 replay.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GrapplePolicy {
+    Vertical,
+    Descent,
+    Projectile,
+    Ranked,
+    #[default]
+    Full,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Fit {
@@ -69,6 +80,8 @@ pub(crate) struct Fit {
     pub outcomes: [u32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<GapPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grapple: Option<GrapplePolicy>,
 }
 
 pub(crate) fn logistic<const N: usize>(x: [f64; N], coefficients: [f64; N]) -> f64 {
@@ -123,6 +136,27 @@ impl Fit {
         [one, (1. - one) - three, three]
     }
 
+    pub fn grapple(&self, speed: f64, timing: Option<Timing>) -> Grapple {
+        let delay = |t| self.delay(false, ShotKind::Grapple, false, Some(speed), t);
+        Grapple {
+            policy: self.grapple.unwrap_or_default(),
+            now: delay(timing),
+            future: std::array::from_fn(|i| {
+                // The next observation reveals its advance class. Its
+                // capture jitter is still unobserved, so center it on zero.
+                delay(timing.map(|t| Timing {
+                    progress: Some(i as u8 + 1),
+                    previous_progress: t.progress,
+                    interval_us: 16667,
+                    capture_interval_us: 16667,
+                    capture_offset_us: 0,
+                }))
+            }),
+            support: self.counts[0].iter().map(|&v| f64::from(v)).sum(),
+            contact: self.contact,
+        }
+    }
+
     pub fn transfer(&self, speed: f64, timing: Option<Timing>) -> Transfer {
         Transfer {
             gap: self.gap,
@@ -132,6 +166,15 @@ impl Fit {
             contact: self.contact,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grapple {
+    pub policy: GrapplePolicy,
+    pub now: [f64; 3],
+    pub future: [[f64; 3]; 2],
+    pub support: f64,
+    pub contact: Contact,
 }
 
 #[derive(Clone, Copy, Debug)]

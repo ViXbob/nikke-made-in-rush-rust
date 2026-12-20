@@ -82,6 +82,30 @@ const DESCENDING: Rays = Rays {
     first: [-54., 38.],
     second: [-45., 37.],
 };
+
+/// Outbound sweep of a descending first grapple. The segment solver
+/// caps the outward leg at seven world steps after the first response.
+pub(crate) fn descending(
+    lamp: (i32, i32),
+    speed: f64,
+    face: f64,
+    lag: usize,
+    p: crate::model::Profile,
+) -> Intercept {
+    let [offset, rise] = if lag == 1 {
+        DESCENDING.first
+    } else {
+        DESCENDING.second
+    };
+    let ray = Ray {
+        y: face + offset,
+        rise,
+        seen: true,
+        fitted: lag <= 2,
+        sampled: true,
+    };
+    intersect(lamp, speed, ray, lag as f64, p.settle_us * 60e-6, Some(p))
+}
 const RUSH_TRANSFER: Rays = Rays {
     first: [-38., 30.],
     second: [-23., 29.],
@@ -207,6 +231,14 @@ pub(crate) fn simulate(
         || (rays.is_none() && (input.feet.is_none() || input.descent.is_none()));
     let paths = std::array::from_fn(|i| {
         let lag = i + 1;
+        if model.schema >= 16
+            && matches!(input.kind, ShotKind::Grapple)
+            && !estimated_pose
+            && !input.rush
+            && input.descent.is_some_and(|dy| dy > 0.)
+        {
+            return descending((x, y), speed, face, lag, p);
+        }
         let available = 0.135 * 60.;
         if let Some(ref r) = rays {
             let [offset, rise] = if i == 0 { r.first } else { r.second };
