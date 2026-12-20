@@ -476,6 +476,7 @@ fn repeats_never_supply_the_third_latch_or_reduce_pose_error() {
                 shadow: true,
                 ..Policy::default()
             },
+            false,
         )
     };
     assert!(!observe(&mut belief, 0, 431, 15).latch);

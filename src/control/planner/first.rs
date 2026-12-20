@@ -147,7 +147,10 @@ pub(in crate::control) fn jump(scene: &Scene, d: &mut Decision, prior: bool) -> 
     // Only complete ground observations can change a decision. Keep
     // clipped landings, special Rush paths and any hidden hazard with
     // the beam. Relative reward alone cannot override a planned hazard.
-    let measured = d.frame.grounded()
+    let measured = d
+        .evidence
+        .motion
+        .map_or_else(|| d.frame.grounded(), |pose| pose.landed())
         && !d.rush
         && d.evidence.progress.is_some_and(|k| k > 0)
         && d.landing.is_some_and(|(_, clear)| clear)

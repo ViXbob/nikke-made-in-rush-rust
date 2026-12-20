@@ -37,6 +37,14 @@ projected landing on the current frame. Mint means the timing interval
 fits on visible floor and clears detected hazards. Gold means the
 landing is uncertain. A number beyond the playfield has no arrow.
 
+## Phase 5.7 motion and replay
+
+Use `--phase57 online` with the current built-in schema 15 profile.
+The existing `--phase56` spelling remains an alias for the same modes.
+The selected model schema controls the behavior. Supply an older
+`--model` to reproduce its original controller. See the
+[motion design](phase-5.7/README.md) and [replay instructions](phase-5.7/validation.md).
+
 ## Phase 5.6 calibration and replay
 
 Use the [Phase 5.6 workflow](phase-5.6/workflow.md) to import automatic

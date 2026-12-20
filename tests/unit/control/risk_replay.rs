@@ -110,7 +110,7 @@ fn late_gap_decisions() -> Result<()> {
     };
     let manifest = calibration::Manifest::read(Path::new(&path))?;
     let base = visibility::online().online.unwrap().base;
-    ensure!(matches!(base.schema, 12..=14), "expected a gap policy");
+    ensure!(matches!(base.schema, 12..=15), "expected a gap policy");
     for (number, start, paired, forward) in [
         (4, 10168, 10169, None),
         (7, 11585, 11585, Some(11586)),

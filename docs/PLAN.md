@@ -281,6 +281,15 @@ holds until the original deadline on replay. See the
 [schema 3 results](phase-5.6/design-and-status.md) for the first-action
 comparisons, hazard review and evidence on using calibrated rewards.
 
+### Phase 5.7 — Motion and ground contact
+
+Use [one motion estimate](phase-5.7/README.md) for the planner and
+flight controller. Keep appearance, physical contact and input ownership
+separate. Test the live-45 ground detection failure alongside real jumps
+during healing. Compare full attempts against schema 14 with the
+[81-run validation procedure](phase-5.7/validation.md). A new jump
+on old footage needs live evidence before claiming a successful landing.
+
 ### Phase 6 — High-score optimization
 
 - Tune recovery decisions against HP drain, remaining HP, and upgrades.

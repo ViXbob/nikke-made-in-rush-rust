@@ -61,11 +61,17 @@ impl Frame {
                 .any(|m| m.kind == OBSTACLE && m.left <= ROOT_X && ROOT_X < m.right),
         }
     }
+    pub(crate) fn running_face(&self) -> bool {
+        self.face.is_some_and(|p| (525..=555).contains(&p.1))
+    }
+
+    /// A single direct observation. Contact history and launch decisions
+    /// belong to the controller, never to a reconstructed frame.
     pub fn grounded(&self) -> bool {
         self.active
             && self.support.is_some()
             && self.feet.is_some_and(|p| (580..=602).contains(&p.1))
-            && self.face.is_some_and(|p| (525..=555).contains(&p.1))
+            && self.running_face()
     }
     pub fn height(&self) -> Option<f64> {
         self.feet.map(|p| f64::from(p.1))

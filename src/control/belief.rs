@@ -3,6 +3,7 @@
 mod attachment;
 mod cadence;
 pub(super) use attachment::Visibility;
+mod motion;
 mod objects;
 
 use super::{Action, Flight, Policy, next_anchor};
@@ -26,6 +27,7 @@ pub(crate) enum Hook {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Estimate {
+    pub(super) motion: Option<motion::Motion>,
     pub learned: Option<super::learning::Forecast>,
     pub support: attachment::Support,
     pub policy: Policy,
@@ -118,6 +120,7 @@ impl Axis {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Belief {
+    motion: motion::Tracker,
     attachment: attachment::Attachment,
     objects: Objects,
     previous: Option<Frame>,
@@ -707,6 +710,7 @@ impl Belief {
         blink: bool,
         repeat: bool,
         latched: bool,
+        motion: Option<motion::Motion>,
     ) -> (Option<f64>, f64, f64, bool) {
         let (curve, model) = Self::curve(f, flight);
         if self.curve != curve {
@@ -714,7 +718,10 @@ impl Belief {
             self.curve = curve;
         }
         // Choose one height. The crosses, face and feet move together.
-        let feet = f.feet.map(|p| f64::from(p.1));
+        let feet = f
+            .feet
+            .filter(|_| motion.is_none_or(|m| m.reliable_feet))
+            .map(|p| f64::from(p.1));
         let cross = f.healing_y.map(f64::from);
         if !repeat
             && let (Some(a), Some(b)) = (feet, cross)
@@ -777,14 +784,20 @@ impl Belief {
                 0
             };
             prior[mode] += 0.30;
-            if f.grounded() {
+            // Retained support is a consequence of the history. Feeding
+            // it back as new contact would inflate the next posterior.
+            let supported = motion.map_or_else(|| f.grounded(), |m| m.measured());
+            if supported {
                 prior[0] += 0.75;
             }
             let likelihood = if latched {
                 [0., 0.02, 1., 0.01]
-            } else if f.grounded() {
+            } else if supported {
                 [1., 0.08, 0.01, 0.08]
-            } else if measurement.is_some() && f.feet.is_none_or(|p| p.1 < 565) {
+            } else if motion.map_or_else(
+                || measurement.is_some() && f.feet.is_none_or(|p| p.1 < 565),
+                |m| m.ascent || feet.is_some_and(|y| y < 565.),
+            ) {
                 [0.01, 1., 1., 1.]
             } else {
                 [1.; 4]
@@ -801,6 +814,7 @@ impl Belief {
         flight: &Flight,
         sigma: f64,
         policy: Policy,
+        estimate_motion: bool,
     ) -> Estimate {
         let dt = self.previous.map_or(0., |p| frame.t - p.t);
         let target = next_anchor(scene);
@@ -870,8 +884,18 @@ impl Belief {
             self.attachment = attachment::Attachment::default();
             Default::default()
         };
+        let mut motion =
+            estimate_motion.then(|| self.motion.observe(*frame, self.distinct, flight, repeat));
         let (height, age, spread, descending) =
-            self.observe_pose(*frame, flight, blink, repeat, latch);
+            self.observe_pose(*frame, flight, blink, repeat, latch, motion);
+        // Only a high-confidence ground mode can keep an approach alive
+        // on indirect evidence. Never manufacture a landing from it.
+        if let Some(estimate) = &mut motion
+            && estimate.retained()
+            && self.modes[0] < 0.9
+        {
+            estimate.contact = motion::Contact::Unknown;
+        }
         let switched = self.target.zip(world.lamp).is_some_and(|(a, b)| a != b);
         self.target_samples = if world.lamp.is_none() || world.alternate.is_some() {
             0
@@ -888,6 +912,7 @@ impl Belief {
             self.distinct = Some(*frame);
         }
         Estimate {
+            motion,
             learned: None,
             support,
             policy,

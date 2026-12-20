@@ -16,6 +16,9 @@ mod lifecycle;
 #[path = "../../tests/unit/control/live.rs"]
 mod live_runs;
 #[cfg(test)]
+#[path = "../../tests/unit/control/motion_replay.rs"]
+mod motion_replay;
+#[cfg(test)]
 #[path = "../../tests/unit/control/risk_replay.rs"]
 mod risk_replay;
 #[cfg(test)]
@@ -299,8 +302,15 @@ impl Controller {
             && scene.total_score < 0
         {
             let sigma = self.scroll.residual(frame.motion.speed.unwrap_or(0.));
-            self.belief
-                .observe(scene, &mut frame, &self.flight, sigma, self.policy)
+            let estimate_motion = self.online.as_ref().is_some_and(|m| m.base.schema >= 15);
+            self.belief.observe(
+                scene,
+                &mut frame,
+                &self.flight,
+                sigma,
+                self.policy,
+                estimate_motion,
+            )
         } else {
             belief::Estimate::default()
         };

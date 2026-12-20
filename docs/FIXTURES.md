@@ -22,6 +22,11 @@ uses the original pixels at frames 2977–2981 of that attempt.
 The tests run offline and send no input. The first pass saves
 the detections locally for [faster controller checks](#scene-cache).
 
+The [Phase 5.7 comparison](phase-5.7/validation.md) uses all 81 retained
+attempts and 757,291 observations through live-45. Sessions 43 and 44
+are quarantined controller recordings. Their exclusion does not make
+other missing sessions optional.
+
 ## Run the checks
 
 Use [the Windows build environment](../README.md#build-on-windows) and

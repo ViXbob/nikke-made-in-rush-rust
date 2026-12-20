@@ -185,22 +185,32 @@ fn stamp(path: &Path) -> Result<(u64, u64)> {
 /// An explicit lower bound prevents a missing directory or a truncated
 /// runs.csv from silently shrinking the historical corpus.
 fn inventory(through: u32) -> Result<Vec<Id>> {
-    const REQUIRED: [usize; 18] = [5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1, 6, 2, 1];
+    // The two quarantined controller recordings (43 and 44) have no
+    // canonical attempts. All retained sessions still require every run.
+    const REQUIRED: [usize; 23] = [
+        5, 1, 5, 5, 5, 3, 5, 5, 5, 5, 3, 3, 3, 3, 1, 6, 2, 1, 2, 10, 0, 0, 3,
+    ];
     ensure!(
         (33..=9999).contains(&through),
         "expected sessions 23 through at least 33"
     );
     let mut ids = vec![];
     for session in 23..=through {
+        let required = REQUIRED.get((session - 23) as usize).copied();
+        if required == Some(0) {
+            ensure!(
+                through >= 45,
+                "live-{session} is excluded from the retained corpus"
+            );
+            continue;
+        }
         let dir = Path::new(ROOT).join(format!("live-{session:02}"));
         let log = fs::read_to_string(dir.join("runs.csv"))
             .with_context(|| format!("{} missing runs.csv", dir.display()))?;
         let n = log.lines().skip(1).count();
         ensure!(
             (1..=crate::session::MAX_ATTEMPTS as usize).contains(&n)
-                && REQUIRED
-                    .get((session - 23) as usize)
-                    .is_none_or(|&k| k == n),
+                && required.is_none_or(|k| k == n),
             "incomplete live-{session} session"
         );
         for (i, line) in log.lines().skip(1).enumerate() {

@@ -683,7 +683,7 @@ impl Flight {
         if !s.owned
             || s.latched_at < start
             || !self.airborne
-            || recent.iter().all(|p| p.grounded() && p.hook.is_none())
+            || d.evidence.landing_confirmed(recent)
         {
             return None;
         }

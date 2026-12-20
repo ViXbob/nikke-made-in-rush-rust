@@ -134,6 +134,7 @@ impl Online {
                 }
                 if let (Some((_, y)), Some(m)) = (f.feet, f.healing_y)
                     && f.face.is_some()
+                    && e.motion.is_none_or(|m| m.reliable_feet)
                     && e.support.distinct
                 {
                     let delta = f64::from(y - m);

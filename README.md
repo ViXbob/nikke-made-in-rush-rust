@@ -11,6 +11,8 @@ before each input. Phase 5 is the default. Add
 tracking and transfer timing. The optional
 [Phase 5.6 modes](docs/phase-5.6/workflow.md#choose-a-policy) support
 calibration, online adaptation and learning between attempts in one batch.
+[Phase 5.7](docs/phase-5.7/README.md) adds shared ground and takeoff
+evidence. Use `--phase57 online` to replay with the current learned profile.
 See [training results](docs/play/results.md) for the record and the
 [live-38 results](docs/play/results.md#live-38).
 
@@ -96,6 +98,7 @@ frames or reads Space.
 | Review the architecture, score targets and remaining phases | [Plan](docs/PLAN.md) |
 | Review confirmed swing recovery and gap transfers | [Phase 5.5 designs](docs/phase-5.5/README.md#implemented-behavior) |
 | Review Phase 5.6 implementation, evidence and remaining work | [Design and status](docs/phase-5.6/design-and-status.md) · [Long-term design](docs/phase-5.6/README.md) |
+| Inspect Phase 5.7 motion estimates and healing jumps | [Design](docs/phase-5.7/README.md) · [81-run validation](docs/phase-5.7/validation.md) |
 | Fit a model, compare the four modes and reproduce a batch | [Phase 5.6 workflow](docs/phase-5.6/workflow.md) |
 
 Use `.\target\release\rush.exe --help` to list commands. Add `--help` after

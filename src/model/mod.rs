@@ -19,10 +19,15 @@ pub enum Mode {
 
 #[derive(Args, Clone, Default)]
 pub struct Options {
-    /// Phase 5.6 mode. Shadow logs the learned policy while Phase 5.5 remains in control.
-    #[arg(long, value_enum, conflicts_with = "phase55")]
+    /// Learned controller mode. Phase 5.7 starts at schema 15. Shadow keeps Phase 5.5 in control.
+    #[arg(
+        long,
+        visible_alias = "phase57",
+        value_enum,
+        conflicts_with = "phase55"
+    )]
     pub phase56: Option<Mode>,
-    /// A versioned Phase 5.6 model or the pinned snapshot for one attempt.
+    /// A versioned model or the pinned snapshot for one attempt.
     #[arg(long, requires = "phase56", value_name = "FILE")]
     pub model: Option<PathBuf>,
 }
@@ -45,7 +50,7 @@ impl Options {
     }
 }
 
-pub(crate) const VERSION: u32 = 14;
+pub(crate) const VERSION: u32 = 15;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.

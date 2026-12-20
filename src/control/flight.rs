@@ -208,7 +208,7 @@ impl Flight {
     ) -> Decision {
         let f = out.frame;
         let now = f.t;
-        let grounded = recent.iter().all(|r| r.grounded() && r.hook.is_none());
+        let grounded = out.evidence.landing_confirmed(recent);
         let speed = f.motion.speed.filter(|v| (400.0..=1150.0).contains(v));
         if grounded
             && (self.airborne
@@ -224,7 +224,7 @@ impl Flight {
                 return self.release(out, State::Running, "landed");
             }
         }
-        if !self.airborne && (f.feet.is_some_and(|(_, y)| y < 565) || tracked_y < 510) {
+        if !self.airborne && out.evidence.takeoff_observed(f, tracked_y) {
             // Reconcile against the visible takeoff, including manual
             // jumps that happened before or after our proposed tap.
             self.launch = Some(now - 0.045);
@@ -274,7 +274,7 @@ impl Flight {
                 && !out.shield
                 && estimate.is_some_and(|l| !l.clear)
                 && out.anchor.is_some()
-                && f.grounded()
+                && out.evidence.direct_contact(f)
                 && recent[1].grounded()
                 && !recent[0].grounded()
                 && f.hook.is_none()
@@ -289,12 +289,29 @@ impl Flight {
                         && f64::from(m.left - physics::ROOT_X) <= lead + fit.hazard_lead[0]
                 })
         });
-        if (grounded || urgent_beam) && self.launch.is_none() {
+        let retained = out.evidence.motion.is_some_and(|m| m.retained());
+        if (grounded || retained || urgent_beam) && self.launch.is_none() {
             let Some(v) = speed else {
                 return out.set(State::Running, Action::Wait, "measure-speed");
             };
             if ready {
                 let cue = takeoff(scene, v, estimate, out.anchor, out.rush);
+                // A carried stance can rescue a measured, approaching
+                // edge. Other routes still require direct contact.
+                if retained
+                    && (out.rush
+                        || scene.hp <= 0
+                        || !matches!(out.evidence.progress, Some(1..))
+                        || !matches!(cue, Some("gap" | "gap-route"))
+                        || !scene.objects().iter().any(|mark| {
+                            mark.kind == GAP
+                                && mark.quality > 0
+                                && f.support
+                                    .is_some_and(|(_, lip)| mark.left.abs_diff(lip) <= 5)
+                        }))
+                {
+                    return out.set(State::Running, Action::Wait, "approach");
+                }
                 out.plan = planner::ground(scene, out, v);
                 let prior = out.plan.map_or(cue.is_some(), |p| p.now() == Action::Jump);
                 if planner::jump(scene, &mut out, prior) {
@@ -318,7 +335,7 @@ impl Flight {
             return out.set(
                 if self.launch.is_some() {
                     State::Jumping
-                } else if f.grounded() {
+                } else if out.evidence.direct_contact(f) {
                     State::Suspended
                 } else {
                     State::Falling
