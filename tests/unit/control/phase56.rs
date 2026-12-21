@@ -241,6 +241,7 @@ fn high_speed_descent_can_replace_a_fit_from_an_earlier_speed() {
             1009.,
             curve.seconds - 0.14,
             Some((curve, margin)),
+            false,
         )
     };
     let g = assess(&scene, d);

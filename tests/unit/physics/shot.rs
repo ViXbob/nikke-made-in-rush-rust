@@ -7,6 +7,7 @@ fn shot(kind: ShotKind) -> ProjectileInput {
         lamp: None,
         speed: None,
         face: None,
+        face_x: None,
         feet: None,
         descent: None,
         rush: false,

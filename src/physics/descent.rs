@@ -133,6 +133,48 @@ pub(crate) fn landing(samples: &[Frame; 3], m: Forecast) -> Option<(i32, i32, f6
     ))
 }
 
+/// Distinct poses between release and the next press, training sessions
+/// live-23..40 and manual 1..4. Use median increments at the center and
+/// the observed lower/upper shoe increments for shared sensitivity runs.
+/// One world step may span several callbacks. Repeats add no motion.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Released {
+    pub face: f64,
+    pub feet: f64,
+    pub dy: f64,
+}
+
+pub(crate) fn released(
+    phase: usize,
+    face: f64,
+    feet: f64,
+    steps: usize,
+    residual: f64,
+) -> Released {
+    // The tucked/extended shoe animations separate even at the same face Y.
+    let slot = if residual < 0. {
+        0
+    } else if residual > 0. {
+        2
+    } else {
+        1
+    };
+    let mut y = face;
+    let mut shoe = feet;
+    let mut dy = 0.;
+    for i in 0..steps {
+        let index = (phase + i).min(2);
+        dy = [[14., 14., 14.], [13., 14., 14.], [14., 14., 14.]][index][slot];
+        shoe += [[10., 12., 25.], [1., 9., 10.], [-2., -1., 1.]][index][slot];
+        y += dy;
+    }
+    Released {
+        face: y,
+        feet: shoe,
+        dy,
+    }
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/physics/descent.rs"]
 mod tests;

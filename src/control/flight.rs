@@ -65,6 +65,9 @@ pub(super) struct Flight {
     pub(super) fit_sample: Option<Frame>,
     pub(super) launch: Option<f64>,
     pub(super) jump_pressed: Option<f64>,
+    // A deferred high pass keeps its measured target identity through
+    // repeats. Re-evaluate on the next distinct pose, never queue a key.
+    pub(super) deferred: Option<(u32, f64)>,
     pub(super) gap_blink: bool,
     pub(super) rising_face: Option<Frame>,
     pub(super) laser_jump: bool,
@@ -423,6 +426,9 @@ impl Flight {
                     (_, Some(p)) if p.curve => "curve-and-motion",
                     _ => "measured-motion",
                 };
+                let following = self.deferred.is_some_and(|(id, t)| {
+                    out.evidence.target == Some(id) && now - t <= planner::window::MAX_POSE_AGE
+                });
                 let decision = planner::compare_shot(
                     &mut out,
                     Action::Transfer,
@@ -440,6 +446,7 @@ impl Flight {
                                     v,
                                     now - swing.fit_time,
                                     swing.prediction,
+                                    following,
                                 )
                             } else {
                                 Default::default()
@@ -519,6 +526,19 @@ impl Flight {
                         choice.filter(|_| out.plan.is_none_or(|p| p.now() == Action::Transfer))
                     },
                 );
+                if new_pose {
+                    let rank = out.comparison.rank;
+                    self.deferred = out
+                        .evidence
+                        .target
+                        .filter(|_| {
+                            decision.is_none()
+                                && out.comparison.gap.physical
+                                && rank.ranked
+                                && rank.choice == "risk-wait"
+                        })
+                        .map(|id| (id, now));
+                }
                 if let Some(why) = decision {
                     return self.press(out, Action::Transfer, why);
                 }

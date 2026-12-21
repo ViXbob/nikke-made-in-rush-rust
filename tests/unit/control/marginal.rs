@@ -13,6 +13,7 @@ use std::sync::Arc;
 // Save one pre-press projection for offline inspection. The controller
 // reads neither the saved values nor the later images used to date them.
 thread_local! {
+    static FORECAST:std::cell::RefCell<Option<Descent>>=const {std::cell::RefCell::new(None)};
     static PROJECTED: std::cell::RefCell<Option<Vec<Coverage>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -22,10 +23,52 @@ pub(super) fn capture_projection(motion: &Descent, scores: &[Coverage]) {
             if let Some(saved) = slot
                 && saved.is_empty()
             {
+                FORECAST.set(Some(motion.clone()));
                 saved.extend_from_slice(scores);
             }
         });
     }
+}
+
+pub(crate) fn begin_window() {
+    FORECAST.set(None);
+    PROJECTED.set(Some(Vec::new()));
+}
+
+/// Reprice the pre-press branch at a particular world advance. Do not
+/// use the recorded outbound hook or its effect on the player pose.
+pub(crate) fn take_window(steps: &[usize]) -> anyhow::Result<Vec<(f64, f64, risk::Pair)>> {
+    let scores = PROJECTED.take().unwrap();
+    let descent = FORECAST
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("missing projection"))?;
+    let m = descent.learned.unwrap();
+    let mut prev = 0;
+    let mut result = Vec::new();
+    for (i, &step) in steps.iter().enumerate() {
+        let mut future = m;
+        let mut opportunities = scores[step..].to_vec();
+        if i > 0 {
+            let delta = step - prev;
+            future.cadence = if delta == 0 {
+                m.after_repeat
+            } else {
+                m.after_step[usize::from(delta > 1)]
+            };
+            if delta > 1 {
+                let v = &mut opportunities[0];
+                v.shot = v.after_multiple.unwrap_or(v.shot);
+            }
+        }
+        let p = risk::compare(&opportunities, future).unwrap();
+        let face = descent.forecast(step);
+        let feet = descent
+            .projected(step, 0.)
+            .map_or(descent.feet + face - descent.y, |p| p.feet);
+        result.push((face, feet, p));
+        prev = step;
+    }
+    Ok(result)
 }
 
 #[test]
@@ -318,6 +361,7 @@ fn multi_tick_descent_can_rescue_only_an_eligible_fatal_gap() {
             860.,
             t,
             (case != "short").then_some(fit),
+            false,
         );
         d.comparison.gap = g;
         let reference = Reference {

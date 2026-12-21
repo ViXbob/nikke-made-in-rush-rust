@@ -5,10 +5,12 @@ or swinging. Phase 5.7 decides how much to trust each observation before
 using it to classify motion. Schema 15 is the first profile to use this
 path. Schema 16 extends the [Phase 5.6](../phase-5.6/README.md) SHOT and
 WAIT comparison to [initial grapples on measured descents](../PHYSICS.md#initial-grapple-during-a-jump-in-schema-16).
+Schema 17 adds [late transfer contact and release motion](../PHYSICS.md#late-transfers-in-schema-17).
 
 [Replay and validation](validation.md) covers live-23 through live-42 and
 live-45. The [initial grapple study](validation.md#initial-grapple-study)
-adds live-46. The full recordings and review artifacts stay local.
+adds live-46. The [transfer study](validation.md#late-transfer-study)
+adds live-47. The full recordings and review artifacts stay local.
 
 ## The missed gap
 

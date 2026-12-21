@@ -169,3 +169,82 @@ try {
     Remove-Item Env:RUSH_GRAPPLE_MANIFEST, Env:RUSH_GRAPPLE_OUT
 }
 ```
+
+## Late transfer study
+
+Schema 17 prices early high passes on released swings. The
+[transfer replay](../../tests/unit/control/transfer_replay.rs) runs
+independent controllers on 87 complete attempts and 821,303 frames.
+It compares schema 16 with each of four components alone, successive
+combinations, and the full policy. Each uses only detections, focus and
+the two recording clocks. The shot labels are reserved for scoring.
+
+| Component | Change |
+| --- | --- |
+| P0 | Sampled hook path, forward displacement and lamp-relative motion |
+| P1 | Conditional contact probability outside observed catch support |
+| P2 | Distinct descent steps with separate shoe and face motion |
+| P3 | Future eligibility from a timed intercept and fresh target evidence |
+
+The isolated contact correction can delay a successful transfer. Its
+calibration assumes the new trajectory. Keep the component switches for
+offline diagnosis. Normal schema 17 snapshots use all four. Older
+snapshots retain their own behavior.
+
+The full policy preserves all confirmed catches and jump presses. Four
+unconfirmed transfer decisions change. Live-25/2 frame 8191 and live-47/2
+frame 8553 and live-47/3 frame 6984 are recorded misses. Live-29/4
+did not fire at 6178 in the original recording, so the later player
+pose is observable. The new replay transfers at 6180. The original
+Phase 5.5 assertions are still checked separately.
+
+### Interpreting the six-frame traces
+
+On live-47 the first differing frame is a real replay comparison. A
+normal replay after that frame sees the original outgoing hook even
+though schema 17 chose WAIT. It cannot establish whether a delayed shot
+would attach. Two separate diagnostics address different questions.
+
+* `projection-2.csv` and `projection-3.csv` evaluate the saved SHOT and
+  WAIT branches from the key frame. Lamp displacement indexes the
+  projected game step. A repeat does not create a new pose. Ranges are
+  extrema under paired perturbations of the fitted model.
+* `replanned-2.csv` and `replanned-3.csv` use separate controller clones.
+  They remove the original hook, hold the pre-shot horizontal player
+  position and project vertical motion onto the observed terrain and
+  lamp clock. They stop scoring after the first alternative press.
+  These input-dependent scenarios exercise the live decision path.
+  They cannot produce a real hit label.
+
+The [physics notes](../PHYSICS.md#late-transfers-in-schema-17) describe
+the sparse edge calibration. Only two identified training misses support
+it. Leave-one-session-out refits of the added correction misclassify one
+additional successful transfer in live-35/1. This is distinct from the
+unchanged action with the shipped profile. The late projected probabilities
+are particularly uncertain once the pose leaves the fitted window.
+
+For a fresh comparison, use an unused output directory and specify the
+manifest explicitly. The import excludes the two flagged controller
+sessions. The five manual recordings belong to projectile calibration
+only.
+
+```powershell
+$dir = 'recordings/transfer-study'
+New-Item -ItemType Directory -Path $dir
+& target/release/rush.exe import-auto --through 47 --workers 5 --output "$dir/history.json"
+$env:RUSH_TRANSFER_MANIFEST = "$dir/history.json"
+try {
+    $env:RUSH_TRANSFER_OUT = "$dir/online"
+    cargo test --release --locked --lib control::transfer_replay::history -- --ignored --exact --nocapture
+    $env:RUSH_TRANSFER_FROZEN = '1'
+    $env:RUSH_TRANSFER_OUT = "$dir/frozen"
+    cargo test --release --locked --lib control::transfer_replay::history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_TRANSFER_MANIFEST, Env:RUSH_TRANSFER_OUT, Env:RUSH_TRANSFER_FROZEN -ErrorAction SilentlyContinue
+}
+```
+
+Use the [matched evaluator](../phase-5.6/workflow.md#compare-and-reproduce)
+with the same manifest and a schema 16 incumbent for chronological
+batch comparison. Keep the strict guard results and verify the journal
+even if the historical assertions fail.

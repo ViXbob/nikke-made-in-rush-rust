@@ -82,6 +82,8 @@ pub(crate) struct Fit {
     pub gap: Option<GapPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grapple: Option<GrapplePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_study: Option<super::transfer::Study>,
 }
 
 pub(crate) fn logistic<const N: usize>(x: [f64; N], coefficients: [f64; N]) -> f64 {
@@ -157,8 +159,17 @@ impl Fit {
         }
     }
 
-    pub fn transfer(&self, speed: f64, timing: Option<Timing>) -> Transfer {
+    pub fn study(&self, schema: u32) -> super::transfer::Study {
+        if schema >= 17 {
+            self.transfer_study.unwrap_or(super::transfer::Study::ALL)
+        } else {
+            super::transfer::Study::default()
+        }
+    }
+
+    pub fn transfer(&self, speed: f64, timing: Option<Timing>, schema: u32) -> Transfer {
         Transfer {
+            study: self.study(schema),
             gap: self.gap,
             support: self.advances.map(|row| row.map(f64::from).iter().sum()),
             now: self.delay(false, ShotKind::Transfer, false, Some(speed), timing),
@@ -179,6 +190,7 @@ pub(crate) struct Grapple {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Transfer {
+    pub study: super::transfer::Study,
     pub gap: Option<GapPolicy>,
     pub support: [f64; 2],
     pub now: [f64; 3],
@@ -225,6 +237,7 @@ impl Contact {
     }
 
     pub fn probability(self, path: Intercept, kind: ShotKind) -> f64 {
-        Self::features(path, kind).map_or(0., |x| logistic(x, self.coefficients))
+        let prior = Self::features(path, kind).map_or(0., |x| logistic(x, self.coefficients));
+        path.edge.map_or(prior, |k| k.adjust(prior))
     }
 }

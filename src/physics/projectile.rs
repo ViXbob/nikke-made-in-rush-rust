@@ -7,6 +7,7 @@ use crate::vision::{Scene, kind::ANCHOR};
 
 pub(crate) mod probability;
 pub mod shot;
+pub(crate) mod transfer;
 
 /// Associate a *measured* old lamp with a new box. A lamp that moved
 /// against the scroll, or multiple compatible boxes, cannot determine
@@ -80,6 +81,7 @@ pub(crate) struct Intercept {
     pub height_error: f64,
     pub steps_to_lamp: f64,
     pub center_error: [f64; 2],
+    pub edge: Option<transfer::Contact>,
 }
 
 // Relative to the measured chandelier marker, including the extent of

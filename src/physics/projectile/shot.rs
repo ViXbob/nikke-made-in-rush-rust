@@ -40,6 +40,8 @@ pub struct ProjectileInput {
     pub lamp: Option<[i32; 2]>,
     pub speed: Option<f64>,
     pub face: Option<f64>,
+    #[serde(default)]
+    pub face_x: Option<i32>,
     pub feet: Option<f64>,
     pub descent: Option<f64>,
     #[serde(default)]
@@ -209,10 +211,11 @@ pub(crate) fn simulate(
         "invalid target"
     );
     ensure!(
-        [input.face, input.feet]
-            .into_iter()
-            .flatten()
-            .all(|v| (0.0..740.).contains(&v))
+        input.face_x.is_none_or(|x| (0..960).contains(&x))
+            && [input.face, input.feet]
+                .into_iter()
+                .flatten()
+                .all(|v| (0.0..740.).contains(&v))
             && input.descent.is_none_or(f64::is_finite),
         "invalid launch pose"
     );
@@ -257,7 +260,19 @@ pub(crate) fn simulate(
                 descent: input.descent.unwrap_or(19.),
                 lag,
             };
-            calibrated((x, y), speed, pose, lag as f64, available, p, fit)
+            let mut path = calibrated((x, y), speed, pose, lag as f64, available, p, fit);
+            if !estimated_pose && let Some(contact) = &model.shots {
+                super::transfer::refine(
+                    &mut path,
+                    (x - super::transfer::offset(face, input.face_x), y),
+                    speed,
+                    pose,
+                    [lag as f64, available, 0.],
+                    p,
+                    contact.study(model.schema),
+                );
+            }
+            path
         }
     });
     Ok((Some(paths), estimated_pose))

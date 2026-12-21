@@ -53,11 +53,12 @@ fn rescue_requires_current_pose_stable_lamp_and_supported_coast() {
     let (scene, d, samples) = candidate();
     let fit = physics::trajectory(823., Some(430)).unwrap();
     let elapsed = fit.0.seconds - 132. / 823.;
-    let consider =
-        |s: &Scene, f: &[Frame; 3], d| planner::window::rescue(s, f, d, 823., elapsed, Some(fit));
+    let consider = |s: &Scene, f: &[Frame; 3], d| {
+        planner::window::rescue(s, f, d, 823., elapsed, Some(fit), false)
+    };
     let g = consider(&scene, &samples, d);
     assert!(g.fire && g.now.possible > 0. && g.wait.possible == 0.);
-    assert!(!planner::window::rescue(&scene, &samples, d, 823., elapsed, None).fire);
+    assert!(!planner::window::rescue(&scene, &samples, d, 823., elapsed, None, false).fire);
     for case in [
         "unknown",
         "ambiguous",

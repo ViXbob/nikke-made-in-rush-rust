@@ -285,7 +285,12 @@ pub(in crate::control) fn choose(
         cmp.wait.fatal = pair.wait.loss;
         let projected =
             reference.advance && !reference.closing && !reference.aligned && cmp.projected_skip;
-        let can_rescue = d.evidence.policy.rescue && f64::from(x) <= outer && g.now.possible > 0.;
+        let can_rescue = d.evidence.policy.rescue
+            && if g.physical {
+                g.now.intercept
+            } else {
+                f64::from(x) <= outer && g.now.possible > 0.
+            };
         // Only pinned schema 12 replays protect the old timing proposal.
         // A paired winner can now advance or defer it. When both rules
         // fire, preserve the more specific rescue reason below.

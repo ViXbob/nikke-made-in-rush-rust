@@ -28,6 +28,9 @@ mod risk_replay;
 #[path = "../../tests/unit/control/controller.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "../../tests/unit/control/transfer_replay.rs"]
+mod transfer_replay;
+#[cfg(test)]
 #[path = "../../tests/unit/control/visibility.rs"]
 mod visibility;
 
@@ -329,7 +332,7 @@ impl Controller {
                         progress: evidence.progress,
                         ..t
                     });
-                    learned.transfer = Some(fit.transfer(learned.speed, timing));
+                    learned.transfer = Some(fit.transfer(learned.speed, timing, learned.schema));
                     if learned.schema >= 16 {
                         learned.grapple = Some(fit.grapple(learned.speed, timing));
                     }

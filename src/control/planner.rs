@@ -477,10 +477,12 @@ impl<'a> Search<'a> {
         }
         // The initial gap comparison already searched all future usable
         // launches. A WAIT must not revive the old reach ladder here.
-        if !p.swing
-            && n.first.is_none()
+        if n.first.is_none()
             && self.shot.is_none()
-            && self.current.comparison.grapple.is_some()
+            && ((!p.swing && self.current.comparison.grapple.is_some())
+                || (p.swing
+                    && self.current.comparison.gap.physical
+                    && self.current.comparison.rank.ranked))
             && self.current.comparison.gap.risk.is_some()
         {
             return;

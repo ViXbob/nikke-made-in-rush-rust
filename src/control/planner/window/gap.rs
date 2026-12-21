@@ -29,11 +29,14 @@ pub(crate) struct Coverage {
     // Preserve both even when the legacy comparison abstains.
     pub(super) shot: risk::Shot,
     pub(super) after_multiple: Option<risk::Shot>,
+    // At least one deadline-limited path to a nonfatal attachment.
+    pub(crate) intercept: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Assessment {
     pub closing: bool,
+    pub physical: bool,
     pub risk: Option<risk::Pair>,
     pub coast: route::Coast,
     pub now: Coverage,
@@ -56,7 +59,7 @@ pub(crate) struct Assessment {
 // outward sample. Counts use non-Rush gap transfers in live-23..30.
 const RESPONSE: [(usize, f64); 3] = [(1, 287. / 452.), (2, 141. / 452.), (3, 24. / 452.)];
 const BAND: f64 = 0.08;
-pub(super) const MAX_POSE_AGE: f64 = 0.070;
+pub(in crate::control) const MAX_POSE_AGE: f64 = 0.070;
 
 impl Coverage {
     // Can waiting recover any response that is already lost? Compare
@@ -91,7 +94,11 @@ impl Coverage {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Descent {
+    offset: i32,
+    upper_pass: bool,
+    following: bool,
     multiple: bool,
     lamp: (i32, i32),
     speed: f64,
@@ -105,6 +112,37 @@ struct Descent {
 }
 
 impl Descent {
+    fn study(&self) -> projectile::transfer::Study {
+        self.learned
+            .and_then(|m| m.transfer)
+            .map(|m| m.study)
+            .unwrap_or_default()
+    }
+
+    fn observed_phase(&self) -> Option<usize> {
+        if !self.upper_pass || self.dy <= 0. {
+            return None;
+        }
+        projectile::transfer::phase(self.y)
+    }
+
+    fn physical(&self) -> bool {
+        self.study().opportunities && (self.observed_phase().is_some() || self.following)
+    }
+
+    fn projected(&self, step: usize, residual: f64) -> Option<physics::descent::Released> {
+        if !self.study().descent || step == 0 {
+            return None;
+        }
+        Some(physics::descent::released(
+            self.observed_phase()?,
+            self.y,
+            self.feet,
+            step,
+            residual,
+        ))
+    }
+
     /// A future contact is usable only if the lamp is still tracked,
     /// the pose is descending and the controller can issue a transfer.
     /// Use only the current flight. A later recorded hook belongs to
@@ -116,6 +154,13 @@ impl Descent {
         let dy = y - self.forecast(wait - 1);
         if x <= ROOT_X + 100 || dy <= 0. || self.remaining - step < 1. {
             return Opportunity::Unavailable;
+        }
+        if self.physical() && rescue {
+            return if score.intercept {
+                Opportunity::Ready
+            } else {
+                Opportunity::Unavailable
+            };
         }
         let face = y.round() as i32;
         if route::transfer_ready(x, face, self.speed) {
@@ -163,6 +208,9 @@ impl Descent {
     }
 
     fn forecast(&self, ticks: usize) -> f64 {
+        if let Some(p) = self.projected(ticks, 0.) {
+            return p.face;
+        }
         // Recent measured descent corrects the fitted local slope. Blend
         // back toward the calibrated curve for the longer tail.
         let Some(model) = self.model else {
@@ -220,36 +268,43 @@ impl Descent {
                     && let Some(fit) = m.profile.launch
                 {
                     // The fitted lag is relative to the decision pose.
-                    let face = self.forecast(wait);
-                    let pose = physics::launch::Pose {
-                        face,
-                        feet: self.feet + face - self.y,
-                        descent: self.dy,
-                        lag: first,
+                    let forecast = |residual| {
+                        let face = self.forecast(wait);
+                        let next = self.projected(wait, residual);
+                        let pose = physics::launch::Pose {
+                            face: next.map_or(face, |v| v.face),
+                            feet: next.map_or(self.feet + face - self.y, |v| v.feet),
+                            descent: next.map_or(self.dy, |v| v.dy),
+                            lag: first,
+                        };
+                        let start = (launch + 1) as f64;
+                        let mut h = projectile::shifted(
+                            self.lamp,
+                            self.speed,
+                            pose,
+                            [start, available],
+                            m.profile,
+                            fit,
+                            residual,
+                        );
+                        projectile::transfer::refine(
+                            &mut h,
+                            (self.lamp.0 - self.offset, self.lamp.1),
+                            self.speed,
+                            pose,
+                            [start, available, residual],
+                            m.profile,
+                            self.study(),
+                        );
+                        h
                     };
-                    let path = projectile::calibrated(
-                        self.lamp,
-                        self.speed,
-                        pose,
-                        (launch + 1) as f64,
-                        available,
-                        m.profile,
-                        fit,
-                    );
+                    let path = forecast(0.);
                     let landing = (path.hit != Hit::Miss)
                         .then(|| self.continuation(scene, wait, path.ticks))
                         .flatten();
                     if let (Some(weights), Some(model)) = (limits, m.transfer) {
                         let escapes = [-1., 1.].map(|residual| {
-                            let h = projectile::shifted(
-                                self.lamp,
-                                self.speed,
-                                pose,
-                                [(launch + 1) as f64, available],
-                                m.profile,
-                                fit,
-                                residual,
-                            );
+                            let h = forecast(residual);
                             if h.hit != Hit::Miss
                                 && self.continuation(scene, wait, h.ticks)
                                     == Some(route::Coast::FatalGap)
@@ -275,6 +330,12 @@ impl Descent {
                 };
                 let i = first - 1;
                 if let Some(model) = m.transfer {
+                    if path.hit != Hit::Miss
+                        && !path.unsupported
+                        && landing != Some(route::Coast::FatalGap)
+                    {
+                        score.intercept = true;
+                    }
                     let hit = model.contact.probability(path, physics::ShotKind::Transfer);
                     if wait == 0 {
                         score.shot.predict(model.now[i], path, landing, hit);
@@ -339,6 +400,7 @@ pub(in crate::control) fn rescue(
     v: f64,
     elapsed: f64,
     fit: Option<(Prediction, f64)>,
+    following: bool,
 ) -> Assessment {
     let mut result = Assessment {
         reason: "unverified-coast",
@@ -477,10 +539,37 @@ pub(in crate::control) fn rescue(
         return result;
     };
     let y = f.face.unwrap().1;
+    let offset = projectile::transfer::offset(y.into(), f.face.map(|v| v.0));
+    // On a high pass an error of even one pixel per world tick can
+    // move the sixth sample outside support. Bound the smoothed scroll by
+    // the displacement of this lamp. Two rounded endpoints allow ±1 px.
+    let mut speed = e.learned.map_or(v, |m| m.speed);
+    if x > route::TRANSFER_X
+        && projectile::transfer::phase(y.into()).is_some()
+        && e.learned
+            .and_then(|m| m.transfer)
+            .is_some_and(|m| m.study.geometry)
+        && let (Some(start), Some(prev), Some(last)) = (a.anchor, b.anchor, e.progress)
+        && (1..=55).contains(&(start - prev))
+        && (1..=55).contains(&(prev - x))
+        && (1..=3).contains(&last)
+    {
+        let prior = (f64::from(start - prev) * 60. / speed).round().max(1.);
+        let duration = (prior + f64::from(last)) / 60.;
+        let travel = f64::from(start - x);
+        speed = speed.clamp((travel - 1.) / duration, (travel + 1.) / duration);
+    }
+    let upper_pass = x > route::TRANSFER_X
+        && e.learned.is_some_and(|m| {
+            projectile::transfer::upper_pass((x - offset, lamp.1), y.into(), speed, m.profile)
+        });
     let motion = Descent {
+        upper_pass,
+        following,
+        offset,
         multiple: matches!(e.progress, Some(2..)),
         lamp,
-        speed: e.learned.map_or(v, |m| m.speed),
+        speed,
         learned: e.learned,
         measured: d.comparison.forecast.measured,
         y: y.into(),
@@ -499,6 +588,7 @@ pub(in crate::control) fn rescue(
             score.opportunity = motion.opportunity(delay, score, e.policy.rescue);
         }
     }
+    result.physical = motion.physical() && result.coast == route::Coast::FatalGap;
     result.now = scores[0];
     result.closing = e
         .learned
@@ -592,3 +682,5 @@ pub(in crate::control) fn rescue(
 #[cfg(test)]
 #[path = "../../../../tests/unit/control/marginal.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{begin_window, take_window};

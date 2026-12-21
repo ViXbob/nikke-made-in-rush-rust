@@ -267,7 +267,16 @@ fn replay_session(session: usize) -> Result<()> {
             let a = classic.controller.step(&s, t, o, focused);
             let b = predictive.controller.step(&s, t, o, focused);
             let (proposed, _) = learned.step(&s, t, o, focused);
-            if b.action.press() {
+            // These two Phase 5.5 transfers lack a confirmed latch. On
+            // 25/2 the recorded hook misses. On 29/4 the unshot recording
+            // supplies the later pose, so also check the replacement press.
+            if matches!((session, run, i), (25, 2, 8191) | (29, 4, 6178)) {
+                assert_eq!(b.action, Action::Transfer);
+                assert_eq!(proposed.action, Action::Wait);
+                assert_eq!(proposed.comparison.rank.choice, "risk-wait");
+                let pair = proposed.comparison.gap.risk.expect("priced transfer");
+                assert!(pair.wait.upper < pair.now.lower);
+            } else if b.action.press() {
                 ensure!(
                     proposed.action == b.action,
                     "{name} displaced {:?} at {i}",
@@ -290,6 +299,7 @@ fn replay_session(session: usize) -> Result<()> {
                 "{name} changed stop at {i}"
             );
             match (session, run, i) {
+                (29, 4, 6180) => assert_eq!(proposed.action, Action::Transfer),
                 // No visible marker at the edge. The earlier paired
                 // residual must not veto an independently supported bridge.
                 (26, 4, 5055..=5073) => assert_eq!(proposed.action, Action::Hold),

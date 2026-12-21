@@ -220,6 +220,64 @@ and the risk estimates describe the immediate rescue only. The same
 observations, repeats and expiration. Compare the paired differences
 under shared errors. The displayed extrema are sensitivity ranges.
 
+### Late transfers in schema 17
+
+The [transfer model](../src/physics/projectile/transfer.rs) distinguishes
+a geometric crossing from a held attachment. A visible hook can pass
+through the upper left of the old rectangle without latching. It also
+rises more slowly near the end of its outward path. For a measured
+non-Rush transfer, the existing response model still assigns probability
+to each of the three response lags. The following correction applies to
+the one-tick branch when the lamp is beyond X 610 at dispatch and six
+outward samples fit in the remaining time.
+
+The fit used live-23 through live-40 and manual sessions 1–4. Of the
+98 labeled launches with identified early response and covered poses,
+96 caught and two missed. The rows below give median vertical offsets
+from the face at dispatch by outward slot, in pixels, before snap.
+
+| Face Y | Launches | 0 | 1 | 2 | 3 | 4 | 5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 382–392 | 53 | −60 | −86 | −112 | −136 | −159 | −180 |
+| 393–401 | 45 | −54 | −80 | −104 | −127 | −149 | −169 |
+
+Interpolate the hook and the moving lamp between ticks. Track both
+the time inside the inner rectangle and the nearest sampled distance
+to it. Forward displacement outside the ordinary face X envelope
+shifts the launch origin. Offline shot queries can supply `face_x`.
+Two distinct lamp displacements constrain scroll with a pixel of
+rounding allowance between endpoints.
+
+The sixth sample is the last slot with measurable support in both
+phases. Compare its leftward and upward offsets jointly against the
+frontier of the caught paths. For each catch, take the larger excess
+over its two coordinates, then use the smallest nonnegative distance
+to the set of supported pairs. The empirical 90th percentile errors
+are 2.89 px horizontally and 1 px vertically from 27 visible sixth
+samples. For a high pass outside support, taper the pooled contact
+probability toward the smoothed miss rate at the observed edge. A
+longer inner crossing reduces that correction. The two identified
+misses give a Beta(2.5, 0.5) posterior under a Jeffreys prior. Paired
+scenarios vary the miss rate by one posterior standard deviation and
+shift the trajectory. These are sensitivity bounds. The edge sample
+is too small to establish precise probabilities for unfamiliar shots.
+
+For a high pass with a measured fatal gap, the [release forecast](../src/physics/descent.rs)
+uses distinct poses. In the two phases, 110 and 18 observed one-tick
+transitions gave median face increments of 14 px and shoe increments
+of 12 and 9 px respectively. The lower and upper trajectories also
+vary shoe motion. Later increments have very little support and are
+extrapolations. Repeats cost time but do not advance this trajectory.
+
+The [planner](../src/control/planner/window/gap.rs) counts a supported
+intercept before expiry in the main WAIT comparison, including when
+the old angle gate would have admitted it only as a hypothetical
+rescue. A deferred comparison retains the target identity for at most
+the existing pose freshness interval. The next distinct observation
+must independently pass the lamp, descent, hazard and input checks.
+No future input is queued. Outside support the prior comparison remains
+available. See the [87-run study](phase-5.7/validation.md#late-transfer-study).
+
 ### Full high-speed swings in Phase 5.6
 
 Schema 3 adds a separate [high-speed fit](../src/physics/fast.rs) for
