@@ -13,6 +13,9 @@ tracking and transfer timing. The optional
 calibration, online adaptation and learning between attempts in one batch.
 [Phase 5.7](docs/phase-5.7/README.md) adds shared ground and takeoff
 evidence. Use `--phase57 online` to replay with the current learned profile.
+Opt into [Phase 6 collection shots](docs/phase-6.md) with `--phase6 online`.
+After a swing, the controller can cast through elevated pickups on a clear
+landing without targeting another lamp.
 See [training results](docs/play/results.md) for the record and the
 [live-38 results](docs/play/results.md#live-38).
 

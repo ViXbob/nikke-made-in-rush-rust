@@ -37,6 +37,7 @@ fn frames(rush_hp: &[(i32, i32)], verified: bool) -> (Attempt, Vec<Decision>) {
         let t = i as u64 * 16_667;
         ds.push(c.step(&s, t, t, true));
         run.inputs.push(Input {
+            rush_face: false,
             capture: t,
             observed: t,
             focus: true,

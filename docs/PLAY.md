@@ -135,7 +135,10 @@ for a remapped shared binding. A single letter A–Z or Space is supported.
 The controller resolves the binding to a Windows scan code at startup
 and uses it for both press and release. Manual recording still observes
 Space. Use `--no-frames` and omit `--preview`, `--damage-clips`, `--healing-clips` and
-`--ending-clip` to skip pixel readback.
+`--ending-clip` to skip pixel readback for the original policies.
+With [schema 22 Rush face recovery](phase-6.0/README.md#supplemental-face-measurement)
+enabled, the controller also reads normalized pixels for pose checks.
+`--no-frames` still suppresses the full archive.
 
 Missing terrain releases the key. Focus loss, an unknown screen, a result
 card, a stale capture, a failed takeoff or an emergency stop ends armed play. A watchdog

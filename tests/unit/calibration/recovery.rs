@@ -61,6 +61,7 @@ fn sample(y: i32) -> (Attempt, Vec<Decision>) {
         proposal.evidence.latch = i == 5;
         d.push(proposal);
         a.inputs.push(Input {
+            rush_face: false,
             capture: t,
             observed: t,
             focus: true,

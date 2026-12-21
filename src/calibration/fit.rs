@@ -1055,6 +1055,7 @@ pub fn fit(opts: Fit) -> Result<()> {
     let body = hazards.fit(opts.train_through)?;
     let motion_fit = motion.fit(opts.train_through);
     let m = ModelSnapshot {
+        rush_entry: None,
         schema: if opts.launch_geometry { 10 } else { 9 },
         shots: None,
         detector: model::detector(),
@@ -1087,6 +1088,7 @@ pub fn fit(opts: Fit) -> Result<()> {
             heals: train.heal.len() as u32,
         },
         physics: Profile {
+            collection: None,
             recovery: Some(recovery),
             motion: Some(motion_fit),
             body: Some(body),

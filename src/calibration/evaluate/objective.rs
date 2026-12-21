@@ -60,7 +60,9 @@ impl Comparison {
             contrast: routes::Review::default(),
         };
         for (i, (f, before)) in run.inputs.iter().zip(baseline).enumerate() {
-            let d = p.active.step(&f.scene, f.capture, f.observed, f.focus);
+            let d = p
+                .active
+                .step_with_face(&f.scene, f.capture, f.observed, f.focus, f.rush_face);
             balance.check(i, &d, f.observed, &mut metric)?;
             if (d.reason == "stationary") != (before.reason == "stationary") {
                 row.changed_stops += 1;

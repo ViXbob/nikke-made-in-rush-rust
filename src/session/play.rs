@@ -186,7 +186,7 @@ pub fn run(mut options: PlayOptions) -> Result<()> {
                     "eligible_for_repeat":repeat,"limit":runs}),
             )?;
         }
-        if let (Some(learner), Some(mode)) = (&mut learner, options.learning.phase56) {
+        if let (Some(learner), Some(mode)) = (&mut learner, options.learning.mode()) {
             let started = Instant::now();
             let ready = || !keyboard::interrupted() && capture::focused(window);
             let another = repeat && ready();
@@ -264,12 +264,13 @@ fn play_once(
         keyboard::send(scan, down)
     })));
     let output = Arc::clone(&guard);
-    let learning = snapshot.zip(options.learning.phase56);
+    let learning = snapshot.zip(options.learning.mode());
     let record_learning = learning.is_some();
     let mut controller = Player::new(
         crate::control::Policy::predictive(options.phase55),
         learning,
     );
+    let rush_pixels = controller.needs_rush_face();
     let mut cadence = Cadence::default();
     let mut stats = Stats::default();
     let mut tracker = Tracker::default();
@@ -343,7 +344,8 @@ fn play_once(
                 detector = Some(gpu);
                 return Ok(false);
             }
-            let mut pixels = (preview.is_some() || save_pixels).then(|| vec![0; size.bytes()]);
+            let mut pixels =
+                (preview.is_some() || save_pixels || rush_pixels).then(|| vec![0; size.bytes()]);
             let gpu_start = capture::clock_us();
             let scene = detector
                 .as_mut()
@@ -352,7 +354,11 @@ fn play_once(
             let gpu_end = capture::clock_us();
             let focused = capture::focused(window);
             let policy_start = capture::clock_us();
-            let (mut decision, shadow) = controller.step(&scene, timestamp, observed, focused);
+            let face = rush_pixels
+                && crate::rush_pose::candidate(&scene)
+                && pixels.as_deref().is_some_and(crate::rush_pose::measured);
+            let (mut decision, shadow) =
+                controller.step_with_face(&scene, timestamp, observed, focused, face);
             let policy_end = capture::clock_us();
             let mut clicked = None;
             let mut gate = output.lock().unwrap();

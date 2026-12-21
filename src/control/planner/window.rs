@@ -29,6 +29,7 @@ pub(crate) struct Forecast {
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Comparison {
     pub grapple: Option<grapple::Assessment>,
+    pub collection: Option<physics::collection::Reward>,
     /// Only a hypothetical second tick would close the window. Unlike
     /// measured skips, two recent single advances leave time to replan.
     pub projected_skip: bool,

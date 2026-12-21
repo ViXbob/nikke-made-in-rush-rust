@@ -74,7 +74,28 @@ fn run_profile(session: usize, n: usize, count: usize, checkpoint: Option<&str>)
             "grapple_late",
             "grapple_miss",
             "grapple_contact_ticks",
-            "grapple_wait_expired"
+            "grapple_wait_expired",
+            "collect_gold",
+            "collect_silver",
+            "collect_coin_points",
+            "collect_prop_value",
+            "collect_reward",
+            "collect_next",
+            "collect_fire",
+            "collect_heal_value",
+            "collect_shield_value",
+            "collect_magnet_value",
+            "collect_fragment_value",
+            "collect_magnet_coins",
+            "collect_hp_value",
+            "collect_shield_effect",
+            "collect_extra_rush",
+            "collect_wait_one",
+            "collect_wait_probability",
+            "collect_earliest_ms",
+            "collect_hold_ticks",
+            "collect_wait_expected",
+            "rush_face"
         ]
     );
     let fields = header.len();
@@ -557,6 +578,23 @@ fn models_are_opt_in_and_automatic_replay_requires_focus() {
             "none",
         ][..],
         &["replay", "missing.rush", "--phase56", "other"],
+        &[
+            "replay",
+            "missing.rush",
+            "--phase6",
+            "online",
+            "--phase57",
+            "online",
+        ],
+        &[
+            "replay",
+            "missing.rush",
+            "--phase55",
+            "--decisions",
+            "unused",
+            "--phase6",
+            "online",
+        ],
         &["play", "--model", "missing.json"],
         &["play", "--phase55", "--phase56", "shadow"],
         &[

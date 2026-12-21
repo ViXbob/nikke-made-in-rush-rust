@@ -292,6 +292,11 @@ on old footage needs live evidence before claiming a successful landing.
 
 ### Phase 6 — High-score optimization
 
+The first [optional hook collection policy](phase-6.md) estimates the
+additional value of coins and props swept by the rope after a swing.
+The [verified training record](play/results.md#training-record) is
+753,240 points. Keep projected rewards separate from observed scores.
+
 - Tune recovery decisions against HP drain, remaining HP, and upgrades.
 - Optimize fragment collection, Rush Mode routes, magnet use, and items
   collected by the rope.

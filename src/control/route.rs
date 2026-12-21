@@ -140,7 +140,6 @@ pub(super) fn rush_lane(scene: &Scene) -> bool {
 }
 
 pub(super) fn rush_takeoff(scene: &Scene, recent: &[Frame; 3], anchor: Option<i32>) -> bool {
-    let marks = scene.objects();
     if !recent.iter().all(rush_runner)
         || !recent
             .iter()
@@ -152,19 +151,28 @@ pub(super) fn rush_takeoff(scene: &Scene, recent: &[Frame; 3], anchor: Option<i3
     if let Some(x) = anchor {
         return x >= 620;
     }
+    rush_stroke(scene).is_some()
+}
+
+pub(super) fn rush_stroke(scene: &Scene) -> Option<i32> {
+    let marks = scene.objects();
     // The first lamp enters *after* takeoff. A three-coin stroke in
     // the top row leads it by about 200 px, including on re-entry.
-    marks.iter().filter(|m| m.kind == GOLD).any(|m| {
-        let (x, y) = m.center();
-        (540..=650).contains(&x)
-            && (335..=347).contains(&y)
-            && [38, 77].iter().all(|dx| {
-                marks.iter().any(|p| {
-                    let (u, v) = p.center();
-                    p.kind == GOLD && u.abs_diff(x + dx) <= 3 && v.abs_diff(y) <= 2
+    marks
+        .iter()
+        .filter(|m| m.kind == GOLD)
+        .find(|m| {
+            let (x, y) = m.center();
+            (540..=650).contains(&x)
+                && (335..=347).contains(&y)
+                && [38, 77].iter().all(|dx| {
+                    marks.iter().any(|p| {
+                        let (u, v) = p.center();
+                        p.kind == GOLD && u.abs_diff(x + dx) <= 3 && v.abs_diff(y) <= 2
+                    })
                 })
-            })
-    })
+        })
+        .map(|m| m.center().0)
 }
 
 // A tilted jump can expose both ear trims while pickups cover the

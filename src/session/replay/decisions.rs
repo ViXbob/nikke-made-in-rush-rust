@@ -28,6 +28,9 @@ pub(super) struct Decisions {
     suspended: usize,
     held: bool,
     control_us: Vec<u64>,
+    collection_count: usize,
+    coin_points: f64,
+    prop_value: f64,
 }
 
 impl Decisions {
@@ -37,7 +40,7 @@ impl Decisions {
             "decisions require the calibrated 960 x 740 layout"
         );
         let focus = options.focus_log.as_deref().map(read_focus).transpose()?;
-        let loaded = options.learning.load()?.zip(options.learning.phase56);
+        let loaded = options.learning.load()?.zip(options.learning.mode());
         let learned_trace = options
             .learning_log
             .as_deref()
@@ -53,7 +56,7 @@ impl Decisions {
         let shadow = (trace.is_some()
             && (options.phase55
                 || (loaded.is_some()
-                    && options.learning.phase56 != Some(crate::model::Mode::Shadow))))
+                    && options.learning.mode() != Some(crate::model::Mode::Shadow))))
         .then(|| {
             if loaded.is_some() {
                 return Controller::new(Policy::predictive(true));
@@ -85,10 +88,17 @@ impl Decisions {
             suspended: 0,
             held: false,
             control_us: Vec::new(),
+            collection_count: 0,
+            coin_points: 0.,
+            prop_value: 0.,
         })
     }
 
-    pub fn observe(&mut self, scene: &Scene, sample: &Sample) -> Result<Decision> {
+    pub fn needs_rush_face(&self) -> bool {
+        self.policy.needs_rush_face()
+    }
+
+    pub fn observe(&mut self, scene: &Scene, sample: &Sample, pixels: &[u8]) -> Result<Decision> {
         let i = self.frames.len();
         let focused = if let Some(log) = &self.focus {
             let Some(&(capture, observed, focus)) = log.get(i) else {
@@ -103,9 +113,16 @@ impl Decisions {
             sample.space.is_some()
         };
         let start = Instant::now();
-        let (mut d, candidate) =
-            self.policy
-                .step(scene, sample.timestamp_us, sample.observed_us, focused);
+        let face = self.needs_rush_face()
+            && crate::rush_pose::candidate(scene)
+            && crate::rush_pose::measured(pixels);
+        let (mut d, candidate) = self.policy.step_with_face(
+            scene,
+            sample.timestamp_us,
+            sample.observed_us,
+            focused,
+            face,
+        );
         d.timing_us[1] = start.elapsed().as_micros() as u64;
         self.control_us.push(d.timing_us[1]);
         if let Some(log) = &mut self.learned_trace {
@@ -131,6 +148,13 @@ impl Decisions {
                 &d,
                 candidate.as_ref().or(prior.as_ref()),
             )?;
+        }
+        if d.action == Action::Collect
+            && let Some(r) = d.comparison.collection
+        {
+            self.collection_count += 1;
+            self.coin_points += r.coins;
+            self.prop_value += r.props;
         }
         if d.action.press() {
             ensure!(!self.held, "duplicate press at frame {i}");
@@ -250,6 +274,12 @@ impl Decisions {
             self.releases,
             self.held
         );
+        if self.collection_count > 0 {
+            println!(
+                "Pickup forecast: {} casts, {:.1} estimated coin points, {:.1} prop value (score equivalent)",
+                self.collection_count, self.coin_points, self.prop_value
+            );
+        }
         if !self.frames.iter().any(|f| f.active) {
             println!(
                 "No focused gameplay. Decision replay requires a recording with focus information."

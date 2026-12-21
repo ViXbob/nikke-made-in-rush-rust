@@ -8,7 +8,11 @@ mod history;
 pub(crate) mod learning;
 mod planner;
 mod route;
+pub(crate) mod rush;
 
+#[cfg(test)]
+#[path = "../../tests/unit/control/collection_replay.rs"]
+mod collection_replay;
 #[cfg(test)]
 #[path = "../../tests/unit/control/grapple_replay.rs"]
 mod grapple_replay;
@@ -27,6 +31,9 @@ mod rescue_replay;
 #[cfg(test)]
 #[path = "../../tests/unit/control/risk_replay.rs"]
 mod risk_replay;
+#[cfg(test)]
+#[path = "../../tests/unit/control/rush_replay.rs"]
+mod rush_replay;
 #[cfg(test)]
 #[path = "../../tests/unit/control/controller.rs"]
 mod tests;
@@ -93,11 +100,16 @@ pub(crate) enum Action {
     Transfer,
     Hold,
     Release,
+    /// Optional unanchored pickup shot, separate from attachment attempts.
+    Collect,
 }
 
 impl Action {
     pub fn press(self) -> bool {
-        matches!(self, Self::Jump | Self::Grapple | Self::Transfer)
+        matches!(
+            self,
+            Self::Jump | Self::Grapple | Self::Transfer | Self::Collect
+        )
     }
     pub fn down(self) -> bool {
         self.press() || self == Self::Hold
@@ -106,6 +118,7 @@ impl Action {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Decision {
+    pub rush_face: bool,
     pub frame: Frame,
     pub state: State,
     pub action: Action,
@@ -147,6 +160,7 @@ pub(crate) struct Controller {
     flight: Flight,
     still: usize,
     rush_jumped: bool,
+    rush_entry: rush::Entry,
     blink: blink::RunUp,
 }
 
@@ -167,7 +181,18 @@ impl Controller {
     }
 
     pub fn step(&mut self, scene: &Scene, capture: u64, observed: u64, focused: bool) -> Decision {
-        let mut decision = self.decide(scene, capture, observed, focused);
+        self.step_with_face(scene, capture, observed, focused, false)
+    }
+
+    pub(crate) fn step_with_face(
+        &mut self,
+        scene: &Scene,
+        capture: u64,
+        observed: u64,
+        focused: bool,
+        rush_face: bool,
+    ) -> Decision {
+        let mut decision = self.decide(scene, capture, observed, focused, rush_face);
         if self.policy.tracking {
             self.blink.observe(scene, decision);
         }
@@ -194,7 +219,14 @@ impl Controller {
         decision
     }
 
-    fn decide(&mut self, scene: &Scene, capture: u64, observed: u64, focused: bool) -> Decision {
+    fn decide(
+        &mut self,
+        scene: &Scene,
+        capture: u64,
+        observed: u64,
+        focused: bool,
+        rush_face: bool,
+    ) -> Decision {
         let previous = self.previous;
         let stale = !fresh(capture, observed)
             || self
@@ -234,6 +266,12 @@ impl Controller {
                 previous_progress: self.flight.evidence.progress,
             });
         let (mut out, estimate) = self.observe(scene, observed, focused, stale, timing);
+        let rush_study = self
+            .online
+            .as_ref()
+            .and_then(|o| o.base.rush_entry)
+            .unwrap_or_default();
+        out.rush_face = rush_study.face && rush_face;
         let frame = out.frame;
         // Repeats consume observation time, but cannot renew hazard
         // tracks or count as separate failed detections.
@@ -264,7 +302,12 @@ impl Controller {
             None
         };
         if let Some(reason) = stop {
+            self.rush_entry.interrupt(reason);
             return self.suspend(out, reason);
+        }
+        let entry = self.rush_entry.observe(scene, &out, rush_study);
+        if let Some(control) = self.flight.collecting(scene, out) {
+            return control;
         }
         self.flight.observe_visibility(scene, &out);
         self.flight.observe_shot(scene, &self.recent, &mut out);
@@ -272,8 +315,8 @@ impl Controller {
         if self.flight.pending_expired(&self.recent) {
             return self.flight.release(out, State::Falling, "hook-timeout");
         }
-        if out.rush && !self.flight.airborne && route::rush_runner(&frame) {
-            return self.rush_approach(scene, out);
+        if out.rush && !self.flight.airborne && (route::rush_runner(&frame) || entry.is_some()) {
+            return self.rush_approach(scene, out, entry, rush_study);
         }
         if let Some(d) = self.blink.recover(scene, out, &mut self.flight) {
             return d;
@@ -358,6 +401,7 @@ impl Controller {
             0
         };
         let out = Decision {
+            rush_face: false,
             frame,
             state: State::Suspended,
             action: Action::Wait,
@@ -405,7 +449,13 @@ impl Controller {
         }
     }
 
-    fn rush_approach(&mut self, scene: &Scene, mut out: Decision) -> Decision {
+    fn rush_approach(
+        &mut self,
+        scene: &Scene,
+        mut out: Decision,
+        entry: Option<&'static str>,
+        study: rush::Study,
+    ) -> Decision {
         let frame = out.frame;
         if let Some((Action::Jump, start)) = self.flight.held {
             return self.flight.jump_tap(out, start);
@@ -413,16 +463,24 @@ impl Controller {
         if self.flight.launch.is_some_and(|t| frame.t - t > 0.20) {
             return self.suspend(out, "no-takeoff");
         }
+        let ordinary = route::rush_takeoff(scene, &self.recent, out.anchor);
         if !self.rush_jumped
             && self.flight.launch.is_none()
             // A Rush lane jump takes about six gauge points to
             // reach the first grapple. Reserve time for the hook.
             && (!self.policy.tracking || scene.rush >= 9)
-            && route::rush_takeoff(scene, &self.recent, out.anchor)
+            && (!study.guard || self.rush_entry.ready(&self.flight, &out))
+            && (ordinary || entry.is_some())
             && planner::jump(scene,&mut out,true)
         {
             self.rush_jumped = true;
-            return self.flight.press(out, Action::Jump, "rush-lane");
+            self.rush_entry.dispatched();
+            let why = if ordinary {
+                "rush-lane"
+            } else {
+                entry.expect("entry cue")
+            };
+            return self.flight.press(out, Action::Jump, why);
         }
         let state = if self.flight.launch.is_some() {
             State::Jumping

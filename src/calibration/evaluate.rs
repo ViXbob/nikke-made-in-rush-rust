@@ -31,6 +31,9 @@ pub struct Evaluate {
     manifest: PathBuf,
     #[arg(long)]
     model: Option<PathBuf>,
+    /// Evaluate the Phase 6 collection policy against the selected incumbent.
+    #[arg(long)]
+    phase6: bool,
     /// Optional previous Phase 5.6 profile. Compare the same mode and
     /// replay both batch histories independently. Defaults to Phase 5.5.
     #[arg(long)]
@@ -82,6 +85,9 @@ struct Metrics {
     objects: usize,
     presses: usize,
     shots: usize,
+    collection_shots: usize,
+    expected_coin_points: f64,
+    expected_prop_value: f64,
     latches: usize,
     early_releases: usize,
     tap_pose_losses: usize,
@@ -122,7 +128,15 @@ impl Balance {
             ensure!(self.down.replace(now).is_none(), "double press at {i}");
             stats.presses += 1;
             self.jump = d.action == Action::Jump;
-            if d.action != Action::Jump {
+            if d.action == Action::Collect {
+                let reward = d
+                    .comparison
+                    .collection
+                    .context("unpriced collection shot")?;
+                stats.collection_shots += 1;
+                stats.expected_coin_points += reward.coins;
+                stats.expected_prop_value += reward.props;
+            } else if d.action != Action::Jump {
                 self.shot = Some(i);
                 stats.shots += 1;
             }
@@ -303,7 +317,8 @@ fn pass(
     let mut audit = Audit::default();
     for (i, f) in run.inputs.iter().enumerate() {
         let start = Instant::now();
-        let (active, shadow) = p.step(&f.scene, f.capture, f.observed, f.focus);
+        let (active, shadow) =
+            p.step_with_face(&f.scene, f.capture, f.observed, f.focus, f.rush_face);
         let d = shadow.unwrap_or(active);
         let elapsed = start.elapsed();
         if run.armed[i] {
@@ -313,7 +328,9 @@ fn pass(
         balance.check(i, &d, f.observed, &mut metrics)?;
         audit.push(i, f.capture, f.observed, &d)?;
         if model_mode {
-            audit.tape.push(&f.scene, f.capture, f.observed, f.focus);
+            audit
+                .tape
+                .push(&f.scene, f.capture, f.observed, f.focus, d.rush_face);
         }
 
         out.push(d);
@@ -348,6 +365,7 @@ fn csv(dir: &Path, name: &str, header: &str) -> Result<BufWriter<fs::File>> {
 fn builtin_or_load(path: Option<PathBuf>) -> Result<Arc<ModelSnapshot>> {
     crate::model::Options {
         phase56: Some(Mode::Frozen),
+        phase6: None,
         model: path,
     }
     .load()?
@@ -356,7 +374,10 @@ fn builtin_or_load(path: Option<PathBuf>) -> Result<Arc<ModelSnapshot>> {
 
 pub fn evaluate(opts: Evaluate) -> Result<()> {
     let m = Manifest::read(&opts.manifest)?;
-    let base = builtin_or_load(opts.model)?;
+    let mut base = builtin_or_load(opts.model)?;
+    if opts.phase6 {
+        Arc::make_mut(&mut base).enable_collection()?;
+    }
     if opts.visibility_stress {
         return stress::evaluate(&m, &base, &opts.output);
     }
@@ -403,7 +424,10 @@ pub fn evaluate(opts: Evaluate) -> Result<()> {
             batch = BatchLearner::new(base.clone());
             prior_batch = incumbent.clone().map(BatchLearner::new);
         }
-        let run = load(a).with_context(|| a.id.name())?;
+        let mut run = load(a).with_context(|| a.id.name())?;
+        if base.uses_rush_face() || incumbent.as_ref().is_some_and(|s| s.uses_rush_face()) {
+            run.measure_rush(&a.id.path())?;
+        }
         if let Some(study) = &mut ablations {
             study.begin(a.id);
         }
@@ -646,7 +670,10 @@ pub fn reproduce(opts: Reproduce) -> Result<()> {
             m.id() == log.start.id() && m.id() == log.change.parent,
             "starting snapshot mismatch"
         );
-        let run = load(a)?;
+        let mut run = load(a)?;
+        if m.uses_rush_face() {
+            run.measure_rush(&a.id.path())?;
+        }
         let (_, _, audit, _) = pass(&run, Some((m, Mode::Batch)))?;
         let current = report(&run, a, &audit);
         ensure!(
@@ -701,7 +728,10 @@ pub(crate) fn reproduce_live(dir: &Path) -> Result<()> {
         mode = Some(log.mode);
         let batch = learner.get_or_insert_with(|| BatchLearner::new(Arc::new(pin.clone())));
         ensure!(*batch.snapshot() == pin, "changed starting model");
-        let (run, archive) = super::corpus::saved(dir, n)?;
+        let (mut run, archive) = super::corpus::saved(dir, n)?;
+        if pin.uses_rush_face() {
+            run.measure_rush(&path)?;
+        }
         let (_, _, audit, _) = pass(&run, Some((batch.snapshot(), log.mode)))?;
         let actual = report(&run, &archive, &audit);
         ensure!(

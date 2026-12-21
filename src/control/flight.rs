@@ -1,4 +1,5 @@
 //! Flight state and action selection shared by live play and replay.
+mod collection;
 mod continuity;
 mod grapple;
 mod shot;
@@ -77,6 +78,7 @@ pub(super) struct Flight {
     pub(super) healing_transfer: bool,
     pub(super) pending: Option<shot::Progress>,
     pub(super) held: Option<(Action, f64)>,
+    pub(super) collection_hold: Option<f64>,
     pub(super) released: Option<f64>,
 }
 
@@ -108,6 +110,8 @@ impl Flight {
             start
                 + if action == Action::Jump {
                     0.1
+                } else if action == Action::Collect {
+                    self.collection_hold.unwrap_or(physics::collection::HOLD)
                 } else if let Some(s) = self.swing.as_ref() {
                     s.hold_time(start, decision.rush)
                 } else if self.healing_transfer && !decision.frame.hook_in_range() {
@@ -151,6 +155,7 @@ impl Flight {
 
     pub(super) fn release(&mut self, out: Decision, state: State, why: &'static str) -> Decision {
         self.held = None;
+        self.collection_hold = None;
         self.pending = None;
         self.released = Some(out.frame.t);
         out.set(state, Action::Release, why)
@@ -392,6 +397,18 @@ impl Flight {
                 .highest
                 .is_some_and(|y| y <= 305 && tracked_y >= y + 40);
             let released = swing.owned && self.released.is_some_and(|t| t >= swing.latched_at);
+            if can_fire
+                && released
+                && clear
+                && !healing
+                && out.anchor.is_none()
+                && let Some(reward) = self.collection_reward(scene, &out, swing, recent[1].face)
+            {
+                out.comparison.collection = Some(reward);
+                if reward.fire {
+                    return self.start_collection(out);
+                }
+            }
             let descent = out
                 .evidence
                 .learned

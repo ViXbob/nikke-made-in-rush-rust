@@ -14,18 +14,18 @@ pub(super) mod guards;
 #[derive(Debug, Default)]
 pub(crate) struct Tape {
     scenes: Vec<u8>,
-    focus: Vec<bool>,
+    context: Vec<(bool, bool)>,
 }
 
 impl Tape {
-    pub fn push(&mut self, scene: &Scene, t: u64, o: u64, focus: bool) {
-        if self.focus.len() < BLOCK * super::batch::MAX_BLOCKS {
+    pub fn push(&mut self, scene: &Scene, t: u64, o: u64, focus: bool, rush_face: bool) {
+        if self.context.len() < BLOCK * super::batch::MAX_BLOCKS {
             cache::encode(&mut self.scenes, t, o, scene);
-            self.focus.push(focus);
+            self.context.push((focus, rush_face));
         }
     }
     pub fn len(&self) -> usize {
-        self.focus.len()
+        self.context.len()
     }
 
     pub(super) fn score(
@@ -38,13 +38,13 @@ impl Tape {
         let mut src = self.scenes.as_slice();
         let mut hash = blake3::Hasher::new();
         let mut down = None;
-        for (i, &focus) in self.focus.iter().enumerate() {
+        for (i, &(focus, rush_face)) in self.context.iter().enumerate() {
             if i.is_multiple_of(BLOCK) && cancel() {
                 anyhow::bail!("batch update interrupted");
             }
             let (t, o, scene) =
                 cache::decode(&mut src).ok_or_else(|| anyhow::anyhow!("short guard tape"))?;
-            let (d, _) = player.step(&scene, t, o, focus);
+            let (d, _) = player.step_with_face(&scene, t, o, focus, rush_face);
             hash.update(&[d.action as u8, d.state as u8, d.evidence.latch as u8]);
             hash.update(d.reason.as_bytes());
             hash.update(&d.deadline.unwrap_or_default().to_bits().to_le_bytes());

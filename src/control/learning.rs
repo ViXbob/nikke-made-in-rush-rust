@@ -214,6 +214,14 @@ pub(crate) struct Player {
 }
 
 impl Player {
+    pub(crate) fn needs_rush_face(&self) -> bool {
+        self.shadow
+            .as_deref()
+            .unwrap_or(&self.active)
+            .online
+            .as_ref()
+            .is_some_and(|o| o.base.uses_rush_face())
+    }
     pub fn new(incumbent: super::Policy, model: Option<(Arc<ModelSnapshot>, Mode)>) -> Self {
         let mut active = super::Controller::new(incumbent);
         let mut shadow = None;
@@ -236,11 +244,23 @@ impl Player {
         observed: u64,
         focus: bool,
     ) -> (Decision, Option<Decision>) {
-        let d = self.active.step(scene, capture, observed, focus);
+        self.step_with_face(scene, capture, observed, focus, false)
+    }
+    pub(crate) fn step_with_face(
+        &mut self,
+        scene: &crate::vision::Scene,
+        capture: u64,
+        observed: u64,
+        focus: bool,
+        rush_face: bool,
+    ) -> (Decision, Option<Decision>) {
+        let d = self
+            .active
+            .step_with_face(scene, capture, observed, focus, rush_face);
         let other = self
             .shadow
             .as_mut()
-            .map(|c| c.step(scene, capture, observed, focus));
+            .map(|c| c.step_with_face(scene, capture, observed, focus, rush_face));
         (d, other)
     }
 }

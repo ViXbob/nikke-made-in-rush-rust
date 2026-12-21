@@ -52,6 +52,7 @@ fn sample(data: &[(u64, i32, Option<i32>)]) -> (Attempt, Vec<Decision>) {
         d.frame.motion.speed = Some(960.);
         ds.push(d);
         run.inputs.push(Input {
+            rush_face: false,
             capture,
             observed,
             focus: true,

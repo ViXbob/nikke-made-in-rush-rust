@@ -1,6 +1,7 @@
 //! Predict from a ground press or the first confirmed hook position.
 //! Distances use the 960 x 740 image. Time is in seconds, Y increases down.
 mod calibration;
+pub(crate) mod collection;
 pub(crate) mod descent;
 pub(crate) mod fast;
 mod fit;

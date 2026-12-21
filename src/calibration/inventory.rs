@@ -346,6 +346,7 @@ impl Audit {
                 "src/session/play.rs",
                 "src/session/batch.rs",
                 "src/session/replay/decisions.rs",
+                "src/rush_pose.rs",
             ]
             .map(PathBuf::from),
         );

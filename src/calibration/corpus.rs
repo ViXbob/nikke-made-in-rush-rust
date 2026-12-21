@@ -92,6 +92,7 @@ impl Manifest {
 }
 
 pub struct Input {
+    pub(crate) rush_face: bool,
     pub capture: u64,
     pub observed: u64,
     pub focus: bool,
@@ -151,6 +152,34 @@ pub struct Attempt {
     pub armed: Vec<bool>,
     pub verified: bool,
     pub score: Option<i32>,
+}
+
+impl Attempt {
+    /// Re-read only the candidate pixels and their keyframe dependencies.
+    /// Keep the raw scene and its historical CUDA digest untouched.
+    pub(crate) fn measure_rush(&mut self, dir: &Path) -> Result<()> {
+        let Some(end) = self
+            .inputs
+            .iter()
+            .rposition(|f| crate::rush_pose::candidate(&f.scene))
+        else {
+            return Ok(());
+        };
+        let mut file = Replay::open(&dir.join("frames.rush"))?;
+        let mut pixels = vec![0; REFERENCE.bytes()];
+        for (i, f) in self.inputs[..=end].iter_mut().enumerate() {
+            let needed = crate::rush_pose::candidate(&f.scene);
+            let sample = file
+                .next(needed.then_some(&mut pixels))?
+                .context("short Rush archive")?;
+            ensure!(
+                (sample.timestamp_us, sample.observed_us) == (f.capture, f.observed),
+                "Rush frame clocks differ at {i}"
+            );
+            f.rush_face = needed && crate::rush_pose::measured(&pixels);
+        }
+        Ok(())
+    }
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -510,6 +539,7 @@ fn read_dir(
             row[processed].parse()?,
         );
         run.inputs.push(Input {
+            rush_face: false,
             capture: t,
             observed: o,
             focus,

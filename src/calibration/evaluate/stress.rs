@@ -128,7 +128,10 @@ pub(super) fn evaluate(manifest: &Manifest, base: &ModelSnapshot, dir: &Path) ->
     let mut studies = [Challenge::new(base, -half)?, Challenge::new(base, half)?];
     let mut runs = vec![];
     for (i, archive) in manifest.archives.iter().enumerate() {
-        let run = load(archive)?;
+        let mut run = load(archive)?;
+        if base.uses_rush_face() {
+            run.measure_rush(&archive.id.path())?;
+        }
         let another = manifest
             .archives
             .get(i + 1)

@@ -38,7 +38,7 @@ fn snapshots_are_typed_bounded_and_round_trip() {
     for case in 0..9 {
         let mut bad = (*base).clone();
         match case {
-            0 => bad.schema += 1,
+            0 => bad.schema = PHASE6 + 1,
             1 => bad.detector ^= 1,
             2 => bad.size = [741, 960],
             3 => bad.cadence[2][0] = f64::NAN,
@@ -213,7 +213,7 @@ fn guards_reject_unsafe_replay_and_unsupported_parameter_changes() {
     let m = model();
     for i in 0..360 {
         let t = i * 16_667;
-        tape.push(&Scene::fixture(&[]), t, t, true);
+        tape.push(&Scene::fixture(&[]), t, t, true, false);
     }
     let mut blocks = 0;
     assert!(
@@ -287,7 +287,7 @@ fn marker_recording(
         let t = (i + 1) as u64 * 16_667;
         let (d, _) = player.step(&scene, t, t, true);
         audit.push(i, t, t, &d).unwrap();
-        audit.tape.push(&scene, t, t, true);
+        audit.tape.push(&scene, t, t, true, false);
     }
     let report = batch::AttemptReport {
         attempt,
@@ -460,4 +460,60 @@ fn shadow_has_its_own_state_and_never_selects_the_active_key() {
         audit.push(i as usize, t, t, &candidate).unwrap();
     }
     assert_eq!(audit.summary.frames, 24);
+}
+
+#[test]
+fn phase_six_is_explicit_and_a_saved_snapshot_replays_the_same_policy() {
+    let old = Options {
+        phase56: Some(Mode::Online),
+        ..Default::default()
+    }
+    .load()
+    .unwrap()
+    .unwrap();
+    let candidate = Options {
+        phase6: Some(Mode::Online),
+        ..Default::default()
+    }
+    .load()
+    .unwrap()
+    .unwrap();
+    assert_eq!(old.schema, 18);
+    assert_eq!(candidate.schema, 22);
+    assert_eq!(candidate.rush_entry, Some(crate::control::rush::Study::ALL));
+    let mut physics = candidate.physics;
+    assert_eq!(
+        physics.collection.take(),
+        Some(crate::physics::collection::Study::CURRENT)
+    );
+    assert_eq!(physics, old.physics);
+    let mut legacy = (*old).clone();
+    legacy.schema = COLLECTION;
+    let legacy_id = legacy.id();
+    legacy.enable_collection().unwrap();
+    assert_eq!(legacy.id(), legacy_id);
+    legacy.schema = PHASE6;
+    assert!(legacy.validate().is_err());
+    legacy.physics.collection = Some(crate::physics::collection::Study::ALL);
+    assert!(legacy.validate().is_err());
+    legacy.schema = MARGINAL;
+    let old_id = legacy.id();
+    legacy.enable_collection().unwrap();
+    assert_eq!(legacy.id(), old_id);
+    assert!(ModelSnapshot::parse(&serde_json::to_vec(&legacy).unwrap()).is_ok());
+    legacy.physics.collection = candidate.physics.collection;
+    assert!(legacy.validate().is_err());
+    legacy.schema = TIMED_COLLECTION;
+    let previous = legacy.id();
+    legacy.enable_collection().unwrap();
+    assert_eq!(legacy.id(), previous);
+    assert!(legacy.rush_entry.is_none());
+    legacy.rush_entry = candidate.rush_entry;
+    assert!(legacy.validate().is_err());
+    assert_ne!(candidate.id(), old.id());
+    let saved = serde_json::to_vec(&candidate.as_ref()).unwrap();
+    assert_eq!(ModelSnapshot::parse(&saved).unwrap().id(), candidate.id());
+    let mut wrong = (*old).clone();
+    wrong.schema = 17;
+    assert!(wrong.enable_collection().is_err());
 }

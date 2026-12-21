@@ -23,21 +23,30 @@ pub struct Options {
     #[arg(
         long,
         visible_alias = "phase57",
+        group = "learned_mode",
+        conflicts_with = "phase6",
         value_enum,
         conflicts_with = "phase55"
     )]
     pub phase56: Option<Mode>,
+    /// Opt into Phase 6 pickup shots on a clear landing after a swing.
+    #[arg(long, group = "learned_mode", value_enum, conflicts_with = "phase55")]
+    pub phase6: Option<Mode>,
     /// A versioned model or the pinned snapshot for one attempt.
-    #[arg(long, requires = "phase56", value_name = "FILE")]
+    #[arg(long, requires = "learned_mode", value_name = "FILE")]
     pub model: Option<PathBuf>,
 }
 
 impl Options {
+    pub(crate) fn mode(&self) -> Option<Mode> {
+        self.phase6.or(self.phase56)
+    }
+
     pub(crate) fn load(&self) -> Result<Option<Arc<ModelSnapshot>>> {
-        let Some(_) = self.phase56 else {
+        let Some(_) = self.mode() else {
             return Ok(None);
         };
-        let m = if let Some(path) = &self.model {
+        let mut m = if let Some(path) = &self.model {
             ensure!(
                 path.metadata()?.len() <= 1024 * 1024,
                 "model larger than 1 MiB"
@@ -46,11 +55,20 @@ impl Options {
         } else {
             ModelSnapshot::builtin()?
         };
+        if self.phase6.is_some() {
+            m.enable_collection()?;
+        }
         Ok(Some(Arc::new(m)))
     }
 }
 
+// Phase 5.7 remains the default learned policy. A Phase 6 snapshot
+// pins the optional decision path for chronological replay.
 pub(crate) const VERSION: u32 = 18;
+pub(crate) const COLLECTION: u32 = 19;
+pub(crate) const MARGINAL: u32 = 20;
+pub(crate) const TIMED_COLLECTION: u32 = 21;
+pub(crate) const PHASE6: u32 = 22;
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -101,6 +119,8 @@ pub(crate) fn context(speed: f64, rush: bool, split: f64) -> usize {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelSnapshot {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rush_entry: Option<crate::control::rush::Study>,
     pub detector: u64,
     pub size: [u32; 2],
     pub training: String,
@@ -186,6 +206,8 @@ impl Recovery {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<crate::physics::collection::Study>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<Recovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<measured::Motion>,
@@ -244,6 +266,23 @@ pub(crate) fn probabilities(counts: [u32; 4]) -> [f64; 4] {
 }
 
 impl ModelSnapshot {
+    pub(crate) fn uses_rush_face(&self) -> bool {
+        self.rush_entry.is_some_and(|s| s.face)
+    }
+    pub(crate) fn enable_collection(&mut self) -> Result<()> {
+        ensure!(
+            (VERSION..=PHASE6).contains(&self.schema),
+            "Phase 6 requires a schema 18 through 22 profile"
+        );
+        // Preserve explicit historical snapshots and their decision digests.
+        if self.schema == VERSION {
+            self.schema = PHASE6;
+            self.physics.collection = Some(crate::physics::collection::Study::CURRENT);
+            self.rush_entry = Some(crate::control::rush::Study::ALL);
+        }
+        self.validate()
+    }
+
     pub fn id(&self) -> String {
         blake3::hash(&serde_json::to_vec(self).expect("serializable model"))
             .to_hex()
@@ -261,8 +300,12 @@ impl ModelSnapshot {
         ensure!(
             matches!(
                 (self.schema, self.physics.measured.is_some()),
-                (1, false) | (2..=VERSION, true)
-            ) && (self.schema >= 3) == self.physics.motion.is_some()
+                (1, false) | (2..=PHASE6, true)
+            ) && (self.schema >= MARGINAL) == self.physics.collection.is_some()
+                && (self.schema == PHASE6) == self.rush_entry.is_some()
+                && (self.schema >= TIMED_COLLECTION)
+                    == self.physics.collection.is_some_and(|s| s.timing.is_some())
+                && (self.schema >= 3) == self.physics.motion.is_some()
                 && (self.schema >= 3) == self.physics.body.is_some()
                 && (self.schema >= 7) == self.physics.recovery.is_some()
                 && (self.schema >= 9) == self.physics.transfer_ticks.is_some()

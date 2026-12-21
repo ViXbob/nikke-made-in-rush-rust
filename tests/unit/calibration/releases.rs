@@ -51,6 +51,7 @@ fn rush_wipe_jump_taps_and_endings_are_distinct_from_confirmed_pose_losses() {
         d.evidence.latch = latch;
         ds.push(d);
         run.inputs.push(Input {
+            rush_face: false,
             capture: t,
             observed: t,
             focus: true,

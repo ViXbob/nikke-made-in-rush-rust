@@ -2,13 +2,14 @@
 
 ## Training record
 
-**671,975 points** in live-30, run 3, at 4,637 metres. The controller
-confirmed all 131 dispatched shots. The run ended from HP depletion
-on continuous floor, 28,025 points short of the 700,000 goal.
+**753,240 points** in live-42, run 6, at 5,426 metres. The controller
+confirmed all 162 dispatched shots. The result card shows 4,054 gold
+and 1,588 silver. The run ended after HP depletion. The preceding run
+scored 716,960, also above the 700,000 goal.
 
 Use the highest verified score as the gameplay benchmark. The latest
-batch and the latest commit can have lower scores. The [session log](../../recordings/live-30/runs.csv)
-and [result card](../../recordings/live-30/analysis/run-04/result-before-start.png)
+batch and the latest commit can have lower scores. The [session log](../../recordings/live-42/runs.csv)
+and [result card](../../recordings/live-42/analysis/result-06.png)
 are local. The card is saved at the start of the following attempt.
 
 ## Phase 5.6 training results
@@ -133,7 +134,7 @@ transfers in runs 2 and 4 remain separate positive controls.
 | --- | ---: | ---: | --- |
 | Live-28 | 3 | 589,045 | NEW RECORD banner and result verification |
 | Live-29 | 1 | 567,365 | Healing, timing and obstacle regressions |
-| [Live-30](../../recordings/live-30/analysis/report.md) | 3 | **671,975** | [Record run](#training-record) |
+| [Live-30](../../recordings/live-30/analysis/report.md) | 3 | **671,975** | Earlier training record |
 | [Live-31](../../recordings/live-31/analysis/report.md) | 3 | 595,445 | Three HP-depletion endings in five runs |
 | [Live-32](../../recordings/live-32/analysis/report.md) | 5 | 528,160 | Two missed gap transfers and one early release during healing |
 | [Live-33](../../recordings/live-33/analysis/report.md) | 3 | 463,580 | Last-resort catch, early healing release and high-speed gap |

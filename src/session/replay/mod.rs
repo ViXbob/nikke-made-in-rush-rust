@@ -36,7 +36,7 @@ pub struct ReplayOptions {
     #[command(flatten)]
     learning: crate::model::Options,
     /// Log Phase 5.6 forecasts and ranking separately, including a shadow proposal.
-    #[arg(long,requires_all=["phase56","decisions","focus_log"])]
+    #[arg(long,requires_all=["learned_mode","decisions","focus_log"])]
     learning_log: Option<PathBuf>,
     /// Original frames.csv for a live archive. Verify both clocks and read only focus.
     #[arg(long, requires = "decisions", value_name = "CSV")]
@@ -90,9 +90,9 @@ pub struct ReplayOptions {
 
 pub fn run(options: ReplayOptions) -> Result<()> {
     ensure!(
-        options.learning.phase56.is_none()
+        options.learning.mode().is_none()
             || (options.decisions.is_some() && options.focus_log.is_some()),
-        "Phase 5.6 requires --decisions and the original --focus-log"
+        "Learned replay requires --decisions and the original --focus-log"
     );
     let mut file = Replay::open(&options.file)?;
     let size = file.format.size;
@@ -158,6 +158,10 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         .as_deref()
         .map(|path| decisions::Decisions::open(path, size, &options))
         .transpose()?;
+    let rush_pixels = decisions.as_ref().is_some_and(|d| d.needs_rush_face());
+    if rush_pixels && cached.is_some() {
+        single.resize(size.bytes(), 0);
+    }
     let mut index = 0;
     let mut keys = KeyStats::default();
     let mut first = None;
@@ -171,8 +175,14 @@ pub fn run(options: ReplayOptions) -> Result<()> {
             };
             (sample, Some(scene), pixels)
         } else {
+            // Peek at the cached scene without consuming its clock record.
+            let face = rush_pixels
+                && cached.is_some_and(|mut bytes| {
+                    cache::decode(&mut bytes)
+                        .is_some_and(|(_, _, s)| crate::rush_pose::candidate(&s))
+                });
             let Some(sample) = file
-                .next((select && cached.is_none()).then_some(&mut single))
+                .next((select && (cached.is_none() || face)).then_some(&mut single))
                 .with_context(|| format!("read frame {index}"))?
             else {
                 break;
@@ -221,7 +231,7 @@ pub fn run(options: ReplayOptions) -> Result<()> {
         tracker.update(&scene, size, sample.timestamp_us);
         let decision = decisions
             .as_mut()
-            .map(|log| log.observe(&scene, &sample))
+            .map(|log| log.observe(&scene, &sample, rgba))
             .transpose()?;
         if let Some(v) = &mut viewer {
             let observed = sample.space.filter(|&held| held || !file.legacy);

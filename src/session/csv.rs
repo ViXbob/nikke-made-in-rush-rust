@@ -155,7 +155,7 @@ pub(super) fn write_diagnostics(
 }
 
 // Kept separate so the Phase 5.5 schema and existing exports stay stable.
-pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points,hook_view,hook_age_ms,hook_x,hook_y,hook_candidates,grapple_floor_ticks,grapple_hit,grapple_timely,grapple_late,grapple_miss,grapple_contact_ticks,grapple_wait_expired";
+pub(super) const LEARNING: &str = "frame,capture_us,observed_us,action,reason,deadline_us,context,progress,dt_us,brier,p_repeat,p_one,p_two,p_many,repeat_budget_us,corrected_speed,noise,cross_offset,reference,ranking,ranked,fire_value,wait_value,uncertainty,short_coast,now_unknown,wait_unknown,coast_value,visible_points_at_risk,immediate,now_fatal,now_damage,now_unresolved,now_points,delay_fatal,delay_damage,delay_unresolved,delay_points,coast_fatal,coast_damage,coast_unresolved,coast_points,hook_view,hook_age_ms,hook_x,hook_y,hook_candidates,grapple_floor_ticks,grapple_hit,grapple_timely,grapple_late,grapple_miss,grapple_contact_ticks,grapple_wait_expired,collect_gold,collect_silver,collect_coin_points,collect_prop_value,collect_reward,collect_next,collect_fire,collect_heal_value,collect_shield_value,collect_magnet_value,collect_fragment_value,collect_magnet_coins,collect_hp_value,collect_shield_effect,collect_extra_rush,collect_wait_one,collect_wait_probability,collect_earliest_ms,collect_hold_ticks,collect_wait_expected,rush_face";
 
 pub(super) fn write_learning(
     out: &mut impl Write,
@@ -245,7 +245,7 @@ pub(super) fn write_learning(
         write!(out, ",,,{candidates}")?;
     }
     if let Some(v) = d.comparison.grapple {
-        writeln!(
+        write!(
             out,
             ",{},{:.8},{:.8},{:.8},{:.8},{:.5},{:.8}",
             v.floor,
@@ -257,7 +257,36 @@ pub(super) fn write_learning(
             v.pair.wait.unspent
         )?;
     } else {
-        writeln!(out, ",,,,,,,")?;
+        write!(out, ",,,,,,,")?;
+    }
+    if let Some(r) = d.comparison.collection {
+        writeln!(
+            out,
+            ",{:.5},{:.5},{:.3},{:.3},{:.3},{:.3},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.6},{:.6},{:.3},{:.6},{:.3},{},{:.3},{}",
+            r.gold,
+            r.silver,
+            r.coins,
+            r.props,
+            r.total(),
+            r.wait,
+            r.fire,
+            r.heal,
+            r.shield,
+            r.magnet,
+            r.fragment,
+            r.magnet_coins,
+            r.hp_value,
+            r.shield_effect,
+            r.extra_rush,
+            r.wait_one,
+            r.wait_probability,
+            r.earliest * 1000.,
+            r.ticks,
+            r.wait_expected,
+            d.rush_face
+        )?;
+    } else {
+        writeln!(out, ",,,,,,,,,,,,,,,,,,,,,{}", d.rush_face)?;
     }
     Ok(())
 }

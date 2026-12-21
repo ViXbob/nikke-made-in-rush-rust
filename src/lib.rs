@@ -6,6 +6,7 @@ mod control;
 mod model;
 pub mod physics;
 pub mod recording;
+mod rush_pose;
 pub mod session;
 mod space;
 mod tracking;

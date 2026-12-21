@@ -355,6 +355,7 @@ impl Writer {
                             frame.capture_us,
                             frame.observed_us,
                             frame.focused,
+                            d.rush_face,
                         );
                     }
                     if let Some(log) = &mut flight {
