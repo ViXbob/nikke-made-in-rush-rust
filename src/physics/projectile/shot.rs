@@ -94,11 +94,19 @@ pub(crate) fn descending(
     lag: usize,
     p: crate::model::Profile,
 ) -> Intercept {
-    let [offset, rise] = if lag == 1 {
-        DESCENDING.first
-    } else {
-        DESCENDING.second
-    };
+    initial(lamp, speed, face, lag, p, false)
+}
+
+pub(crate) fn initial(
+    lamp: (i32, i32),
+    speed: f64,
+    face: f64,
+    lag: usize,
+    p: crate::model::Profile,
+    rising: bool,
+) -> Intercept {
+    let rays = if rising { RISING } else { DESCENDING };
+    let [offset, rise] = if lag == 1 { rays.first } else { rays.second };
     let ray = Ray {
         y: face + offset,
         rise,

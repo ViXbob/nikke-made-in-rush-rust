@@ -29,6 +29,7 @@ const VARIANTS: [(&str, Study); 8] = [
 ];
 const fn switches(geometry: bool, contact: bool, descent: bool, opportunities: bool) -> Study {
     Study {
+        rescue: None,
         geometry,
         contact,
         descent,
@@ -78,7 +79,7 @@ fn row(out: &mut impl Write, stage: &str, i: usize, a: &Decision, b: &Decision) 
 
 // Isolate the action-dependent marks for a separate, synthetic test of
 // the first executable press. Preserve the measured lamp and clocks.
-fn unshot(scene: &Scene, key: &Scene, face: f64, feet: f64) -> Scene {
+pub(super) fn unshot(scene: &Scene, key: &Scene, face: f64, feet: f64) -> Scene {
     let mut marks = scene
         .objects()
         .iter()
@@ -124,6 +125,7 @@ fn history() -> Result<()> {
     let mut models = Vec::new();
     for (name, study) in VARIANTS {
         let mut m = ModelSnapshot::builtin()?;
+        m.schema = 17;
         if name == "base" {
             m.schema = 16;
         } else if name != "all" {

@@ -278,6 +278,61 @@ must independently pass the lamp, descent, hazard and input checks.
 No future input is queued. Outside support the prior comparison remains
 available. See the [87-run study](phase-5.7/validation.md#late-transfer-study).
 
+### Earlier transfers and partial jump poses in schema 18
+
+The [contact model](../src/physics/projectile/transfer.rs) has a separate
+one-tick transfer fit for face Y 363–374 beyond lamp X 610. It uses the
+fifth outward sample. The earlier upper pass can be over before the
+sixth sample used by schema 17. The pre-live-48 set has 29 eligible
+non-Rush transfers with an identified one-step response. Of these, 27
+caught and two missed. The median vertical offsets from the dispatch
+face are −62, −90, −116, −142 and −166 px. Both misses are above the
+lamp and farther left than the observed catches.
+
+Use the joint upper and left frontier of the catches. Allow the measured
+p90 horizontal error of 2.25 px before applying the miss penalty. The
+vertical sensitivity is 2.5 px. Both errors use 26 visible fifth samples.
+The earlier adjustment leaves the second and third response rays alone.
+All response lags contribute to the loss of a press. A new high-pass
+opportunity requires that the affected one-tick response carry more mass
+than the later responses combined. In 404 observed early one-step
+transitions the median face and shoe increments were 16 and 20 px.
+The next pose uses the existing late-release model.
+
+The [paired comparison](../src/control/planner/window/risk.rs) keeps a
+strict winner. On an unresolved timing advance after a measured skip,
+the [ranker](../src/control/planner/rank.rs) can resolve an existing
+proposal by bounded regret. Subtract SHOT loss from WAIT loss in each
+shared scenario. A positive difference favors SHOT. The nominal gain
+must exceed the current uncertainty allowance and the worst modeled
+disadvantage must fit inside it. A hypothetical future press alone
+cannot authorize input. Last-opportunity and marginal rescue rules
+still apply. Unrestricted use of this criterion moved confirmed shots
+in the initial study.
+
+During a damage blink the ear detector can emit a face with no shoes.
+An owned gap jump with an unused attempt and a released key can reach
+the [same grapple planner](../src/control/planner/window/grapple.rs)
+while these partial observations are fresh. This path precedes the
+legacy 200 ms recovery limit and permits ascent, apex and descent.
+It requires a current measured face and tracked lamp, a distinct step,
+airborne evidence, no competing hook and a fatal gap covering the full
+projected contact interval. Existing tap, release and focus rules remain.
+
+The [phase estimate](../src/physics/jump.rs) weights plausible world
+steps by the elapsed press clock and observed face height. The table
+extends the original descent medians through the apex to ascent. Each
+phase implies a shoe height, a direction and time remaining. The filtered
+height checks consistency only because it already includes the face.
+The evaluator integrates the phase masses and response lags before
+comparing actions. Paired scenarios also perturb the observed height
+by the filter spread. No synthetic foot observation enters terrain
+checks, grounding, pose history or the detector. The reported ranges
+measure sensitivity under these assumptions. No recorded catch labels
+are available for the new face-only launch in live-48.
+
+See the [90-run comparison](phase-5.7/validation.md#initial-grapple-and-transfer-recovery).
+
 ### Full high-speed swings in Phase 5.6
 
 Schema 3 adds a separate [high-speed fit](../src/physics/fast.rs) for

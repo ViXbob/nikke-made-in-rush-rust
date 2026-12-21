@@ -248,3 +248,60 @@ Use the [matched evaluator](../phase-5.6/workflow.md#compare-and-reproduce)
 with the same manifest and a schema 16 incumbent for chronological
 batch comparison. Keep the strict guard results and verify the journal
 even if the historical assertions fail.
+
+## Initial grapple and transfer recovery
+
+The [schema 18 study](../../tests/unit/control/rescue_replay.rs) compares
+eight independent policies on 90 runs and 856,868 frames. It uses
+schema 17 as the incumbent. P0 enables the earlier contact fit. P1
+resolves eligible overlaps by bounded regret. P2 prices a partial
+pose in shadow. P3 permits the shared planner to act on supported
+recovery evidence. P0 and P1 each defer the live-48/2 press at 12113.
+P2 and P3 together add a grapple at live-48/3 frame 10789. No earlier
+recording changes action under the combined policy.
+
+The comparison checks every press, release, hold and latch. It requires
+that the only differing presses are the recorded miss at live-48/2 and
+the new attempt at live-48/3. It repeats the face-only observation with
+the face or target removed and with either a spent hook or no owned
+jump. Those variants must not press.
+
+| Trace | Meaning |
+| --- | --- |
+| `all` | Continuous controller on the unmodified recording |
+| `projection.csv` | Run 2 SHOT and WAIT forecast from 12113, indexed by recorded lamp displacement |
+| `low`, `center`, `high` | Run 2 alternate pose sequences with the original projectile removed and the original world clock retained |
+| `prefix` | Run 3 independent one-frame probes cloned from the unspent schema 17 history |
+
+Run 2 has a repeated observation at 12114. All three simulated pose
+sequences fire at 12116. In the recorded images the original hook
+remains visible, so continuous replay cannot issue that alternative
+transfer. Run 3 permits a direct test of the new input at 10789.
+Its subsequent images contain no response to that input. Neither
+recording establishes the result of a changed press.
+
+To reproduce the study, choose a fresh output directory.
+
+```powershell
+$dir = 'recordings/rescue-study'
+New-Item -ItemType Directory -Path $dir
+& target/release/rush.exe import-auto --through 48 --workers 5 --output "$dir/history.json"
+$env:RUSH_RESCUE_MANIFEST = "$dir/history.json"
+try {
+    $env:RUSH_RESCUE_OUT = "$dir/online"
+    cargo test --release --locked --lib control::rescue_replay::history -- --ignored --exact --nocapture
+    $env:RUSH_RESCUE_FROZEN = '1'
+    $env:RUSH_RESCUE_OUT = "$dir/frozen"
+    cargo test --release --locked --lib control::rescue_replay::history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_RESCUE_MANIFEST, Env:RUSH_RESCUE_OUT, Env:RUSH_RESCUE_FROZEN -ErrorAction SilentlyContinue
+}
+```
+
+For chronological evaluation, compare the built-in model with its
+schema 17 predecessor on the same manifest. Check the matched action
+changes and reproduce both journals. The ten strict historical
+failures are identical between the two models. The published
+[probabilities](../PHYSICS.md#earlier-transfers-and-partial-jump-poses-in-schema-18)
+concern immediate escape from a gap. Two prior misses inform the
+early-contact correction, so absolute probabilities are uncertain.

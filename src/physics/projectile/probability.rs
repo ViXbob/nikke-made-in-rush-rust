@@ -161,7 +161,11 @@ impl Fit {
 
     pub fn study(&self, schema: u32) -> super::transfer::Study {
         if schema >= 17 {
-            self.transfer_study.unwrap_or(super::transfer::Study::ALL)
+            let mut study = self.transfer_study.unwrap_or(super::transfer::Study::ALL);
+            if schema >= 18 {
+                study.rescue.get_or_insert(super::transfer::Rescue::ALL);
+            }
+            study
         } else {
             super::transfer::Study::default()
         }

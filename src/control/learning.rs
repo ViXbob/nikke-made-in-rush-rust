@@ -27,6 +27,11 @@ pub(crate) struct Forecast {
 }
 
 impl Forecast {
+    pub fn rescue(self) -> crate::physics::projectile::transfer::Rescue {
+        self.transfer
+            .and_then(|m| m.study.rescue)
+            .unwrap_or_default()
+    }
     pub fn recent(self, age: f64) -> bool {
         age >= 0. && age * 1e6 <= f64::from(self.repeat_us) + 0.5
     }

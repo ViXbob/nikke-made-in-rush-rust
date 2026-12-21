@@ -96,3 +96,20 @@ fn a_repeat_does_not_spend_a_descent_step_and_late_contact_expires() {
     assert!(Descent::observe(&[b, repeat, f(0.05, 428, 459)], 0.410).is_none());
     assert!(Descent::observe(&[b, repeat, repeat], 0.410).is_none());
 }
+
+#[test]
+fn occluded_jump_phase_preserves_apex_ambiguity_and_rejects_an_inconsistent_pose() {
+    use crate::physics::jump::LaunchPose;
+    let pose = LaunchPose::face_only(0.249, 411, 447., 10.).unwrap();
+    assert!((pose.phases.iter().map(|(_, w)| w).sum::<f64>() - 1.).abs() < 1e-12);
+    assert!(pose.phases.iter().any(|(p, _)| p.rising(0)));
+    assert!(pose.phases.iter().any(|(p, _)| !p.rising(0)));
+    for (phase, _) in pose.phases {
+        assert_eq!(phase.face(0), 411.);
+        assert!(phase.face(6) > phase.face(0));
+    }
+    assert!(LaunchPose::face_only(0.515, 413, 448., 12.).is_none());
+    assert!(LaunchPose::face_only(0.234, 413, 585., 12.).is_none());
+    assert!(LaunchPose::face_only(0.234, 550, 448., 12.).is_none());
+    assert!(LaunchPose::face_only(f64::NAN, 413, 448., 12.).is_none());
+}

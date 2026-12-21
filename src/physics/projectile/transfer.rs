@@ -7,6 +7,25 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Schema 18 experimental components can be tested independently on
+/// the same snapshot. No calibration switch grants input permission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rescue {
+    pub early: bool,
+    pub regret: bool,
+    pub partial: bool,
+    pub recovery: bool,
+}
+impl Rescue {
+    pub const ALL: Self = Self {
+        early: true,
+        regret: true,
+        partial: true,
+        recovery: true,
+    };
+}
+
 /// Independent switches for replaying a calibration study on one snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +34,8 @@ pub(crate) struct Study {
     pub contact: bool,
     pub descent: bool,
     pub opportunities: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue: Option<Rescue>,
 }
 
 impl Study {
@@ -23,6 +44,7 @@ impl Study {
         contact: true,
         descent: true,
         opportunities: true,
+        rescue: None,
     };
 }
 
@@ -65,8 +87,13 @@ const Y_ERROR: f64 = 1.;
 // Both identified high misses clear the lamp by 82 px at slot five.
 const HIGH: f64 = 82.;
 fn outside(left: f64, high: f64) -> f64 {
-    FRONTIER
-        .into_iter()
+    distance(&FRONTIER, left, high)
+}
+
+fn distance(frontier: &[[f64; 2]], left: f64, high: f64) -> f64 {
+    frontier
+        .iter()
+        .copied()
         .map(|[x, y]| (left - x).max(high - y))
         .fold(f64::INFINITY, f64::min)
         .max(0.)
@@ -85,8 +112,29 @@ pub(crate) fn upper_pass(lamp: (i32, i32), face: f64, speed: f64, p: Profile) ->
 }
 const OUTBOUND_SLOT: usize = 5;
 
+// Live-23..47. The earlier release has five measured outward slots,
+// 27 catches, two high misses and a different terminal-position error.
+// Positions are relative to the face at dispatch, before any latch.
+const EARLY: [f64; 5] = [-62., -90., -116., -142., -166.];
+const EARLY_FRONTIER: [[f64; 2]; 2] = [[57.1062131, 89.], [37.6606893, 90.]];
+const EARLY_ERROR: [f64; 2] = [2.249518, 2.5];
+const EARLY_HIGH: f64 = 85.;
+
+pub(crate) fn earlier(face: f64) -> bool {
+    (363.0..=374.).contains(&face)
+}
+
+pub(crate) fn early_pass(lamp: (i32, i32), face: f64, speed: f64, p: Profile) -> bool {
+    let left = f64::from(lamp.0 - ROOT_X) - p.launch_dx - 4. * p.hook_dx - 5. * speed / 60.;
+    let high = f64::from(lamp.1) - face - EARLY[4];
+    earlier(face)
+        && high >= EARLY_HIGH - EARLY_ERROR[1]
+        && distance(&EARLY_FRONTIER, left, high) > EARLY_ERROR[0]
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Contact {
+    early: bool,
     pub dwell: f64,
     pub separation: f64,
     pub excess: f64,
@@ -106,9 +154,14 @@ impl Contact {
         let miss = (mean - self.residual * dev).clamp(0., 1.);
         // Convert p90 absolute error to a Gaussian scale, taper across
         // the measured edge and back off away from the observed misses.
-        let z = self.excess * 1.645 / X_ERROR;
+        let ([sx, sy], edge) = if self.early {
+            (EARLY_ERROR, EARLY_HIGH)
+        } else {
+            ([X_ERROR, Y_ERROR], HIGH)
+        };
+        let z = self.excess * 1.645 / sx;
         let tail = 1. - (-0.5 * z * z).exp();
-        let height = ((HIGH - self.high) / Y_ERROR).max(0.);
+        let height = ((edge - self.high) / sy).max(0.);
         let weight = tail
             * (-0.5 * height * height).exp()
             * (1. - self.dwell.min(1.).powi(2) / (1. + self.separation));
@@ -128,47 +181,56 @@ pub(crate) fn refine(
     p: Profile,
     study: Study,
 ) {
-    let (Some(phase), Some(fit)) = (phase(pose.face), p.launch) else {
+    let Some(fit) = p.launch else { return };
+    let early = study.rescue.is_some_and(|r| r.early) && earlier(pose.face);
+    let (offsets, frontier, vertical_error): (&[f64], &[[f64; 2]], f64) = if early {
+        (&EARLY, &EARLY_FRONTIER, EARLY_ERROR[1])
+    } else if let Some(i) = phase(pose.face) {
+        (&OFFSETS[i], &FRONTIER, Y_ERROR)
+    } else {
         return;
     };
+    let last = offsets.len() - 1;
     let scroll = speed / 60.;
     if !(study.geometry || study.contact)
         || pose.lag != 1
         || path.unsupported
         || f64::from(lamp.0) - scroll * (first - 1.) <= 610.
-        || available - first < OUTBOUND_SLOT as f64
+        || available - first < last as f64
     {
         return;
     }
     let dx = p.hook_dx + scroll;
     let origin = f64::from(ROOT_X - lamp.0) + p.launch_dx + scroll * first;
-    let offsets = OFFSETS[phase];
+
     let point = |i: usize| {
         let y = if study.geometry {
-            pose.face + offsets[i] + residual
+            pose.face + offsets[i] + residual * vertical_error
         } else {
             let (y, rise) = fit.predict(pose);
             y - rise * i as f64 + residual * fit.error[fit.phase(pose.face)]
         };
         [origin + i as f64 * dx, y - f64::from(lamp.1)]
     };
-    let [x, y] = point(OUTBOUND_SLOT);
-    let excess = outside(-x, -y);
+    let [x, y] = point(last);
+    // The short track leaves ± one sampled-position error unresolved.
+    // Do not treat sub-pixel changes in scroll as evidence of a miss.
+    let excess = (distance(frontier, -x, -y) - if early { EARLY_ERROR[0] } else { 0. }).max(0.);
     let mut separation = f64::INFINITY;
     let mut dwell = 0.;
     let mut entered = None;
     // The terminal segment can still cross between samples. Extrapolate
     // only until the end of the physical outward leg or the time budget.
-    for i in 0..=OUTBOUND_SLOT {
+    for i in 0..=last {
         let a = point(i);
         let [l, r, t, b] = CORE;
         separation = separation.min((l - a[0]).max(a[0] - r).max(t - a[1]).max(a[1] - b).max(0.));
-        let end = if i == OUTBOUND_SLOT {
+        let end = if i == last {
             (available - first - i as f64).min(7. - i as f64)
         } else {
             1.
         };
-        let vy = if i == OUTBOUND_SLOT {
+        let vy = if i == last {
             a[1] - point(i - 1)[1]
         } else {
             point(i + 1)[1] - a[1]
@@ -194,6 +256,7 @@ pub(crate) fn refine(
     }
     if study.contact {
         path.edge = Some(Contact {
+            early,
             dwell,
             separation,
             excess,

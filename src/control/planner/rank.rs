@@ -199,11 +199,10 @@ pub(in crate::control) fn choose(
     let uncertainty = (m.noise + d.evidence.sigma + g.descent_error) / (p.hook_dx + m.speed * TICK);
     rank.uncertainty = uncertainty;
     if action == Action::Grapple
-        && !reference.marker
-        && let Some(shot) = d
-            .comparison
-            .grapple
-            .filter(|s| s.execute(reference.aligned))
+        && let Some(shot) = d.comparison.grapple.filter(|s| {
+            (!reference.marker || (s.partial && m.rescue().recovery))
+                && s.execute(reference.aligned)
+        })
     {
         let pair = shot.pair;
         let cmp = &mut d.comparison;
@@ -246,7 +245,11 @@ pub(in crate::control) fn choose(
         cmp.gap.selected = decision == Some(true);
         cmp.gap.contact = shot.contact;
         cmp.rank = rank;
-        return fire.then_some(prior.unwrap_or("risk-grapple"));
+        return fire.then_some(if shot.partial {
+            "face-only-grapple"
+        } else {
+            prior.unwrap_or("risk-grapple")
+        });
     }
     let outer = rescue_reach(m);
     // A measured gap has one decision for both clocks and all response
@@ -295,8 +298,23 @@ pub(in crate::control) fn choose(
         // A paired winner can now advance or defer it. When both rules
         // fire, preserve the more specific rescue reason below.
         let legacy_timing = m.schema == 12 && pair.paired();
-        let decision = match pair.fire(uncertainty, projected && (m.schema >= 14 || !pair.paired()))
-        {
+        let vote = pair.fire(uncertainty, projected && (m.schema >= 14 || !pair.paired()));
+        let decision = match vote.or_else(|| {
+            // Regret breaks a tie on a real timing proposal after an
+            // observed skip. It cannot create input eligibility or price
+            // a purely hypothetical future rescue as a guaranteed shot.
+            if m.rescue().regret
+                && prior.is_some()
+                && reference.advance
+                && matches!(d.evidence.progress, Some(2..))
+                && !only_now
+                && !marginal
+            {
+                pair.bounded_regret(uncertainty)
+            } else {
+                None
+            }
+        }) {
             Some(true) if pair.paired() && (marginal || only_now) => None,
             Some(true) if legacy_timing && prior.is_none() && !g.closing => {
                 abstention = "risk-window-open";

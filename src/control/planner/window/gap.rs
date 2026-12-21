@@ -37,6 +37,7 @@ pub(crate) struct Coverage {
 pub(crate) struct Assessment {
     pub closing: bool,
     pub physical: bool,
+    pub early: bool,
     pub risk: Option<risk::Pair>,
     pub coast: route::Coast,
     pub now: Coverage,
@@ -97,6 +98,7 @@ impl Coverage {
 #[cfg_attr(test, derive(Clone))]
 struct Descent {
     offset: i32,
+    early: bool,
     upper_pass: bool,
     following: bool,
     multiple: bool,
@@ -127,12 +129,18 @@ impl Descent {
     }
 
     fn physical(&self) -> bool {
-        self.study().opportunities && (self.observed_phase().is_some() || self.following)
+        self.study().opportunities
+            && (self.early || self.observed_phase().is_some() || self.following)
     }
 
     fn projected(&self, step: usize, residual: f64) -> Option<physics::descent::Released> {
         if !self.study().descent || step == 0 {
             return None;
+        }
+        if self.early {
+            return Some(physics::descent::early_release(
+                self.y, self.feet, step, residual,
+            ));
         }
         Some(physics::descent::released(
             self.observed_phase()?,
@@ -545,7 +553,9 @@ pub(in crate::control) fn rescue(
     // the displacement of this lamp. Two rounded endpoints allow ±1 px.
     let mut speed = e.learned.map_or(v, |m| m.speed);
     if x > route::TRANSFER_X
-        && projectile::transfer::phase(y.into()).is_some()
+        && (projectile::transfer::phase(y.into()).is_some()
+            || (projectile::transfer::earlier(y.into())
+                && e.learned.is_some_and(|m| m.rescue().early)))
         && e.learned
             .and_then(|m| m.transfer)
             .is_some_and(|m| m.study.geometry)
@@ -563,7 +573,17 @@ pub(in crate::control) fn rescue(
         && e.learned.is_some_and(|m| {
             projectile::transfer::upper_pass((x - offset, lamp.1), y.into(), speed, m.profile)
         });
+    let early = x > route::TRANSFER_X
+        && e.learned.is_some_and(|m| {
+            // A one-step edge can open a new delayed opportunity only
+            // when that response is more likely than all later responses.
+            // Every lag still contributes to the current contact estimate.
+            m.rescue().early
+                && m.transfer.is_some_and(|v| v.now[0] > 0.5)
+                && projectile::transfer::early_pass(lamp, y.into(), speed, m.profile)
+        });
     let motion = Descent {
+        early,
         upper_pass,
         following,
         offset,
@@ -588,6 +608,7 @@ pub(in crate::control) fn rescue(
             score.opportunity = motion.opportunity(delay, score, e.policy.rescue);
         }
     }
+    result.early = early;
     result.physical = motion.physical() && result.coast == route::Coast::FatalGap;
     result.now = scores[0];
     result.closing = e

@@ -534,6 +534,7 @@ impl Flight {
                         .filter(|_| {
                             decision.is_none()
                                 && out.comparison.gap.physical
+                                && (!out.comparison.gap.early || rank.reference.is_some())
                                 && rank.ranked
                                 && rank.choice == "risk-wait"
                         })
@@ -554,42 +555,24 @@ impl Flight {
             );
         }
         if can_fire && let Some((x, v)) = out.anchor.zip(speed) {
-            if self.jump_pressed.is_some() && self.unseen_jump == 0. {
+            if self.jump_pressed.is_some()
+                && (self.unseen_jump == 0.
+                    || (self.gap_blink
+                        && out.evidence.learned.is_some_and(|m| m.rescue().recovery)))
+            {
                 out.comparison.grapple =
                     planner::window::grapple::assess(scene, recent, &mut out, elapsed);
             }
-            let decision = planner::compare_shot(&mut out, Action::Grapple, "jump", false, |out| {
-                let choice = planner::rank::choose(
-                    scene,
-                    out,
-                    Action::Grapple,
-                    elapsed,
-                    planner::rank::Reference {
-                        aligned: route::grapple_ready(x, tracked_y, v, elapsed, scene.rush > 0)
-                            && (self.unseen_jump == 0.
-                                || route::grapple_ready(
-                                    x,
-                                    tracked_y,
-                                    v,
-                                    elapsed - self.unseen_jump,
-                                    scene.rush > 0,
-                                )),
-                        closing: false,
-                        advance: false,
-                        marker: f.feet.is_none(),
-                    },
-                );
-                out.plan = planner::airborne(
-                    scene,
-                    *out,
-                    v,
-                    elapsed,
-                    None,
-                    choice.map(|_| Action::Grapple),
-                    None,
-                );
-                choice.filter(|_| out.plan.is_none_or(|p| p.now() == Action::Grapple))
-            });
+            let aligned = route::grapple_ready(x, tracked_y, v, elapsed, scene.rush > 0)
+                && (self.unseen_jump == 0.
+                    || route::grapple_ready(
+                        x,
+                        tracked_y,
+                        v,
+                        elapsed - self.unseen_jump,
+                        scene.rush > 0,
+                    ));
+            let decision = self.choose_grapple(scene, &mut out, elapsed, v, aligned);
             if let Some(reason) = decision {
                 return self.press(out, Action::Grapple, reason);
             }
@@ -603,5 +586,80 @@ impl Flight {
             Action::Wait,
             if clear { "landing-clear" } else { "watch-hook" },
         )
+    }
+    fn choose_grapple(
+        &self,
+        scene: &Scene,
+        out: &mut Decision,
+        elapsed: f64,
+        v: f64,
+        aligned: bool,
+    ) -> Option<&'static str> {
+        let partial = out.comparison.grapple.is_some_and(|a| a.partial);
+        planner::compare_shot(
+            out,
+            Action::Grapple,
+            if partial { "face-only-jump" } else { "jump" },
+            false,
+            |out| {
+                let choice = planner::rank::choose(
+                    scene,
+                    out,
+                    Action::Grapple,
+                    elapsed,
+                    planner::rank::Reference {
+                        aligned,
+                        closing: false,
+                        advance: false,
+                        marker: out.frame.feet.is_none(),
+                    },
+                );
+                out.plan = planner::airborne(
+                    scene,
+                    *out,
+                    v,
+                    elapsed,
+                    None,
+                    choice.map(|_| Action::Grapple),
+                    None,
+                );
+                choice.filter(|_| out.plan.is_none_or(|p| p.now() == Action::Grapple))
+            },
+        )
+    }
+
+    // The recovery entry point only supplies an alternative pose source.
+    // The same planner compares a fresh launch, WAIT and an expired gap.
+    pub(super) fn partial_grapple(
+        &mut self,
+        scene: &Scene,
+        out: &mut Decision,
+    ) -> Option<Decision> {
+        let m = out.evidence.learned?;
+        let now = out.frame.t;
+        let start = self.jump_pressed?;
+        if !m.rescue().partial
+            || !self.gap_blink
+            || !self.airborne
+            || self.held.is_some()
+            || self.attempted
+            || self.swing.is_some()
+            || !self.ready(now)
+            || !self.released.is_some_and(|r| r >= start)
+        {
+            return None;
+        }
+        let elapsed = now - start;
+        let assessment = planner::window::grapple::partial(scene, out, elapsed)?;
+        out.comparison.grapple = Some(assessment);
+        if !m.rescue().recovery {
+            return None;
+        }
+        out.comparison.gap.coast = route::Coast::FatalGap;
+        let reason = self.choose_grapple(scene, out, elapsed, out.frame.motion.speed?, false);
+        if let Some(why) = reason {
+            return Some(self.press(*out, Action::Grapple, why));
+        }
+        Some(self.lose_sight(*out))
     }
 }

@@ -22,6 +22,9 @@ mod live_runs;
 #[path = "../../tests/unit/control/motion_replay.rs"]
 mod motion_replay;
 #[cfg(test)]
+#[path = "../../tests/unit/control/rescue_replay.rs"]
+mod rescue_replay;
+#[cfg(test)]
 #[path = "../../tests/unit/control/risk_replay.rs"]
 mod risk_replay;
 #[cfg(test)]
@@ -442,6 +445,9 @@ impl Controller {
         let evidence = out.evidence;
         if self.flight.swing.is_some() {
             return self.recover_swing(scene, out, estimate);
+        }
+        if let Some(d) = self.flight.partial_grapple(scene, &mut out) {
+            return d;
         }
         if let Some(d) = self.flight.recover_gap_jump(scene, out) {
             return d;

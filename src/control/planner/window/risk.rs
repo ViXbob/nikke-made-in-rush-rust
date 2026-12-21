@@ -229,6 +229,21 @@ impl Pair {
         Some(limits)
     }
 
+    /// Resolve a close comparison only when the nominal gain clears
+    /// the allowance AND choosing it costs at most that allowance in
+    /// every paired scenario. An expired wait is never an escape.
+    pub fn bounded_regret(self, error: f64) -> Option<bool> {
+        let [lo, hi] = self.advantage()?;
+        let gain = self.wait.loss - self.now.loss;
+        if gain > error && -lo <= error {
+            Some(true)
+        } else if self.wait.unspent < 1. && gain < -error && hi <= error {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     pub fn fire(self, error: f64, projected_skip: bool) -> Option<bool> {
         if let Some([lo, hi]) = self.advantage() {
             if lo > error {

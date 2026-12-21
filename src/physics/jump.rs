@@ -35,6 +35,100 @@ const FALL: [(i32, i32); 15] = [
     (411, 442),
 ];
 
+// Medians by distinct step from the same clean jumps used by FALL.
+// Indices extend the descent table backwards through the two apex poses.
+// Values are (face Y, shoe Y) in reference pixels.
+const ASCENT: [(i32, i32); 9] = [
+    (411, 442),
+    (413, 443),
+    (416, 446),
+    (420, 450),
+    (425, 456),
+    (431, 462),
+    (439, 470),
+    (448, 479),
+    (457, 489),
+];
+
+fn pose(remaining: usize) -> (i32, i32) {
+    if remaining < FALL.len() {
+        FALL[remaining]
+    } else {
+        ASCENT[remaining - FALL.len()]
+    }
+}
+
+/// Planning-only posterior. Never write inferred shoes to a Frame.
+pub(crate) struct LaunchPose {
+    pub phases: Vec<(Descent, f64)>,
+    pub center: usize,
+    pub radius: usize,
+}
+
+impl LaunchPose {
+    pub fn face_only(elapsed: f64, y: i32, height: f64, spread: f64) -> Option<Self> {
+        if !elapsed.is_finite() || elapsed < 0. || !height.is_finite() || !spread.is_finite() {
+            return None;
+        }
+        let expected = (CALIBRATED.jump_time - elapsed) * 60.;
+        let sigma = MARGIN * 60. / 2.;
+        let bin = expected.round() as i32;
+        let last = FALL.len() + ASCENT.len() - 1;
+        if !(0..=last as i32).contains(&bin) {
+            return None;
+        }
+        let mut phases = Vec::with_capacity(5);
+        let mut sum = 0.;
+        let mut center = 0;
+        let mut peak = 0.;
+        let radius = (2. * sigma).ceil() as i32;
+        for tick in (bin - radius).max(0)..=(bin + radius).min(last as i32) {
+            let floor = tick as usize;
+            let (face, feet) = pose(floor);
+            // The filtered height already includes the measured face.
+            // Use it as a consistency check only, never a second likelihood.
+            if (height - f64::from(feet)).abs() > 2. * spread.max(1.) {
+                continue;
+            }
+            let time = (tick as f64 - expected) / sigma;
+            let delta = f64::from(y - face);
+            let step =
+                f64::from((pose((floor + 1).min(last)).0 - pose(floor.saturating_sub(1)).0).abs())
+                    .max(2.);
+            if delta.abs() > step {
+                continue;
+            }
+            let w = (-0.5 * (time * time + (delta / (step / 2.)).powi(2))).exp();
+            if w > peak {
+                peak = w;
+                center = floor;
+            }
+            sum += w;
+            phases.push((
+                Descent {
+                    floor,
+                    error: sigma,
+                    face: f64::from(y),
+                },
+                w,
+            ));
+        }
+        if sum <= 0. {
+            return None;
+        }
+        let mut radius = 0;
+        for (phase, w) in &mut phases {
+            *w /= sum;
+            radius = radius.max(phase.floor.abs_diff(center));
+        }
+        Some(Self {
+            phases,
+            center,
+            radius,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Descent {
     pub floor: usize,
@@ -81,8 +175,12 @@ impl Descent {
 
     // Interpolate in observed world steps rather than callback count.
     pub fn face(self, wait: usize) -> f64 {
-        let delta = FALL[self.floor.saturating_sub(wait)].0 - FALL[self.floor].0;
+        let delta = pose(self.floor.saturating_sub(wait)).0 - pose(self.floor).0;
         self.face + f64::from(delta)
+    }
+
+    pub fn rising(self, wait: usize) -> bool {
+        self.floor.saturating_sub(wait) >= FALL.len()
     }
 
     // A snap at floor height is possible. The terminal unhooked falls

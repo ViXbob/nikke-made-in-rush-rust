@@ -175,6 +175,29 @@ pub(crate) fn released(
     }
 }
 
+/// First step from the earlier release phase, then continue along the
+/// late swing. Quantiles from 404 distinct pre-press transitions.
+pub(crate) fn early_release(face: f64, feet: f64, steps: usize, residual: f64) -> Released {
+    if steps == 0 {
+        return Released { face, feet, dy: 0. };
+    }
+    let (dy, shoe) = if residual < 0. {
+        (16., 15.)
+    } else if residual > 0. {
+        (17., 30.)
+    } else {
+        (16., 20.)
+    };
+    if steps == 1 {
+        return Released {
+            face: face + dy,
+            feet: feet + shoe,
+            dy,
+        };
+    }
+    released(0, face + dy, feet + shoe, steps - 1, residual)
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/physics/descent.rs"]
 mod tests;

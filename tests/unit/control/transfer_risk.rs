@@ -295,3 +295,38 @@ fn wait_charges_unreachable_shots_and_keeps_later_executable_branches() {
     close(pair.advantage().unwrap()[0], 0.);
     assert_eq!(pair.fire(0.01, false), None);
 }
+
+#[test]
+fn bounded_regret_requires_material_expected_gain_and_limited_downside() {
+    let now = Outcome::paired(0.46, [0.247, 0.30, 0.60, 0.688], 0.);
+    let wait = Outcome::paired(0.246, [0.248, 0.21, 0.05, 0.01], 0.);
+    let pair = Pair { now, wait };
+    assert_eq!(pair.fire(0.03, false), None);
+    assert_eq!(pair.bounded_regret(0.03), Some(false));
+    assert_eq!(
+        Pair {
+            now: wait,
+            wait: now
+        }
+        .bounded_regret(0.03),
+        Some(true)
+    );
+    let unsafe_delay = Outcome::paired(0.20, [0.30, 0.21, 0.05, 0.01], 0.);
+    assert_eq!(
+        Pair {
+            now,
+            wait: unsafe_delay
+        }
+        .bounded_regret(0.03),
+        None
+    );
+    assert_eq!(Pair { now, wait: now }.bounded_regret(0.03), None);
+    assert_eq!(
+        Pair {
+            now,
+            wait: Outcome::EXPIRED
+        }
+        .bounded_regret(0.03),
+        Some(true)
+    );
+}
