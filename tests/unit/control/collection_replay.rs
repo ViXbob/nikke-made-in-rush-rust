@@ -13,6 +13,14 @@ use std::{
     sync::Arc,
 };
 
+// Only the offline trajectory audit needs the exact swing basis.
+impl super::Controller {
+    pub(crate) fn pickup_curve(&self) -> Option<(crate::physics::Prediction, f64)> {
+        let swing = self.flight.swing.as_ref()?;
+        Some((swing.prediction?.0, swing.fit_time))
+    }
+}
+
 #[test]
 #[ignore = "Set RUSH_COLLECTION_MANIFEST and RUSH_COLLECTION_OUT for live-23 through live-50"]
 fn collection_history() -> Result<()> {
@@ -39,12 +47,14 @@ fn collection_history() -> Result<()> {
         // paired 97-run comparison, including intentional jump retimings.
         let mut collection = (*base).clone();
         collection.enable_collection()?;
+        collection.handoff = None;
         collection.schema = crate::model::TIMED_COLLECTION;
+        collection.physics.collection = Some(crate::physics::collection::Study::TIMED);
         collection.rush_entry = None;
         collection
     };
     next.enable_collection()?;
-    let check_windows = next.physics.collection == Some(crate::physics::collection::Study::CURRENT);
+    let check_windows = next.physics.collection == Some(crate::physics::collection::Study::TIMED);
     // Each range starts at the recorded swing release and ends before
     // the first grounded pose. A proposed press alone is insufficient.
     let windows = [2304..2328, 2856..2882, 3173..3200, 3325..3351, 3573..3600];

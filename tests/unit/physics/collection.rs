@@ -1,5 +1,117 @@
 use super::*;
 
+#[test]
+fn continuous_tip_and_probability_across_old_band_edges() {
+    let (mut cast, mut p) = example();
+    p.collection = Some(Study::CURRENT);
+    cast.ticks = 7;
+    cast.speed = 852.1527;
+    cast.pose = 9;
+    cast.response = [0.66, 0.335, 0.005];
+    for y in [250., 280., 300., 310., 340., 355., 370., 400.] {
+        let a = trajectory::geometry(y - 0.0001);
+        let b = trajectory::geometry(y + 0.0001);
+        assert!(
+            (a.0 - b.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001 && (a.2 - b.2).abs() < 0.001
+        );
+        let target = mark(CHOCOLATE, 536, y as i32 + 4);
+        cast.projected = Some(y - 0.0001);
+        let lower = cast.probability(target, p, 0.);
+        cast.projected = Some(y + 0.0001);
+        assert!((lower - cast.probability(target, p, 0.)).abs() < 0.0001);
+    }
+    assert!((trajectory::geometry(300.).0 + 49.248618649429034).abs() < 1e-9);
+}
+
+#[test]
+fn forecast_tracks_world_steps_without_changing_current_height() {
+    let (cast, _) = example();
+    let motion = Some(trajectory::Motion {
+        drop: 10.,
+        feet: 313,
+    });
+    assert_eq!(trajectory::heights(cast, motion, 0.2, 0), [cast.face; 3]);
+    for world in 1..=18 {
+        let [low, mid, high] = trajectory::heights(cast, motion, 0.2, world);
+        assert!(low.is_finite() && low < mid && mid < high && high.is_finite());
+    }
+    let baseline =
+        cast.face + cast.curve.feet_y(cast.elapsed + 1. / 60.) - cast.curve.feet_y(cast.elapsed);
+    for y in trajectory::heights(cast, None, 0.2, 1) {
+        assert!((y - baseline).abs() < 1e-8);
+    }
+    for jump in 1..=4 {
+        for group in 0..3 {
+            let row = trajectory::transition(jump, group);
+            assert!(row.iter().all(|p| (0. ..=1.).contains(p)));
+            assert!((row.iter().sum::<f64>() - 1.).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn conditional_reach_matches_offline_fit_and_uses_each_lag_once() {
+    let (mut cast, mut profile) = example();
+    profile.collection = Some(Study::CURRENT);
+    cast.face = 250.;
+    cast.pose = -34;
+    cast.speed = 744.4603;
+    let item = mark(CHOCOLATE, 539, 227);
+    let expected = [0.2979851426071958, 0.7957528198446234, 0.9739712119375811];
+    let mut total = 0.;
+    for (i, p) in expected.iter().enumerate() {
+        let mut last = 0.;
+        for ticks in 3..=TICKS {
+            cast.ticks = ticks;
+            let (prob, tick) = cast.contact(item, i + 1, profile, 0.);
+            assert!(prob >= last && prob <= 1. && tick <= ticks);
+            last = prob;
+        }
+        assert!((last - p).abs() < 1e-9);
+        total += p * cast.response[i];
+    }
+    assert!((cast.probability(item, profile, 0.) - total).abs() < 1e-9);
+    assert!(cast.probability(mark(GOLD, 539, 227), profile, 0.) > total);
+    assert_eq!(cast.probability(mark(GOLD, 730, 500), profile, 0.), 0.);
+    profile.collection = Some(Study::TIMED);
+    assert!((cast.probability(item, profile, 0.) - 0.94).abs() < 1e-9);
+}
+
+#[test]
+fn invalid_distance_slopes_are_rejected() {
+    for value in [f64::NAN, f64::INFINITY, 0., 1.] {
+        let mut m = crate::model::ModelSnapshot::builtin().unwrap();
+        m.enable_collection().unwrap();
+        m.physics
+            .collection
+            .as_mut()
+            .unwrap()
+            .conditional
+            .as_mut()
+            .unwrap()
+            .0[1] = value;
+        assert!(m.validate().is_err());
+    }
+}
+
+#[test]
+fn extrapolation_cost_is_continuous_and_never_rejects_a_pose() {
+    let height = Study::CURRENT.height.unwrap();
+    assert!(height.valid());
+    assert_eq!(height.penalty(250.), 0.);
+    assert_eq!(height.penalty(424.), 0.);
+    assert!(height.penalty(223.) > height.penalty(249.));
+    assert!(height.penalty(249.) > 0.);
+    assert_eq!(height.penalty(249.), height.penalty(425.));
+    let (mut cast, mut p) = example();
+    cast.face = 223.;
+    let target = mark(GOLD, 440, 193);
+    p.collection = Some(Study::CURRENT);
+    let adjusted = cast.probability(target, p, 0.);
+    p.collection.as_mut().unwrap().height = None;
+    assert!(adjusted > 0. && adjusted < cast.probability(target, p, 0.));
+}
+
 fn mark(kind: i32, x: i32, y: i32) -> Mark {
     Mark {
         kind,
@@ -18,7 +130,9 @@ fn example() -> (Cast, Profile) {
     (
         Cast {
             ticks: TICKS,
+            projected: None,
             face: 281.,
+            pose: 0,
             speed: 606.,
             elapsed: curve.seconds - 0.248,
             curve,

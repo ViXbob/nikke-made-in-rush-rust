@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn partial_landmarks_widen_bounds_and_keep_the_nominal_estimate() {
+    let outcome = |p| Outcome::paired(p, [p; 4], 0.);
+    let mut pair = Pair {
+        now: outcome(0.1),
+        wait: outcome(0.7),
+    };
+    pair.enclose(Some(Pair {
+        now: outcome(0.8),
+        wait: outcome(0.2),
+    }));
+    assert_eq!((pair.now.loss, pair.wait.loss), (0.1, 0.7));
+    assert_eq!((pair.now.lower, pair.now.upper), (0.1, 0.8));
+    assert_eq!((pair.wait.lower, pair.wait.upper), (0.2, 0.7));
+    assert_eq!(pair.fire(0., false), None);
+    pair.enclose(None);
+    assert_eq!((pair.now.lower, pair.wait.upper), (0., 1.));
+}
 use crate::control::visibility;
 
 const PRIOR: Attachment = Attachment {

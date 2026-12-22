@@ -13,6 +13,56 @@ pub(crate) struct Measured {
     pub curve: bool,
 }
 
+/// Forecast inputs, never measurements for a latch or ground contact.
+/// The conditional face-to-feet and cross-to-face intervals are from
+/// descending, non-Rush healing tracks in live-23..42.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Partial {
+    pub face: i32,
+    pub feet: i32,
+    pub rate: f64,
+    pub face_error: f64,
+    pub feet_error: f64,
+}
+
+impl Partial {
+    pub fn alternates(self) -> impl Iterator<Item = Option<Self>> {
+        let offsets = |width: f64| {
+            [-1., 0., 1.]
+                .into_iter()
+                .filter(move |side| width > 0. || *side == 0.)
+                .map(move |side| (width * side) as i32)
+        };
+        offsets(self.face_error).flat_map(move |dy| {
+            offsets(self.feet_error).filter_map(move |dh| {
+                if (dy, dh) == (0, 0) {
+                    return None;
+                }
+                let face = self.face + dy;
+                let feet = if self.feet_error > 0. {
+                    self.feet + dy + dh
+                } else {
+                    self.feet
+                };
+                Some((face < feet).then_some(Self { face, feet, ..self }))
+            })
+        })
+    }
+
+    pub fn healing(f: Frame, rate: f64) -> Option<Self> {
+        let cross = f.healing_y?;
+        let face = f.face.map_or(cross - 16, |(_, y)| y);
+        let feet = f.feet.map_or(face + 27, |(_, y)| y);
+        (face < feet && rate.is_finite() && rate > 0.).then_some(Self {
+            face,
+            feet,
+            rate,
+            face_error: if f.face.is_none() { 16. } else { 0. },
+            feet_error: if f.feet.is_none() { 17. } else { 0. },
+        })
+    }
+}
+
 pub(crate) fn measure(
     samples: &[Frame; 3],
     m: Forecast,

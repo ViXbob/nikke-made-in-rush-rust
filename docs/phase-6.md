@@ -25,8 +25,9 @@ Import-Csv "$dir/reward.csv" | Where-Object action -eq Collect | Select-Object f
 ```
 
 `--phase6` accepts the same modes as [Phase 5.7](phase-5.7/README.md).
-It selects schema 22 using the schema 18 calibration. It also accepts
-a pinned schema 19 through 22 snapshot. A saved batch uses the selected schema
+It selects schema 27 with [transfer recovery](phase-6.0/README.md#schema-27-transfer-recovery)
+using the schema 18 calibration. It also accepts a pinned schema 19 through 27 snapshot.
+A saved batch uses the selected schema
 during reproduction. Earlier model schemas cannot enable this policy.
 The [live input safeguards](PLAY.md#enable-live-controls) still apply.
 
@@ -52,6 +53,14 @@ safe coast under current observations. Unexpected terrain or a change
 in flight physics after a real press can still affect a run.
 
 ## Reward estimate
+
+Schema 26 uses [continuous tip geometry and three possible future poses](phase-6.0/README.md#schema-26-trajectory-and-pose-uncertainty).
+It evaluates [all measured launch heights](phase-6.0/README.md#schema-25-launch-height)
+and prices the option to wait again using
+[finite-horizon stopping](phase-6.0/README.md#schema-24-finite-horizon-stopping).
+It uses [conditional pickup probabilities](phase-6.0/README.md#schema-23-conditional-collection)
+and protects coin-led and close-body press timings. The manual gold
+distance table below describes the earlier policy and its fallback.
 
 The [pickup model](../src/physics/collection.rs) advances visible objects
 with positive scroll speed. Each one-, two- and three-tick response has
@@ -103,7 +112,8 @@ through it. The [fixture](../tests/unit/physics/collection.rs) estimates
 includes other coins along Ade's path.
 
 The launch offsets and rise rates approximate the manual outward
-samples in three pose bands from face Y 250 to 420. The nine-step
+samples in three pose bands through schema 25. Schema 26 interpolates
+the fitted coefficients continuously. Only schemas 19–24 restrict face Y to 250–420. The nine-step
 hand and tip paths are short empirical approximations. Manual runs 1–4
 supply the distance weights. A stable elevated gold track disappearing
 near a positive gold-counter change is a pickup proxy. The first two

@@ -2,6 +2,69 @@ use super::*;
 use crate::control::{Controller, Policy};
 use crate::vision::Mark;
 
+#[test]
+fn timing_changes_require_a_dominant_isolated_prop() {
+    let (_, d) = released_swing();
+    let m = d.evidence.learned.unwrap();
+    let mut r = Reward {
+        coins: 100.,
+        props: 200.,
+        heal: 200.,
+        ..Reward::default()
+    };
+    let scene = Scene::fixture(&[mark(CHOCOLATE, 530, 548)]);
+    assert!(window::can_retime(&scene, r, &m, 744.));
+    let close = Scene::fixture(&[mark(CHOCOLATE, 390, 410), mark(FRAGMENT, 710, 730)]);
+    assert!(!window::can_retime(&close, r, &m, 744.));
+    r.coins = 250.;
+    assert!(!window::can_retime(&scene, r, &m, 744.));
+    assert!(!window::can_retime(&scene, Reward::default(), &m, 744.));
+}
+
+#[test]
+fn marginal_chocolate_can_wait_for_an_eight_tick_cast() {
+    let (flight, d) = released_swing();
+    let mut m = d.evidence.learned.unwrap();
+    m.schema = crate::model::CONDITIONAL;
+    m.cadence = [0., 1., 0., 0.];
+    let curve = flight.swing.unwrap().prediction.unwrap().0;
+    let cast = Cast {
+        ticks: 9,
+        projected: None,
+        face: 284.,
+        pose: 2,
+        speed: 858.7,
+        elapsed: curve.seconds - 0.222,
+        curve,
+        response: [1., 0., 0.],
+        hp: 42,
+        shield: false,
+    };
+    let scene = Scene::fixture(&[Mark {
+        top: 290,
+        bottom: 319,
+        ..mark(CHOCOLATE, 550, 579)
+    }]);
+    let mut window = window::Window {
+        motion: None,
+        earliest: 0.156,
+        adaptive: true,
+        drop_px: Some(15),
+        recent_heal: false,
+    };
+    let mut r = cast.reward(&scene, m.profile, 0.);
+    assert!(r.heal > 0.);
+    window.compare(&scene, &m, cast, &mut r, true);
+    assert!(r.wait > 0.);
+    let mut reset = Reward {
+        props: r.props,
+        ..Reward::default()
+    };
+    window.earliest = 0.122;
+    window.compare(&scene, &m, Cast { ticks: 7, ..cast }, &mut reset, true);
+    assert_eq!(reset.wait, 0.);
+}
+
 fn mark(kind: i32, left: i32, right: i32) -> Mark {
     Mark {
         kind,
@@ -68,7 +131,7 @@ fn optional_press_has_its_own_deadline_and_stays_spent_after_release() {
     assert!(flight.collecting(&scene, d).is_none());
 }
 
-fn released_swing() -> (Flight, Decision) {
+pub(super) fn released_swing() -> (Flight, Decision) {
     use crate::control::learning::Player;
     use crate::model::{Mode, ModelSnapshot};
     let mut snapshot = ModelSnapshot::builtin().unwrap();
@@ -141,6 +204,35 @@ fn trajectory_checks_the_lip_and_entire_landing_interval() {
 }
 
 #[test]
+fn evaluates_measured_heights_outside_the_historical_band() {
+    let (flight, mut d) = released_swing();
+    let swing = flight.swing.as_ref().unwrap();
+    for y in [223, 249, 421, 424] {
+        let scene = Scene::fixture(&[
+            mark(FLOOR, 360, 751),
+            mark(GAP, 209, 360),
+            Mark {
+                top: y - 115,
+                bottom: y - 85,
+                ..mark(CHOCOLATE, 475, 505)
+            },
+        ]);
+        d.frame.face = Some((287, y));
+        d.frame.feet = Some((287, y + 32));
+        d.evidence.learned.as_mut().unwrap().schema = crate::model::FREE_HEIGHT;
+        let quote = flight
+            .collection_reward(&scene, &d, swing, Some((287, y - 3)))
+            .unwrap_or_else(|| panic!("no collection estimate at face Y {y}"));
+        assert!(quote.heal > 0. && quote.wait.is_finite(), "face {y}");
+        d.evidence.descending = false;
+        assert!(flight.collection_reward(&scene, &d, swing, None).is_none());
+        d.evidence.descending = true;
+        d.evidence.learned.as_mut().unwrap().schema = crate::model::STOPPING;
+        assert!(flight.collection_reward(&scene, &d, swing, None).is_none());
+    }
+}
+
+#[test]
 fn healed_pose_loss_can_only_bridge_an_existing_bounded_hold() {
     let (mut flight, mut d) = released_swing();
     let scene = Scene::fixture(&[mark(FLOOR, 360, 751), mark(GAP, 209, 360)]);
@@ -185,10 +277,13 @@ fn healed_pose_loss_can_only_bridge_an_existing_bounded_hold() {
 fn wait_loses_expired_mass_without_renormalizing() {
     let (flight, d) = released_swing();
     let mut m = d.evidence.learned.unwrap();
+    m.schema = crate::model::CONDITIONAL;
     let curve = flight.swing.unwrap().prediction.unwrap().0;
     let cast = Cast {
         ticks: 9,
+        projected: None,
         face: 281.,
+        pose: 0,
         speed: 606.,
         elapsed: curve.seconds - 0.248,
         curve,
@@ -209,6 +304,7 @@ fn wait_loses_expired_mass_without_renormalizing() {
         },
     ]);
     let window = window::Window {
+        motion: None,
         earliest: 0.167,
         adaptive: true,
         drop_px: Some(9),

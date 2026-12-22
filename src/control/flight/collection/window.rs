@@ -1,10 +1,47 @@
-//! Expected pickup credit at the next distinct opportunity. A repeat
+//! Pickup credit at the next distinct opportunity and its continuation. A repeat
 //! spends observation time without scrolling. A missed branch contributes
 //! zero and its probability is never redistributed to surviving branches.
+mod stopping;
 use crate::control::learning::Forecast;
 use crate::physics::collection::{Cast, HOLD, Reward, TICKS};
 
 const TICK: f64 = 1. / 60.;
+const RECOVERY: usize = 4;
+
+/// A displaced cast cannot be verified from the old pickup HUD. Only
+/// change timing for a prop still clear of the body after the longest
+/// priced callback recovery plus one complete cast.
+pub(super) fn can_retime(
+    scene: &crate::vision::Scene,
+    r: Reward,
+    m: &Forecast,
+    speed: f64,
+) -> bool {
+    use crate::{physics::ROOT_X, vision::kind::*};
+    if r.props < r.coins.max(m.profile.gold) {
+        return false;
+    }
+    let near = m.profile.pickup_radius + speed * (HOLD + RECOVERY as f64 * TICK);
+    // Include only credited types. A distant, unrelated power-up cannot
+    // authorize delaying a nearer item of the same or another paid type.
+    let mut found = false;
+    for item in scene.objects() {
+        let value = match item.kind {
+            CHOCOLATE => r.heal,
+            FRAGMENT => r.fragment,
+            SHIELD => r.shield,
+            MAGNET => r.magnet,
+            _ => continue,
+        };
+        if item.quality > 0 && value > 0. {
+            found = true;
+            if f64::from(item.center().0 - ROOT_X) <= near {
+                return false;
+            }
+        }
+    }
+    found
+}
 
 // Observed callback latency quintile midpoints, in microseconds. Rows
 // separate immediate and repeated observations, columns one vs multiple
@@ -41,6 +78,7 @@ pub(super) fn horizon(earliest: f64, adaptive: bool) -> Option<usize> {
 
 pub(super) struct Window {
     pub earliest: f64,
+    pub motion: Option<crate::physics::collection::trajectory::Motion>,
     pub adaptive: bool,
     pub recent_heal: bool,
     pub drop_px: Option<i32>,
@@ -66,14 +104,25 @@ impl Window {
             .reward(scene, m.profile, delay)
             .total()
         };
-        // A shortened shot is a fallback. When a full sweep is available,
-        // value waiting for another full sweep. A partial reach can still
-        // be priced on a later callback if the full window was lost.
-        let short = self.adaptive && cast.ticks < TICKS;
+        // A prop may move into the early, more reliable part of the sweep
+        // even as the final tick expires. Price exactly the surviving ticks.
+        // Keep the historical full-sweep comparison for coin-only casts.
+        let conditional = m
+            .profile
+            .collection
+            .is_some_and(|s| s.conditional.is_some());
+        let prop = conditional && r.props > 0.;
+        let short = self.adaptive && (cast.ticks < TICKS || prop);
+        // A short cast remains available now. Avoid repeatedly betting
+        // a prop on a future cast shorter than the fitted outward interval.
+        let future_ticks = |time| {
+            horizon(time, short)
+                .filter(|&ticks| !prop || ticks >= crate::physics::collection::OUTWARD)
+        };
         let next = if !short {
             (self.earliest >= HOLD + TICK).then_some(TICKS)
         } else {
-            horizon(self.earliest - TICK, true)
+            future_ticks(self.earliest - TICK)
         };
         r.wait_one = next.map_or(0., |ticks| value(1, ticks));
         if !weighted {
@@ -82,17 +131,21 @@ impl Window {
             r.wait_probability = f64::from(next.is_some());
             return;
         }
+        if m.schema >= crate::model::STOPPING && conditional {
+            stopping::compare(self, scene, m, cast, r, future_ticks);
+            return;
+        }
         let available = if self.recent_heal {
             // Following HP recovery, landmark loss can precede the marker.
             [35. / 52.; 2]
         } else {
             usable(self.drop_px)
         };
-        for step in 1..=4 {
+        for step in 1..=RECOVERY {
             let delay = step as f64 * TICK;
             let projected_face = cast.face + cast.curve.feet_y(cast.elapsed + delay)
                 - cast.curve.feet_y(cast.elapsed);
-            if !(250. ..=420.).contains(&projected_face) {
+            if !super::launch_height(m.schema, projected_face) {
                 continue;
             }
             // Separate observation time from world displacement. Cost a
@@ -101,9 +154,9 @@ impl Window {
             // Temporary pose loss is not always terminal. The measured
             // median return was four ticks. Count only recoveries within
             // the 80 ms pose window, with a fresh horizon at that time.
-            if step == 4
+            if step == RECOVERY
                 && !self.recent_heal
-                && let Some(ticks) = horizon(self.earliest - delay, short)
+                && let Some(ticks) = future_ticks(self.earliest - delay)
             {
                 mass[ticks] = (1. - m.cadence[0]) * (1. - available[0]) * (111. / 124.)
                     + m.cadence[0] * (1. - m.after_repeat[0]) * (1. - available[1]) * (10. / 18.);
@@ -116,7 +169,7 @@ impl Window {
                     let samples = LATENCY[repeat][usize::from(step > 1)];
                     for us in samples {
                         let cost = delay.max(f64::from(us) * 1e-6);
-                        if let Some(ticks) = horizon(self.earliest - cost, short) {
+                        if let Some(ticks) = future_ticks(self.earliest - cost) {
                             mass[ticks] += weight * available[repeat] / samples.len() as f64;
                         }
                     }

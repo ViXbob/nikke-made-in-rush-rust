@@ -1055,6 +1055,7 @@ pub fn fit(opts: Fit) -> Result<()> {
     let body = hazards.fit(opts.train_through)?;
     let motion_fit = motion.fit(opts.train_through);
     let m = ModelSnapshot {
+        handoff: None,
         rush_entry: None,
         schema: if opts.launch_geometry { 10 } else { 9 },
         shots: None,

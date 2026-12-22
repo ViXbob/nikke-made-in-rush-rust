@@ -3,6 +3,10 @@
 use super::{Action, Decision, Flight, Frame, Pending, Scene};
 use crate::vision::kind::{ANCHOR, HOOK};
 
+#[cfg(test)]
+#[path = "../../../tests/unit/control/contact_recovery.rs"]
+mod tests;
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RecoveryTrace {
     pub reason: &'static str,
@@ -29,6 +33,10 @@ pub(in crate::control) struct Progress {
     interrupted: bool,
     reacquired: Option<u32>,
     last: Option<Frame>,
+    // One alternate contact during the transition from flying to settled.
+    // It cannot establish a latch, move the trusted sample, or extend time.
+    candidate: Option<Frame>,
+    rebased: bool,
     support: Option<Pending>,
 }
 
@@ -53,6 +61,8 @@ impl Progress {
             interrupted: false,
             reacquired: None,
             last: None,
+            candidate: None,
+            rebased: false,
             support: None,
         })
     }
@@ -65,6 +75,7 @@ impl Progress {
     ) -> (&'static str, Option<Pending>) {
         let f = d.frame;
         let e = d.evidence;
+        let candidate = self.candidate.take();
         let Some(m) = e.learned else {
             return ("no-model", None);
         };
@@ -285,6 +296,36 @@ impl Progress {
                 u <= x || f64::from((before - u).abs_diff(offset)) > p.hook_drift * ticks
             })
         {
+            if m.handoff.contact
+                && self.action == Action::Transfer
+                && !self.rebased
+                && unique
+                && !changed
+                && !e.ambiguous
+                && e.target == self.id
+                && let Some(advance @ 1..) = e.progress
+                && delay + time_to_next <= r.confirmation_us[k]
+                && f64::from(offset.abs()) <= r.contact_offset[k]
+            {
+                // A displaced sample with a visible body costs no extra
+                // hold. Require a second independent, co-moving contact
+                // before it can bridge a missing pose.
+                if let Some(c) = candidate {
+                    if let (Some(l), Some((u, _))) = (c.anchor, c.hook)
+                        && c.t < f.t
+                        && (f.t - c.t) * 1e6 <= r.progress_us[k]
+                        && l > lamp
+                        && u > x
+                        && f64::from((l - u).abs_diff(offset)) <= p.hook_drift * f64::from(advance)
+                    {
+                        self.rebased = true;
+                        self.last = Some(f);
+                        return ("contact-reacquired", Some(Pending::Hold("settling-hook")));
+                    }
+                } else if f.face.is_some() && f.feet.is_some() {
+                    self.candidate = Some(f);
+                }
+            }
             return missed("contact-drift");
         }
         if self.stage != Stage::Settling && delay > r.settling_us[k] + time_to_next {

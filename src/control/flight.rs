@@ -6,6 +6,7 @@ mod shot;
 mod visibility;
 pub(crate) use shot::RecoveryTrace;
 mod healing;
+mod landmarks;
 mod swing;
 
 use continuity::SwingEvidence;
@@ -34,6 +35,8 @@ pub(super) struct Swing {
     handoff: Option<continuity::MarkerTrack>,
     rise: Option<continuity::MeasuredRise>,
     pub(super) fit_time: f64,
+    phase: landmarks::Phase,
+    landmarks: landmarks::History,
     // A latch outside the calibration range is still an observation.
     // Do not use an extrapolated landing for it.
     pub(super) prediction: Option<(physics::Prediction, f64)>,
@@ -438,6 +441,13 @@ impl Flight {
                 && descending
                 && let Some((x, v)) = out.anchor.zip(speed)
             {
+                let mixed = healing
+                    && released
+                    && out.evidence.learned.is_some_and(|m| m.handoff.landmarks)
+                    && swing.landmarks.marker_descent(scene, &out);
+                let partial = (healing && released && out.evidence.policy.intercept)
+                    .then(|| swing.landmarks.partial(scene, &out, recent))
+                    .flatten();
                 let basis = match (observed_apex, descent) {
                     (true, _) => "observed-apex",
                     (_, Some(p)) if p.curve => "curve-and-motion",
@@ -465,11 +475,22 @@ impl Flight {
                                     swing.prediction,
                                     following,
                                 )
+                            } else if let Some(pose) = partial {
+                                planner::window::partial_rescue(
+                                    scene,
+                                    recent,
+                                    *out,
+                                    v,
+                                    now - swing.fit_time,
+                                    swing.prediction,
+                                    pose,
+                                )
                             } else {
                                 Default::default()
                             };
                         let aligned = transfer_ready(x, tracked_y, v)
                             && (!healing
+                                || mixed
                                 || route::healing_descent(scene, recent, out.anchor)
                                 || (new_pose
                                     && route::healing_descent(scene, &swing.descent, out.anchor)));

@@ -35,6 +35,7 @@ pub(crate) struct Coverage {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Assessment {
+    pub partial: bool,
     pub closing: bool,
     pub physical: bool,
     pub early: bool,
@@ -410,8 +411,56 @@ pub(in crate::control) fn rescue(
     fit: Option<(Prediction, f64)>,
     following: bool,
 ) -> Assessment {
+    assess(scene, samples, d, v, elapsed, fit, Source::Body(following))
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Body(bool),
+    Healing(physics::descent::Partial),
+}
+
+pub(in crate::control) fn partial_rescue(
+    scene: &Scene,
+    samples: &[Frame; 3],
+    d: Decision,
+    v: f64,
+    elapsed: f64,
+    fit: Option<(Prediction, f64)>,
+    pose: physics::descent::Partial,
+) -> Assessment {
+    let evaluate = |p| assess(scene, samples, d, v, elapsed, fit, Source::Healing(p));
+    let mut g = evaluate(pose);
+    if g.coast != route::Coast::FatalGap {
+        return Assessment::default();
+    }
+    if let Some(mut pair) = g.risk {
+        // Cross the uncertain face offset and body height independently.
+        // Keep every visible landmark fixed, including a lone shoe.
+        for alt in pose.alternates() {
+            pair.enclose(alt.and_then(|p| evaluate(p).risk));
+        }
+        g.risk = Some(pair);
+    }
+    g
+}
+
+fn assess(
+    scene: &Scene,
+    samples: &[Frame; 3],
+    d: Decision,
+    v: f64,
+    elapsed: f64,
+    fit: Option<(Prediction, f64)>,
+    source: Source,
+) -> Assessment {
+    let (following, partial) = match source {
+        Source::Body(following) => (following, None),
+        Source::Healing(p) => (false, Some(p)),
+    };
     let mut result = Assessment {
         reason: "unverified-coast",
+        partial: partial.is_some(),
         ..Default::default()
     };
     let e = d.evidence;
@@ -538,7 +587,10 @@ pub(in crate::control) fn rescue(
         }
         Some(dy)
     };
-    let dy = if let Some(rate) = ordinary().filter(|_| !sparse) {
+    let dy = if let Some(pose) = partial {
+        result.descent_error = e.spread.max(pose.face_error);
+        pose.rate
+    } else if let Some(rate) = ordinary().filter(|_| !sparse) {
         rate
     } else if let Some(p) = revised {
         result.descent_error = p.uncertainty;
@@ -546,7 +598,7 @@ pub(in crate::control) fn rescue(
     } else {
         return result;
     };
-    let y = f.face.unwrap().1;
+    let y = partial.map_or_else(|| f.face.unwrap().1, |p| p.face);
     let offset = projectile::transfer::offset(y.into(), f.face.map(|v| v.0));
     // On a high pass an error of even one pixel per world tick can
     // move the sixth sample outside support. Bound the smoothed scroll by
@@ -593,7 +645,7 @@ pub(in crate::control) fn rescue(
         learned: e.learned,
         measured: d.comparison.forecast.measured,
         y: y.into(),
-        feet: f.feet.unwrap().1.into(),
+        feet: partial.map_or_else(|| f.feet.unwrap().1, |p| p.feet).into(),
         dy,
         remaining: remaining * 60.,
         model,

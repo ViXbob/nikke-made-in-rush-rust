@@ -94,9 +94,9 @@ impl Flight {
         let e = d.evidence;
         let m = e.learned.filter(|m| m.schema >= COLLECTION)?;
         let f = d.frame;
-        let face = f.face?.1;
-        if f.feet.is_none()
-            || !self.airborne
+        let (x, face) = f.face?;
+        let pose = x - f.feet?.0;
+        if !self.airborne
             || self.held.is_some()
             || self.attempted
             || !swing.owned
@@ -114,7 +114,7 @@ impl Flight {
             || !matches!(e.progress, Some(1..))
             || !e.descending
             || f.grounded()
-            || !(250..=420).contains(&face)
+            || !launch_height(m.schema, f64::from(face))
             || m.speed <= 0.
         {
             return None;
@@ -145,6 +145,8 @@ impl Flight {
         let cast = Cast {
             ticks,
             face: f64::from(face),
+            projected: None,
+            pose,
             speed: m.speed,
             elapsed,
             curve,
@@ -152,21 +154,67 @@ impl Flight {
             hp: e.hp.unwrap_or(scene.hp),
             shield: d.shield,
         };
-        let mut reward = cast.reward(scene, m.profile, 0.);
-        if reward.total() <= 0. {
-            return None;
-        }
-        reward.ticks = ticks;
-        reward.earliest = earliest;
-        window::Window {
+        let window = window::Window {
             earliest,
+            motion: previous_face.and_then(|(_, y)| {
+                Some(crate::physics::collection::trajectory::Motion {
+                    drop: f64::from(face - y) / f64::from(e.progress?),
+                    feet: f.feet?.1,
+                })
+            }),
             adaptive: study.trajectory,
             recent_heal: e.recent_heal,
             drop_px: previous_face.map(|(_, y)| face - y),
+        };
+        let quote = |forecast: &crate::control::learning::Forecast| {
+            let mut reward = cast.reward(scene, forecast.profile, 0.);
+            // A visible item can be just outside the present sweep, yet
+            // reachable after several waits. Keep that continuation.
+            if reward.total() <= 0. && forecast.schema < crate::model::STOPPING {
+                return None;
+            }
+            reward.ticks = ticks;
+            reward.earliest = earliest;
+            window.compare(scene, forecast, cast, &mut reward, study.weighted_wait);
+            if reward.total() <= 0. && reward.wait <= 0. {
+                return None;
+            }
+            reward.fire = reward.total() >= forecast.profile.gold && reward.total() >= reward.wait;
+            Some(reward)
+        };
+        let candidate = quote(&m);
+        if !m
+            .profile
+            .collection
+            .is_some_and(|s| s.conditional.is_some())
+        {
+            return candidate;
         }
-        .compare(scene, &m, cast, &mut reward, study.weighted_wait);
-        reward.fire = reward.total() >= m.profile.gold && reward.total() >= reward.wait;
-        Some(reward)
+        // Protect coin-led and close-body timings. On disagreement, report
+        // the entire quote that determined the action, including its WAIT.
+        if candidate.is_some_and(|r| window::can_retime(scene, r, &m, speed)) {
+            return candidate;
+        }
+        let mut incumbent = m;
+        if launch_height(crate::model::STOPPING, cast.face) {
+            // Keep the incumbent's geometry as well as its distance table.
+            // A new sweep can otherwise reverse even a protected coin tie.
+            let reference_study = incumbent.profile.collection.as_mut()?;
+            reference_study.conditional = None;
+            reference_study.projection = None;
+        } else if m.schema >= crate::model::COAST_FORECAST {
+            // Schema 25 was the first incumbent at these heights.
+            incumbent.schema = crate::model::FREE_HEIGHT;
+            incumbent.profile.collection = Some(crate::physics::collection::Study::HEIGHT);
+        } else {
+            return candidate;
+        }
+        let reference = quote(&incumbent);
+        if candidate.is_some_and(|r| r.fire) == reference.is_some_and(|r| r.fire) {
+            candidate
+        } else {
+            reference
+        }
     }
 
     pub(super) fn start_collection(&mut self, out: Decision) -> Decision {
@@ -215,6 +263,12 @@ impl Flight {
         };
         Some(self.release(out, State::Falling, reason))
     }
+}
+
+// Keep the original sampling restriction solely for pinned replays.
+// A measured or projected height can be outside the training data.
+fn launch_height(schema: u32, y: f64) -> bool {
+    y.is_finite() && (schema >= crate::model::FREE_HEIGHT || (250. ..=420.).contains(&y))
 }
 
 #[cfg(test)]

@@ -68,7 +68,32 @@ pub(crate) const VERSION: u32 = 18;
 pub(crate) const COLLECTION: u32 = 19;
 pub(crate) const MARGINAL: u32 = 20;
 pub(crate) const TIMED_COLLECTION: u32 = 21;
-pub(crate) const PHASE6: u32 = 22;
+pub(crate) const RUSH_ENTRY: u32 = 22;
+pub(crate) const CONDITIONAL: u32 = 23;
+pub(crate) const STOPPING: u32 = 24;
+pub(crate) const FREE_HEIGHT: u32 = 25;
+pub(crate) const COAST_FORECAST: u32 = 26;
+pub(crate) const HANDOFF: u32 = 27;
+pub(crate) const PHASE6: u32 = HANDOFF;
+
+/// Independently pinned transfer and visibility changes for matched replay.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Handoff {
+    pub contact: bool,
+    pub phase: bool,
+    pub landmarks: bool,
+    pub partial_risk: bool,
+}
+
+impl Handoff {
+    pub const ALL: Self = Self {
+        contact: true,
+        phase: true,
+        landmarks: true,
+        partial_risk: true,
+    };
+}
 // Reviewed migrations only. Prior policies can be evaluated on
 // current measurements. Offline import binds each historical log to
 // its reviewed scene digest. Raw scene caches still require exact PTX.
@@ -119,6 +144,8 @@ pub(crate) fn context(speed: f64, rush: bool, split: f64) -> usize {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelSnapshot {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rush_entry: Option<crate::control::rush::Study>,
     pub detector: u64,
@@ -272,11 +299,12 @@ impl ModelSnapshot {
     pub(crate) fn enable_collection(&mut self) -> Result<()> {
         ensure!(
             (VERSION..=PHASE6).contains(&self.schema),
-            "Phase 6 requires a schema 18 through 22 profile"
+            "Phase 6 requires a schema 18 through 27 profile"
         );
         // Preserve explicit historical snapshots and their decision digests.
         if self.schema == VERSION {
             self.schema = PHASE6;
+            self.handoff = Some(Handoff::ALL);
             self.physics.collection = Some(crate::physics::collection::Study::CURRENT);
             self.rush_entry = Some(crate::control::rush::Study::ALL);
         }
@@ -302,7 +330,30 @@ impl ModelSnapshot {
                 (self.schema, self.physics.measured.is_some()),
                 (1, false) | (2..=PHASE6, true)
             ) && (self.schema >= MARGINAL) == self.physics.collection.is_some()
-                && (self.schema == PHASE6) == self.rush_entry.is_some()
+                && (self.schema >= RUSH_ENTRY) == self.rush_entry.is_some()
+                && (self.schema >= HANDOFF) == self.handoff.is_some()
+                && (self.schema >= COAST_FORECAST)
+                    == self
+                        .physics
+                        .collection
+                        .is_some_and(|s| s.projection.is_some())
+                && (self.schema >= FREE_HEIGHT)
+                    == self.physics.collection.is_some_and(|s| s.height.is_some())
+                && self
+                    .physics
+                    .collection
+                    .and_then(|s| s.height)
+                    .is_none_or(|h| h.valid())
+                && (self.schema >= CONDITIONAL)
+                    == self
+                        .physics
+                        .collection
+                        .is_some_and(|s| s.conditional.is_some())
+                && self
+                    .physics
+                    .collection
+                    .and_then(|s| s.conditional)
+                    .is_none_or(|fit| fit.valid())
                 && (self.schema >= TIMED_COLLECTION)
                     == self.physics.collection.is_some_and(|s| s.timing.is_some())
                 && (self.schema >= 3) == self.physics.motion.is_some()

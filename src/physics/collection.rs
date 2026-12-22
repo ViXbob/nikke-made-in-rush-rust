@@ -1,15 +1,20 @@
 //! Unattached pickup shots after a swing. Only the pre-press view and
 //! motion estimate enter the reward. Never label an observed catch here.
+mod coast_fit;
+mod conditional;
 mod marginal;
+pub(crate) mod trajectory;
 mod value;
 use super::{Prediction, ROOT_X};
 use crate::{
     model::Profile,
     vision::{Mark, Scene, kind::*},
 };
+pub(crate) use conditional::PickupFit;
 pub(crate) use value::Study;
 
 pub(crate) const TICKS: usize = 9;
+pub(crate) const OUTWARD: usize = 7;
 pub(crate) const HOLD: f64 = TICKS as f64 / 60.;
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -49,6 +54,11 @@ pub(crate) struct Cast {
     /// Latest outward tick reachable before the planned release.
     pub ticks: usize,
     pub face: f64,
+    /// Proposed launch height only. Preserve the observed pose for
+    /// body and magnet calculations on the unaltered swing.
+    pub projected: Option<f64>,
+    /// Horizontal separation of the observed face and feet during the spin.
+    pub pose: i32,
     pub speed: f64,
     pub elapsed: f64,
     pub curve: Prediction,
@@ -71,9 +81,13 @@ impl Cast {
     // the tip. Count each pickup once over the whole cast.
     fn contact(&self, item: Mark, lag: usize, p: Profile, wait: f64) -> (f64, usize) {
         let (x, y) = item.center();
-        let face =
-            self.face + self.curve.feet_y(self.elapsed + wait) - self.curve.feet_y(self.elapsed);
-        let (origin, delay, rise) = if face < 300. {
+        let face = self.projected.unwrap_or_else(|| {
+            self.face + self.curve.feet_y(self.elapsed + wait) - self.curve.feet_y(self.elapsed)
+        });
+        let continuous = p.collection.is_some_and(|s| s.projection.is_some());
+        let (origin, delay, rise) = if continuous {
+            trajectory::geometry(face)
+        } else if face < 300. {
             (-46., 14., 32.)
         } else if face < 355. {
             (-54., 16., 30.)
@@ -81,6 +95,8 @@ impl Cast {
             (-60., 16., 25.)
         };
         let mut best = (0., lag);
+        let fit = p.collection.and_then(|s| s.conditional);
+        let mut clearance = conditional::Clearance::default();
         for tick in lag..=self.ticks {
             let time = tick as f64;
             let slot = (tick - lag) as f64;
@@ -98,6 +114,11 @@ impl Cast {
                 face + origin + delay * (lag - 1) as f64 - rise * slot + 0.5 * slot * (slot - 1.),
             ];
             let d = distance(target, hand, tip);
+            if fit.is_some() {
+                clearance.observe(d, tick, lag);
+                continue;
+            }
+            // Pinned schemas 19–22 use the original gold-only calibration.
             let chance = if d < 15. {
                 0.94
             } else if d < 25. {
@@ -111,6 +132,17 @@ impl Cast {
                     break;
                 }
             }
+        }
+        if let Some(fit) = fit {
+            let penalty = p
+                .collection
+                .and_then(|s| s.height)
+                .map_or(0., |h| h.penalty(face));
+            let limit = if continuous { 92. } else { 88. };
+            if clearance.closest >= limit {
+                return (0., clearance.tick);
+            }
+            return fit.predict(clearance, self.speed, face, self.pose, item.kind, penalty);
         }
         best
     }

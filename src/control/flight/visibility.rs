@@ -104,6 +104,12 @@ impl Flight {
             self.last_body = Some(f);
         }
         let Some(s) = self.swing.as_mut() else { return };
+        if m.handoff.phase && s.owned && !s.during_rush {
+            s.phase.observe(d, &m);
+        }
+        if m.handoff.landmarks && s.owned && !s.during_rush && self.held.is_none() {
+            s.landmarks.observe(scene, d);
+        }
         s.sight.current = false;
         let Some((curve, _)) = s.prediction else {
             return;

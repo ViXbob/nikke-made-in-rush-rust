@@ -2,6 +2,12 @@
 pub(crate) mod coins;
 mod corpus;
 #[cfg(test)]
+#[path = "../../tests/unit/calibration/handoff_replay.rs"]
+mod handoff_replay;
+#[cfg(test)]
+#[path = "../../tests/unit/calibration/pickup_replay.rs"]
+mod pickup_replay;
+#[cfg(test)]
 pub(crate) use corpus::{Manifest, load};
 pub(crate) mod detector;
 mod evaluate;

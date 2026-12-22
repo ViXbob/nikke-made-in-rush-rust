@@ -176,6 +176,8 @@ impl Flight {
             handoff: None,
             rise: None,
             fit_time: origin.t,
+            phase: super::landmarks::Phase::new(origin, f),
+            landmarks: Default::default(),
             prediction: origin
                 .hook
                 .zip(origin.motion.speed)

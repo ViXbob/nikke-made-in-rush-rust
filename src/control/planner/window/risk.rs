@@ -208,6 +208,20 @@ pub(crate) struct Pair {
 }
 
 impl Pair {
+    // Landmark alternates are not paired with the nominal launch
+    // perturbations. Require interval separation for this decision.
+    pub(super) fn enclose(&mut self, other: Option<Self>) {
+        for (base, alt) in [
+            (&mut self.now, other.map(|p| p.now)),
+            (&mut self.wait, other.map(|p| p.wait)),
+        ] {
+            base.lower = base.lower.min(alt.map_or(0., |o| o.lower));
+            base.upper = base.upper.max(alt.map_or(1., |o| o.upper));
+            base.scenarios = None;
+            base.alternate = None;
+        }
+    }
+
     pub fn paired(self) -> bool {
         self.now.scenarios.is_some()
     }

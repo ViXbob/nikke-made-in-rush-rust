@@ -5,9 +5,16 @@ to sweep elevated coins or props with the rope. The controller calls
 this action `Collect`. It requires a safe projected landing without a
 latch. A pickup can succeed even when the hook never touches a lamp.
 
-**Schema 22 is the current opt-in policy.** It adds
-[Rush entry recovery](#schema-22-rush-entry) to the schema 21 pickup
-controller. The collection policy compares the extra value
+**Schema 27 is the current opt-in policy.** It adds
+[transfer recovery during partial observations](#schema-27-transfer-recovery).
+It models
+[continuous tip motion and future pose uncertainty](#schema-26-trajectory-and-pose-uncertainty)
+and evaluates
+[all measured launch heights](#schema-25-launch-height) using
+[finite-horizon stopping](#schema-24-finite-horizon-stopping) and
+[conditional collection](#schema-23-conditional-collection).
+It preserves schema 22 [Rush entry recovery](#schema-22-rush-entry).
+The collection policy compares the extra value
 of pressing now with the probability-weighted value of waiting. It also
 checks the swing trajectory and adjusts the available hook reach.
 See the [five cases in live-50](#live-50-run-01) and the
@@ -25,6 +32,11 @@ The last two rows are offline estimates. The recorded outcome cannot
 show what would have happened after the first additional press.
 [See the calculation and ranking](#best-run-and-historical-ranking).
 
+- [Schema 27 transfer recovery](#schema-27-transfer-recovery)
+- [Schema 26 trajectory and pose uncertainty](#schema-26-trajectory-and-pose-uncertainty)
+- [Schema 25 launch height](#schema-25-launch-height)
+- [Schema 24 finite-horizon stopping](#schema-24-finite-horizon-stopping)
+- [Schema 23 conditional collection](#schema-23-conditional-collection)
 - [Schema 22 Rush entry](#schema-22-rush-entry) and [97-run comparison](#p4-validation)
 - [Schema 21 timing and landing](#schema-21-timing-and-landing)
 - [Controller and safety checks](#controller-and-safety-checks)
@@ -36,6 +48,501 @@ show what would have happened after the first additional press.
 - [Schema 20 replay results, P5](#schema-20-replay-results)
 - [Reproduction and diagnostics](#reproduction-and-diagnostics)
 - [Schema 19 reference](#schema-19-reference)
+
+## Schema 27 transfer recovery
+
+This policy changes transfer recovery on a real swing. It leaves
+optional collection, jumping and Rush entry on their existing models.
+The snapshot stores four independent `handoff` switches. A missing
+field on schemas 18–26 keeps all four disabled.
+
+| Switch | Behavior |
+| --- | --- |
+| P0 · `contact` | [Retain one displaced settling observation](../../src/control/flight/shot.rs) while the body is visible. Only a second distinct on-row observation moving with the same unambiguous lamp may bridge the missing pose. The original launch clock, confirmation limit and latch test remain in force. |
+| P1 · `phase` | [Estimate swing speed](../../src/control/flight/landmarks.rs) from advancing, confirmed hook positions before clipping. When contact has left the screen and a fresh rising healing track disagrees with the original prediction, both endpoint speeds must explain the height, the same three distinct markers and the most recent step. Keep the frozen release deadline. |
+| P2 · `landmarks` | Keep separate, timestamped face, foot and healing-marker measurements per lamp. Repeats do not advance a track. A partial face can coexist with the third distinct descending cross. Extra transfer eligibility requires an observed fatal gap. A laser over solid floor keeps the original timing. |
+| P3 · `partial_risk` | [Score the current shot and delayed opportunities](../../src/control/planner/window/gap.rs) with the existing transfer projectile and fatal-gap solver. Supply missing pose coordinates only to the forecast. Require a measured lamp, positive progress, a unique healing marker and consistent downward travel. |
+
+For P1, if confirmed hook travel is $D$ pixels over $n$ world ticks,
+compute the two speeds $60(D\pm\epsilon_x)/n$ using the profile's
+hook drift allowance. The original trajectory continues to determine
+when to let go. In live-55 run 01, P0 changes frame 10422 from release
+to hold. The existing attachment test confirms at 10423. The same
+sequence occurs in live-54 run 04 at frames 9808–9809.
+
+For P3 the [partial pose estimate](../../src/physics/descent.rs)
+uses the descending marker center plus 22 px as $Y_c$. A missing
+face has nominal $Y_c-16$ with perturbations of $\pm16$ px. A missing
+foot has nominal $Y_f+27$ with perturbations of $\pm17$ px. These are
+rounded median offsets and allowances from 86 face observations and
+45 complete poses in live-23 through live-42. The sample required
+a visible forward lamp and descending crosses outside Rush, with
+$250\le Y_c\le460$ and no visible hook. Measured coordinates stay fixed.
+The central loss is the nominal probability. Bounds span the original
+timing and trajectory scenarios and the independent pose perturbations.
+An unsupported alternative widens the envelope to $[0,1]$.
+These are sensitivity ranges. Sparse observations limit their calibration.
+
+After a measured multi-step advance, a visible face and supported
+intercept can justify a shot when the nominal gain exceeds the motion
+allowance and the entire SHOT interval lies below the WAIT interval.
+The controller keeps an independent marker cue on an unresolved vote.
+No estimate can fabricate a landing or attachment.
+
+In live-55 run 02, the new speed estimate was 860 px/s from 129 px over
+nine ticks. The controller held through frames 7280–7281 and released
+at 7282, the first observation past the original deadline. Distinct
+crosses at 7290, 7292 and 7294 moved down through Y299, 326 and 357.
+At 7294 the controller saw the face at Y378 without feet. P2 and P3
+independently select a transfer. P3 estimates SHOT fatal risk of
+0.00537% [0.00282%, 0.01137%] and WAIT risk of 38.06219%
+[0.04683%, 38.64170%]. In the recording no shot was issued there.
+Replay cannot show whether the changed shot attaches or either run survives.
+
+### Matched validation through live-55
+
+The [paired regression](../../tests/unit/calibration/handoff_replay.rs)
+loads 100 complete attempts through live-53, the five verified live-54
+games and three verified live-55 games. The cleared live-54 startup
+has no game. The policies share normalized scenes, both clocks, focus
+and Rush evidence. Only the policy switches differ within an attempt.
+An attachment counts as confirmed when its latch is seen while the
+press is owned. The test preserves every original press and catch.
+For a confirmed shot, a changed release must replace an early
+`marker-separated` with supported holds through the last observation
+before the same frozen deadline, then release on the first due observation.
+
+| Variant | Jumps | Attachment presses | Confirmed | Collection presses |
+| --- | ---: | ---: | ---: | ---: |
+| Schema 26 or schema 27 with all switches off | 6,833 | 9,636 | 9,562 | 2,186 |
+| P0 | 6,833 | 9,636 | 9,564 | 2,186 |
+| P1 | 6,833 | 9,636 | 9,562 | 2,186 |
+| P2 | 6,833 | 9,637 | 9,562 | 2,186 |
+| P3 | 6,833 | 9,637 | 9,562 | 2,186 |
+| All | 6,833 | 9,637 | 9,564 | 2,186 |
+
+Use a new report directory. The per-frame CSV uses unit probabilities
+for `shot` and `wait`. Empty fields mean there was no transfer pair,
+including while holding, releasing or observing an unchanged frame.
+
+```powershell
+$d = 'recordings/handoff-study'
+New-Item -ItemType Directory -Path $d
+cargo build --release --locked
+target/release/rush.exe import-auto --through 53 --workers 5 --output "$d/history.json"
+$env:RUSH_HANDOFF_DIR = $d
+try {
+    cargo test --release --locked --lib calibration::handoff_replay::history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_HANDOFF_DIR
+}
+```
+
+## Schema 26 trajectory and pose uncertainty
+
+The [trajectory model](../../src/physics/collection/trajectory.rs) changes
+the outward tip geometry and estimates where the face will be if Ade waits.
+The observed launch height still prices SHOT now. The existing swing model
+continues to determine the landing interval and veto unsafe casts.
+
+### Continuous geometry
+
+For face Y $F$, launch lag $d$, tick $t$ and slot $s=t-d$, let $a(F)$
+interpolate the six launch offsets in the source at 30 px spacing from
+Y250 to Y400. With $u=(\operatorname{clamp}(F,250,400)-300)/60$,
+
+$$
+Y_{\mathrm{tip}}=F+a(F)+(b_0+b_1u)(d-1)
+                    +(c_0+c_1u)s+\tfrac12s(s-1).
+$$
+
+Outside the knots, hold the end coefficients constant and continue to
+move the hand and tip with the actual face. There is no eligibility
+boundary at a knot. The [fitter](../../src/physics/collection/trajectory.py)
+uses robust regression on 301 outward observations before live-54.
+On 126 live-54 observations, mean absolute tip error changed from
+2.23 to 1.11 px and median error from 2.00 to 0.82 px. These samples
+mainly observe the first few extension ticks. Late reach remains uncertain.
+
+The conditional pickup coefficients were refitted on the new distances.
+For each held game, both the tip fit and the pickup fit exclude that
+game. Across 2,937 labelled tracks, the leave-one-run-out Brier score
+changed from 0.09139 to 0.08955. For live-54 alone the scores were
+0.09091 and 0.08893. The largest observed positive separation rounded
+up to 92 px. This guard still limits distance extrapolation.
+
+### Forecast if Ade waits
+
+The [offline replay](../../tests/unit/calibration/pickup_replay.rs)
+collects future observations after eligible poses. A recorded input edge
+ends the sample sequence. The controller receives scenes, clocks and
+focus only. Training uses 70,488 future pose observations from live-23
+through live-42, excluding the quarantined sessions by corpus rules.
+Live-45 through live-49 contribute 11,982 separate observations to
+measure uncertainty. The final 6,375 observations in live-50 through
+live-54 measure prediction error. Multiple horizons can share an origin.
+
+At each lead of one through sixteen world ticks the fitted displacement
+uses the latest face displacement per world tick, the measured face and
+feet, horizontal pose, remaining safe flight time and the original swing
+displacement. Predictions start from the current observation each time.
+Beyond sixteen ticks carry the last correction along the swing. Without
+a previous face sample, fall back to the uncorrected swing.
+
+| Held-out face observations | Count | Schema 25 mean absolute error | Schema 26 mean absolute error |
+| --- | ---: | ---: | ---: |
+| One tick | 1,204 | 4.91 px | 1.02 px |
+| Two ticks | 1,010 | 9.18 px | 2.35 px |
+| Four ticks | 741 | 14.31 px | 6.25 px |
+| Eight ticks | 292 | 11.14 px | 8.14 px |
+| All leads | 6,375 | 10.84 px | 4.97 px |
+
+At each lead, split calibration residuals into thirds and use the mean
+of each third to obtain three possible heights. From the current frame,
+each third has weight $1/3$. On subsequent transitions the
+[solver](../../src/control/flight/collection/window/stopping.rs) uses
+the observed frequencies of moving between thirds after one to four
+world advances, with half a count added per cell. With residual group
+$i$, callback branch $b$, and future group $j$,
+
+$$
+Q_{\mathrm{wait}}(s,i)=
+\sum_b p_b(s)\sum_j T^{(k_b)}_{ij}\,V(s_b,j).
+$$
+
+The controller chooses between SHOT and WAIT separately for each
+observable future pose. It averages those values before the preceding
+decision. A missing or expired branch still contributes zero. The
+independent coin and close-body timing safeguard uses the historical
+geometry in its reference quote. This preserves the coin tie at
+live-54 run 05 frame 3017 and the short cast at live-35 run 03 frame 2460.
+
+### Replay and limits
+
+All comparisons use the same 105 runs and 1,038,513 observations.
+Relative to schema 25, continuous geometry alone moved four collection
+presses. Adding the mean trajectory moved five. The full distribution
+also moved five. All 2,132 pickup swings, 6,648 jumps, 9,361 attachment
+presses and 9,288 confirmed latches were preserved in each comparison.
+All five final timing changes occur before live-50. Replay cannot
+measure the pickup outcome of a changed action.
+
+On live-54 run 05 the three collection presses remain at 5743, 8931
+and 11364. Excluding that game from the pickup fit produced identical
+actions. Frame 8930 projected the next face near Y303 if Ade waited.
+The recorded game actually fired and supplied Y286 on the next frame.
+Those pixels cannot show the alternative unpressed trajectory. The
+replay still shows a sharp WAIT decline, from 15,605 to 4,219, and a
+low 21.94% second chocolate forecast.
+
+### Reproduce the trajectory study
+
+Start with the input and manifest from the [pickup workflow](#timing-and-replay).
+Use a fresh output directory. Running `height_history` on this revision
+also writes the unpressed training rows under `paired/pose`. The Python
+step emits the [coast coefficients](../../src/physics/collection/coast_fit.rs)
+and the tip and pickup fit for review in the selected local directory.
+
+```powershell
+$d = 'recordings/trajectory-study'
+New-Item -ItemType Directory -Path "$d/coasts" -Force
+cargo build --release --locked
+target/release/rush.exe import-auto --through 53 --workers 5 --output "$d/coasts/history.json"
+python src/physics/collection/calibrate.py "$d/tracks"
+$env:RUSH_HEIGHT_DIR = "$d/coasts"
+try {
+    cargo test --release --locked --lib calibration::pickup_replay::height_history -- --ignored --exact --nocapture
+    python src/physics/collection/trajectory.py "$d/tracks" "$d/coasts/paired/pose" "$d/fit"
+    foreach ($mode in 'geometry','mean','distribution') {
+        $env:RUSH_PROJECTION = $mode
+        $env:RUSH_FORECAST_DIR = "$d/$mode"
+        New-Item -ItemType Directory -Path $env:RUSH_FORECAST_DIR
+        Copy-Item -LiteralPath "$d/coasts/history.json" -Destination "$env:RUSH_FORECAST_DIR/history.json"
+        cargo test --release --locked --lib calibration::pickup_replay::forecast_history -- --ignored --exact --nocapture
+    }
+} finally {
+    Remove-Item Env:RUSH_HEIGHT_DIR, Env:RUSH_PROJECTION, Env:RUSH_FORECAST_DIR -ErrorAction SilentlyContinue
+}
+```
+
+## Schema 25 launch height
+
+Use every observed face height for calibration, immediate collection and
+projected WAIT branches. The hand and tip use the actual height. The
+geometry bands at Y300 and Y355 choose trajectory coefficients and never
+reject a cast. The controller still checks descent, world progress, an
+unused press, pose visibility and a safe landing. The original Y250–420
+check remains only for historical compatibility. At newly eligible
+heights the old policy had no timing decision to protect, so its gold
+distance table cannot override the conditional forecast.
+
+Removing the face filter from the [fitter](../../src/physics/collection/calibrate.py)
+added the gold track from manual run 01 frame 4656 at Y424. The refit
+includes 2,937 labelled tracks from 343 casts. The observed launch heights
+span Y250–424. No labelled launch covers Y223, so the model extrapolates
+there. The estimates at those heights have no direct validation.
+
+The [height adjustment](../../src/physics/collection/conditional.rs)
+uses a run-level jackknife. For each of the $N$ runs with labels,
+refit without that entire run. Let $b_j$ denote the resulting face-height
+coefficient in log odds per pixel. The standard error and adjusted log
+odds for a launch at $F$ are
+
+$$
+s_b = \sqrt{\frac{N-1}{N}\sum_{j=1}^N (b_j-\bar b)^2},
+\qquad
+z'_d=z_d-s_b\max(0,F_{\min}-F,F-F_{\max}).
+$$
+
+The one-standard-error deduction is a conservative scoring choice.
+The fitted $s_b$ is approximately 0.001828 per pixel. It accounts for
+uncertainty in the extrapolated height effect, leaving uncertainty in
+the physical rope trajectory unmeasured. Each validation fold estimates
+both the extrema and the error using only its training runs. The pooled
+leave-one-run-out Brier score is 0.09139. Calibration exports the
+coefficients and height evidence separately in `all.json` and
+`all-height.json`, with corresponding `held` files for live-54 run 05.
+
+### Height replay
+
+Across the same 105 live runs, 465 frames outside the old band received
+a comparison. Five proposed shots had Y below 250 and two had Y above 420.
+All 6,648 jumps, 9,361 attachment presses and 9,288 confirmed latches
+matched schema 24. Of the 2,129 prior collection casts, 2,099 kept their
+timing, four moved earlier and 26 moved later. Three additional swings
+gained a collection shot. Six retimed presses had positive gold proxies
+in the recordings. Their new outcomes are unknown.
+
+In live-54 run 05 the first chocolate moved from replay frame 5746 to
+5743 at Y238. Frame 5738 was ascending. Subsequent descending poses from
+Y223 gained estimates. The other two presses remained at 8931 and 11364.
+The replay still sees the effects of the recorded shot at 5737.
+
+Use the [paired test](../../tests/unit/calibration/pickup_replay.rs)
+with the same through-53 manifest and five verified live-54 archives.
+Place `history.json` in a new report directory before running the test.
+
+```powershell
+$env:RUSH_HEIGHT_DIR = 'recordings/height-study'
+try {
+    cargo test --release --locked --lib calibration::pickup_replay::height_history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_HEIGHT_DIR
+}
+```
+
+## Schema 24 finite-horizon stopping
+
+A swing supplies one optional shot. At each possible next observation,
+Ade can take that shot, keep waiting or lose the opportunity. The
+[solver](../../src/control/flight/collection/window/stopping.rs) works
+backward from the conservative landing deadline. It only uses the
+current scene, the current swing fit and the online cadence forecast.
+
+Let $n$ count world ticks since the current observation, $e$ be the
+accumulated callback time beyond nominal world travel and $c$ describe
+whether the last observation advanced one tick or several. Let $T$ be
+the remaining safe flight time measured at the root. At state $s=(n,e,c)$
+the available duration is $T-n/60-e$. A mark advances by $vn/60$ pixels
+from the initial observation. Repeated images consume time without moving
+the mark. The predicted launch height follows the swing curve at $n/60$.
+The last advance selects the forecast response and next cadence.
+
+$$
+\begin{aligned}
+Q_{\mathrm{shot}}(s)&=R(n,e,c),\\
+Q_{\mathrm{wait}}(s)&=\sum_b p_b(s)\,V(n+k_b,e+\delta_b,c_b),\\
+V(s)&=\max\left\{Q_{\mathrm{wait}}(s),
+    Q_{\mathrm{shot}}(s)\mathbf1_{Q_{\mathrm{shot}}(s)\ge G}\right\}.
+\end{aligned}
+$$
+
+Here $R$ is the schema 23 conditional reward for a single cast, $G$ is
+the value of one gold coin, $k_b$ is world travel in ticks and
+$\delta_b=\max(0,\text{callback duration}-k_b/60)$. One shot ends the
+decision. An eligible tie fires. Expired branches and lost observations
+have value zero. Their mass is never redistributed. The existing
+[observation model](../../src/control/flight/collection/window.rs)
+supplies immediate advances, one repeat, latency quintiles, pose loss
+and a possible recovery after four ticks. The solver shares continuation
+values across equivalent states. Sixteen subdivisions per game tick
+preserve whole-tick release boundaries. It keeps the initial fractional
+time through the first transition and rounds subsequent budgets down.
+
+The [controller](../../src/control/flight/collection.rs) reevaluates the
+real scene on every callback. Existing safety gates, the minimum
+seven-tick future reach for a prop, and the coin and body timing
+safeguards still apply. A shorter current shot remains available.
+In an exploratory replay, pricing future prop holds down to three ticks
+shifted the second chocolate to frame 8934. The safeguard then selected
+a coin-only shot with zero chocolate credit. The final policy keeps the
+original minimum future reach.
+
+For a conditional quote, `collect_next` and `collect_wait_expected`
+report the continuation value. `collect_wait_one` remains the nominal
+next-tick price for diagnosis. `collect_wait_probability` is the
+probability of eventually pressing if Ade waits, distinct from the
+probability of collecting any particular item. If a timing safeguard
+selects the incumbent quote, the CSV reports its original operands.
+
+### Paired replay through live-54
+
+The [paired test](../../tests/unit/calibration/pickup_replay.rs) compared
+schemas 23 and 24 on the same 105 retained games and 1,038,513 observations.
+All actions matched, including 6,648 jumps, 9,361 attachment presses,
+9,288 confirmed latches and 2,129 collection casts. Among 11,336 frames
+with both quotes, displayed WAIT rose on 5,024 and fell on 18. All 18
+also changed the SHOT quote as the timing safeguard selected a different
+valuation. The recorded run-05 decisions predate both policies.
+
+| Live-54 run 05 | Original frame | SHOT | WAIT in schema 23 | WAIT in schema 24 | Replay press | SHOT / WAIT at press | Predicted pickup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chocolate | 5737 | 7,608.60 | 13,462.42 | 14,503.40 | 5746 | 14,631.97 / 13,383.29 | 97.23% |
+| Chocolate | 8930 | 3,318.95 | 7,504.83 | 10,902.85 | 8931 | 4,810.02 / 4,447.39 | 21.13% |
+| Fragment | 11360 | 535.15 | 641.44 | 3,705.26 | 11364 | 4,000.76 / 3,846.21 | 89.64% |
+
+All 13,587 actions also matched when the pickup fit excluded run 05.
+The images after the original press still show the consequences of that
+press, including a pose change on the first chocolate. A replay can
+verify decision timing but cannot confirm the outcome of a changed cast.
+The second chocolate still has a low pickup forecast.
+
+To repeat the comparison, place the through-53 `history.json` from
+[the calibration workflow](#timing-and-replay) in a fresh local directory.
+The test opens the five verified live-54 archives separately.
+
+```powershell
+$env:RUSH_STOPPING_DIR = 'recordings/stopping-study'
+try {
+    cargo test --release --locked --lib calibration::pickup_replay::stopping_history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_STOPPING_DIR
+}
+```
+
+## Schema 23 conditional collection
+
+The [pickup fit](../../src/physics/collection/conditional.rs) scores each
+visible item once per possible response lag. A close approach late in
+the cast carries less weight than the same approach during extension.
+
+For lag $d$, the [sweep](../../src/physics/collection.rs) measures three
+minimum distances to the moving rope. $D$ uses every reachable tick,
+$E$ uses ticks through 8 and $O$ uses the first seven extension samples
+$0\le t-d<7$. All stop at the planned release deadline. Use speed $v$
+in px/s, launch face height $F$ and horizontal pose
+$X=x_{\rm face}-x_{\rm feet}$ in reference pixels. WAIT projects height
+on the swing and carries forward the last observed horizontal pose.
+
+$$
+\begin{aligned}
+z_d &= \beta_0+\beta_1 D/10
+ +\beta_2\min(E/20,2)+\beta_3\min(O/20,2)\\
+&\quad+\beta_4(v-800)/200+\beta_5(F-300)/60+\beta_6 X/40+b_{\rm kind},\\
+P_{\rm rope} &= \sum_{d=1}^3 P(d)\,
+  \mathbf{1}_{D_d<88}\,(1+\exp(-z_d))^{-1}.
+\end{aligned}
+$$
+
+The last five coefficients are offsets for silver, chocolate, fragment,
+shield and magnet. Gold is the reference. Nonpositive distance slopes
+ensure additional reachable ticks cannot reduce the probability at
+fixed pose and lag. The 88 px guard rounds up the largest positive
+proxy distance. It limits extrapolation and gives no physical collision
+guarantee. Coast, magnet and marginal-value calculations still apply.
+
+### Evidence and limitations
+
+The [offline fitter](../../src/physics/collection/calibrate.py) scanned
+five manual runs and 105 retained live runs through live-54 run 05.
+There were 82 manual post-swing presses without a forward lamp and 269
+live collection presses. The 93 live runs before live-50 provided no
+optional collection actions. Mandatory lamp shots involve different
+attachment physics and supply regression coverage only.
+
+The fitter follows elevated tracks, limits observation time before
+body arrival and checks for survivors by identity or projected position.
+Disappearance requires a matching counter increase or shield activation.
+A surviving mark is a negative proxy. Overlapping pickups, magnet
+attraction, occlusion and brief HUD errors can confound these labels.
+The 2,936 tracks from 342 presses comprise 2,882 gold, 41 silver,
+10 fragment, two chocolate and one shield. Both chocolates are misses
+from the target game. There was no reliable magnet activation label.
+Rare item offsets shrink toward the shared curve. An unseen type
+uses a zero offset.
+
+Ridge logistic regression uses penalty 1 on shared slopes, 8 on item
+offsets and zero on the intercept. Observed response lag comes from
+world progress and the first identifiable hook slot. Unidentified casts
+share an empirical lag prior with half a count added per category.
+Validation holds out complete runs and uses a training-only lag prior
+for both predictors. Replay uses the controller's causal response
+mixture. The folds assess coefficients on this corpus. The policy
+was developed with the live-54 examples in view.
+
+| Leave-one-run-out Brier score | Tracks | Old distance table | Conditional |
+| --- | ---: | ---: | ---: |
+| Manual | 553 | 0.08065 | 0.08204 |
+| Live | 2,383 | 0.15509 | 0.09360 |
+| Live-54 run 05 alone | 225 | 0.19388 | 0.10296 |
+| Combined | 2,936 | 0.14107 | 0.09143 |
+
+### Timing and replay
+
+The [WAIT comparison](../../src/control/flight/collection/window.rs)
+can price a future seven- or eight-tick prop cast when a full cast would
+expire. A current shorter fallback remains eligible. The seven-tick
+minimum for future prop shots is a scheduling preference. It prevents
+repeated deferral into the last three ticks. The original landing,
+hazard, input and release checks remain in force.
+
+The unrestricted trial dropped four optional shots with positive
+gold proxies. The [controller](../../src/control/flight/collection.rs)
+therefore allows a timing change only when prop value covers the greater
+of one gold and the coin component. Every visible mark of a credited
+prop type must also stay outside body reach for a full cast plus the
+four-tick pose recovery window. Otherwise, when the policies disagree,
+the controller keeps the schema 22 action and reports the complete quote
+that selected it. Pinned schema 19–22 snapshots retain their arithmetic.
+
+The [paired regression](../../tests/unit/calibration/pickup_replay.rs)
+replays 1,038,513 frames using the same clock pair, focus and measured
+Rush cue for both policies. It uses the base profile before live-50
+and the saved calibration of each later attempt with the same Rush
+controls. All 6,648 jumps, 9,361 attachment presses and 9,288 confirmed
+latches were preserved. Of 2,129 optional casts, 49 moved and none
+lost their swing. The only timing changes from live-50 onward were
+the three target shots in live-54 run 05.
+
+| Target | Original frame | New SHOT / WAIT there | New press frame | SHOT / WAIT at new press | Prop probability at new press |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chocolate | 5737 | 7,608.60 / 13,462.42 | 5746 | 14,631.97 / 13,383.29 | 97.23% |
+| Chocolate | 8930 | 3,318.95 / 7,504.83 | 8931 | 4,810.02 / 4,447.39 | 21.13% |
+| Fragment | 11360 | 535.15 / 641.44 | 11364 | 4,000.76 / 3,846.21 | 89.64% |
+
+Excluding the target game from the fit produced identical actions.
+The later images still contain the original casts. In particular the
+first shot changes the face pose, and the replay next finds it eligible
+at frame 5746. These forecasts cannot establish new catches or scores.
+
+For a fresh report, run the following commands at the repository root.
+The fitter expects NumPy and the original manual traces and detection
+CSVs under `recordings/projectile-validation-221949`. The importer stops
+at the last complete session. The paired test separately opens the five
+verified live-54 archives. The sixth startup was cleared before a game.
+
+```powershell
+$d = 'recordings/pickup-study'
+python src/physics/collection/calibrate.py "$d/fit"
+cargo build --release --locked
+target/release/rush.exe import-auto --through 53 --workers 5 --output "$d/history.json"
+$env:RUSH_PICKUP_DIR = $d
+try {
+    cargo test --release --locked --lib calibration::pickup_replay::paired_history -- --ignored --exact --nocapture
+} finally {
+    Remove-Item Env:RUSH_PICKUP_DIR
+}
+```
 
 ## Schema 22 Rush entry
 
@@ -313,8 +820,8 @@ landing requirements and key lifetime.
 
 [Model selection](../../src/model/mod.rs) enables collection with
 `--phase6 online`, `frozen`, `batch` or `shadow`. It promotes the
-[built-in schema 18 profile](../../src/model/default.json) to schema 22
-in memory or accepts a pinned schema 19 through 22 snapshot. Older schemas are
+[built-in schema 18 profile](../../src/model/default.json) to schema 27
+in memory or accepts a pinned schema 19 through 27 snapshot. Older schemas are
 ineligible. The standard controller and the Phase 5.7 default remain
 unchanged. Online adapts within an attempt, frozen keeps the calibration
 fixed, and batch can carry validated changes to the next attempt. Shadow
@@ -330,7 +837,7 @@ requires all of the following.
 | Check | Required observation |
 | --- | --- |
 | Input | The controller owned the swing and released Space at or after the latch. At least 60 ms have passed since release. No key is held and the airborne attempt is unused. |
-| Motion | Active, airborne, descending, off the ground, with at least one world step of progress. Both face and feet are visible. Face Y is in $[250,420]$. |
+| Motion | Active, airborne, descending, off the ground, with at least one world step of progress. Both face and feet are visible. Only schemas 19–24 require face Y in $[250,420]$. |
 | Speed | Measured speed in $[400,1150]$ px/s and positive corrected speed. A fitted swing prediction and transfer response probabilities are available. |
 | Visibility | No visible hook, selected anchor, tracked target, ambiguous target, latch or projectile. |
 | Player | Positive scene HP, no damage blink or healing marker. No Rush, Rush exit or swing started during Rush. |
@@ -527,8 +1034,10 @@ directly.
 
 ### Moving rope and tip
 
-Project the observed face height $F_{\mathrm{obs}}$ to the proposed
-press using the fitted swing. Select the launch band at that height.
+For schemas 19–25, project the observed face height $F_{\mathrm{obs}}$
+to the proposed press using the fitted swing and select the launch
+band at that height. Schema 26 uses the
+[continuous fit](#continuous-geometry) for the candidate.
 
 $$
 F=F_{\mathrm{obs}}+f(e+w)-f(e)
@@ -574,7 +1083,7 @@ u_i&=\operatorname{clamp}\left(
 \end{aligned}
 $$
 
-For each lag, keep the smallest distance in pixels over the cast.
+For schemas 19–22 and the schema 23 timing fallback, keep the smallest distance in pixels over the cast for each lag.
 The distance function $q$ assigns credit once per mark per lag.
 
 $$

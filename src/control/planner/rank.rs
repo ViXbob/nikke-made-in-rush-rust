@@ -256,7 +256,9 @@ pub(in crate::control) fn choose(
     // lags. Only unresolved alternatives need the established launch
     // and last-resort rules below. Never apply a second timing premium.
     let unified = g.risk.filter(|_| {
-        action == Action::Transfer && coast == route::Coast::FatalGap && !reference.marker
+        action == Action::Transfer
+            && coast == route::Coast::FatalGap
+            && (!reference.marker || g.partial)
     });
     // An independently demonstrated last opportunity already has a
     // rescue rule. Keep its evidence and reason when both models agree.
@@ -286,6 +288,41 @@ pub(in crate::control) fn choose(
         let cmp = &mut d.comparison;
         cmp.now.fatal = pair.now.loss;
         cmp.wait.fatal = pair.wait.loss;
+        if g.partial {
+            // Only a separated interval and a supported intercept can
+            // create a transfer. Preserve an independent marker cue on overlap.
+            let vote = pair.fire(uncertainty, false).or_else(|| {
+                // At a measured multi-tick skip the next response can
+                // expire. Require a visible face and strict dominance
+                // across the full pose envelope, even for a large gain.
+                (m.rescue().regret
+                    && d.frame.face.is_some()
+                    && matches!(d.evidence.progress, Some(2..))
+                    && pair.now.upper < pair.wait.lower
+                    && pair.wait.loss - pair.now.loss > uncertainty)
+                    .then_some(true)
+            });
+            rank.now = -pair.now.loss;
+            rank.wait = -pair.wait.loss;
+            let decision = match vote {
+                Some(true) if d.evidence.policy.rescue && g.now.intercept => {
+                    rank.ranked = true;
+                    rank.choice = "risk-transfer";
+                    Some(prior.unwrap_or("risk-transfer"))
+                }
+                Some(false) if pair.wait.unspent < 1. => {
+                    rank.ranked = true;
+                    rank.choice = "risk-wait";
+                    None
+                }
+                _ => {
+                    rank.choice = "marker-overlap";
+                    prior
+                }
+            };
+            cmp.rank = rank;
+            return decision;
+        }
         let projected =
             reference.advance && !reference.closing && !reference.aligned && cmp.projected_skip;
         let can_rescue = d.evidence.policy.rescue

@@ -7,7 +7,7 @@ use super::{Continuation, INPUT_DELAY, Outcome, TICK, route};
 use crate::control::Decision;
 use crate::physics::{self, Frame, ROOT_X};
 use crate::vision::{Scene, kind::*};
-pub(in crate::control) use gap::{MAX_POSE_AGE, rescue};
+pub(in crate::control) use gap::{MAX_POSE_AGE, partial_rescue, rescue};
 #[cfg(test)]
 pub(crate) use gap::{begin_window, take_window};
 

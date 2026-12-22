@@ -53,6 +53,9 @@ fn opening_history() -> Result<()> {
     )?;
     let mut model = ModelSnapshot::builtin()?;
     model.enable_collection()?;
+    model.handoff = None;
+    model.schema = crate::model::RUSH_ENTRY;
+    model.physics.collection = Some(crate::physics::collection::Study::TIMED);
     let none = Study::default();
     let variants = [
         ("baseline", None),

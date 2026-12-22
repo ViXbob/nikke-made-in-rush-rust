@@ -21,6 +21,7 @@ pub(super) enum SwingEvidence {
     MarkerExpired,
     Apex,
     Marker,
+    PhaseMarker,
     FirstMarker,
     Grace,
     Height(i32),
@@ -494,6 +495,37 @@ impl Swing {
             return Some(SwingEvidence::Marker);
         }
         let last = self.marker_support?;
+        // At the apex, raw rise may slow well before the initial swing
+        // fit predicts. A post-latch speed observation can support the
+        // marker, but it never changes the hold or landing deadline.
+        if following
+            && e.distinct
+            && e.rising
+            && !e.aligned
+            && !d.evidence.blink
+            && scene
+                .objects()
+                .iter()
+                .filter(|v| v.kind == crate::vision::kind::HEALING)
+                .count()
+                == 1
+            && scene
+                .find(crate::vision::kind::HEALING)
+                .is_some_and(|v| v.quality > 0)
+            && let Some(first) = e.first_cross
+            && let Some(m) = d.evidence.learned.filter(|m| m.handoff.phase)
+            && within_observation(last, f.t, m)
+            && let Some(((t, prior), y)) = e.previous_cross.zip(f.healing_y)
+            && t == last
+            && prior > y
+            && f.hook.is_none()
+            && self.prediction.is_some_and(|(p, _)| !p.fast())
+            && self
+                .phase
+                .supports(m, self.fit_time, first, (last, prior), (f.t, y))
+        {
+            return Some(SwingEvidence::PhaseMarker);
+        }
         // Between the first marker and a complete three-sample trace,
         // require fresh observed movement compatible with the fitted rise.
         if let Some(m) = d.evidence.learned
@@ -771,6 +803,7 @@ impl Flight {
                 reason: match signal {
                     Some(SwingEvidence::FirstMarker) => "first-marker",
                     Some(SwingEvidence::Marker) => "marker-track",
+                    Some(SwingEvidence::PhaseMarker) => "phase-marker",
                     Some(SwingEvidence::Hook) => "attached-hook",
                     Some(SwingEvidence::MarkerExpired) => "marker-expired",
                     Some(SwingEvidence::MarkerLost(reason)) => reason,
@@ -862,11 +895,12 @@ impl Flight {
             }
             SwingEvidence::Grace => "healing-grace",
             SwingEvidence::Marker
+            | SwingEvidence::PhaseMarker
             | SwingEvidence::Apex
             | SwingEvidence::Height(_)
             | SwingEvidence::Bridge => {
                 s.following_heal = true;
-                if evidence == SwingEvidence::Marker {
+                if matches!(evidence, SwingEvidence::Marker | SwingEvidence::PhaseMarker) {
                     s.marker_support = Some(f.t);
                 } else if let SwingEvidence::Height(y) = evidence {
                     let _ = self.record_motion(scene, recent, &mut d, y);

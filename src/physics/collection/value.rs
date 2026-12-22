@@ -4,7 +4,7 @@ use super::{Cast, Profile, Reward, Scene};
 use serde::{Deserialize, Serialize};
 
 /// Serialized with schema 20 so each ablation has its own replay identity.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Study {
     pub health: bool,
@@ -14,6 +14,12 @@ pub(crate) struct Study {
     pub coast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<Timing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional: Option<super::PickupFit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<super::conditional::HeightEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<super::trajectory::Projection>,
 }
 
 /// Schema 21 independently pins the wait forecast and landing policy.
@@ -32,14 +38,36 @@ impl Study {
         rush: true,
         coast: true,
         timing: None,
+        conditional: None,
+        height: None,
+        projection: None,
     };
 
-    pub const CURRENT: Self = Self {
+    pub const TIMED: Self = Self {
         timing: Some(Timing {
             weighted_wait: true,
             trajectory: true,
         }),
         ..Self::ALL
+    };
+
+    #[cfg(test)]
+    pub const FIXED_HEIGHT: Self = Self {
+        conditional: Some(super::PickupFit::ORIGINAL),
+        ..Self::TIMED
+    };
+
+    pub const HEIGHT: Self = Self {
+        conditional: Some(super::PickupFit::PREVIOUS),
+        height: Some(super::conditional::HeightEvidence::PREVIOUS),
+        ..Self::TIMED
+    };
+
+    pub const CURRENT: Self = Self {
+        conditional: Some(super::PickupFit::FITTED),
+        height: Some(super::conditional::HeightEvidence::FITTED),
+        projection: Some(super::trajectory::Projection::Distribution),
+        ..Self::TIMED
     };
 }
 

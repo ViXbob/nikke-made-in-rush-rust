@@ -27,6 +27,7 @@ pub(crate) struct Support {
     pub feet_age: f64,
     pub cross_age: f64,
     pub previous_cross: Option<(f64, i32)>,
+    pub first_cross: Option<(f64, i32)>,
     pub projected: Option<(i32, i32)>,
     pub overlap: bool,
     pub rising: bool,
@@ -238,6 +239,7 @@ impl Attachment {
             }
         }
         out.previous_cross = self.crosses[1];
+        out.first_cross = self.crosses[0];
         out.cross_age = self.crosses[2].map_or(f64::INFINITY, |(t, _)| f.t - t);
         out.overlap = self.offset.is_some_and(|(t, _)| f.t - t <= TRACE);
         if let [Some((a, u)), Some((_, v)), Some((b, y))] = self.crosses
