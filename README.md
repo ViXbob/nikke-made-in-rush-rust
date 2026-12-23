@@ -1,7 +1,13 @@
 # MADE IN RUSH
 
-Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE. The goal is
-**700,000 points in one run**.
+Rust and CUDA tools for the MADE IN RUSH minigame in NIKKE.
+Three of 120 live runs cleared the 700,000-point goal.
+[Live-42 run 06](docs/play/results.md#training-record) set the record at **753,240 points**.
+
+![Live-23 through live-56 scores in run order, with a trailing 10-run average, the best score so far and the 700,000-point goal.](docs/play/live-runs.svg)
+
+Download the [interactive chart](docs/play/live-runs.html) and open it in a
+browser to adjust the moving average, inspect individual runs or sort by score.
 
 Start with a [decision replay](docs/PLAY.md#review-decisions-offline)
 to inspect proposed jumps, grapples and transfers. The

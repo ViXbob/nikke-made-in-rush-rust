@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Live run scores · Made in Rush</title>
+<style>
+  :root {
+    --page:#f3f6f6; --paper:#fff; --ink:#13292e; --muted:#51666c; --border:#d6e0e3;
+    --teal:#117c78; --violet:#5547c6; --amber:#99500a;
+    font: 16px/1.5 system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme:dark) {
+    :root {
+      --page:#0f191d; --paper:#162429; --ink:#e9f4f5; --muted:#acc0c5; --border:#354951;
+      --teal:#54d1c2; --violet:#b5a8ff; --amber:#ffbe66;
+    }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; color:var(--ink); background:var(--page); font-variant-numeric:tabular-nums }
+  main { width:min(1140px, 94%); margin:32px auto }
+  header, .bar, .nav, .window, .stats { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
+  header, .bar { justify-content:space-between; margin:18px 0 }
+  h1 { font-size:clamp(26px,4vw,40px); line-height:1.2; letter-spacing:-.04em; margin:3px 0 }
+  small, p, dt { color:var(--muted); font-size:14px }
+  p { margin:6px 0 }
+  header small { font-weight:750; color:var(--teal); letter-spacing:.12em }
+  button, select { background:var(--paper); color:inherit; border:1px solid var(--border);
+    padding:9px 12px; border-radius:8px; font:inherit; font-size:14px; cursor:pointer }
+  button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
+  button:disabled { opacity:.4; cursor:default }
+  .nav { gap:6px }
+  .window { flex:1; max-width:560px; font-size:14px; font-weight:600 }
+  .window input { flex:1; min-width:100px; height:32px; accent-color:var(--violet); cursor:pointer }
+  output { color:var(--violet); min-width:8ch; text-align:right }
+  #chart { position:relative; touch-action:pan-y }
+  #chart svg { display:block; width:100%; height:auto; cursor:crosshair }
+  #tip { position:absolute; z-index:1; pointer-events:none; font-size:13px; white-space:pre;
+    padding:9px 13px; background:var(--ink); color:var(--paper); border-radius:8px }
+  .stats { gap:16px 36px; margin:0 }
+  dd { margin:0; font-size:19px; font-weight:650 }
+  #average { color:var(--violet) }
+  #record { color:var(--amber) }
+  summary { cursor:pointer; font-weight:600; padding:14px 0 }
+  details { border-top:1px solid var(--border); margin-top:20px }
+  .scroll { overflow-x:auto }
+  table { width:100%; border-collapse:collapse; font-size:14px; white-space:nowrap }
+  th, td { text-align:right; padding:8px 12px; border-bottom:1px solid var(--border) }
+  th:nth-child(2), td:nth-child(2), th:last-child, td:last-child { text-align:left }
+  tbody button { border:none; background:none; color:var(--teal); text-decoration:underline; padding:0 }
+  tr.current { background:var(--paper) }
+  [hidden], .ranked .trend { display:none }
+  @media (max-width:720px) {
+    main { margin:16px auto }
+    .window { flex-basis:100%; display:grid; grid-template-columns:1fr auto; gap:2px }
+    .window input { grid-area:2/1/3/3; width:100%; margin:0; height:40px }
+    .stats { gap:10px 16px; justify-content:space-between; width:100% }
+    dd { font-size:16px }
+    dt { font-size:12px }
+    #runNav { width:100% }
+    select { flex:1 }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><small>MADE IN RUSH</small><h1>Live run scores</h1><p id="summary"></p></div>
+    <div class="nav" role="group" aria-label="Plot order">
+      <button id="chron" aria-pressed="true">Run order</button>
+      <button id="rank" aria-pressed="false">By score</button>
+    </div>
+  </header>
+  <div id="chart"><div id="tip" hidden></div></div>
+  <div class="bar">
+    <div class="window trend">
+      <label for="windowSize">Moving average window</label>
+      <input type="range" id="windowSize" min="1" value="10" step="1" aria-controls="chart rows">
+      <output id="windowValue" for="windowSize"></output>
+    </div>
+    <button id="save">Save chart as SVG</button>
+  </div>
+  <div class="bar">
+    <div class="nav" id="runNav">
+      <button id="prev" aria-label="Previous run">‹</button>
+      <select id="choose" aria-label="Selected run"></select>
+      <button id="next" aria-label="Next run">›</button>
+    </div>
+    <dl class="stats" aria-live="polite">
+      <div><dt>Score</dt><dd id="score"></dd></div>
+      <div><dt>Rank</dt><dd id="place"></dd></div>
+      <div class="trend"><dt id="meanTitle"></dt><dd id="average"></dd></div>
+      <div class="trend"><dt>Best so far</dt><dd id="record"></dd></div>
+    </dl>
+  </div>
+  <p class="trend" id="hint"></p>
+  <details>
+    <summary>All run results</summary>
+    <div class="scroll"><table>
+      <thead><tr><th>Order</th><th>Session / run</th><th>Score</th><th>Rank</th>
+        <th class="trend" id="meanColumn"></th><th class="trend">Best so far</th><th>Source</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </details>
+  <details>
+    <summary>How scores were recorded</summary>
+    <p>Four missing log entries were recovered. Live-28 / 03 and Live-38 / 06 use reviewed result cards.
+    Live-43 / 01 uses the final result card after automated input stopped. Live-50 / 01 uses the final
+    distance and coin counters, which match the result shown before Live-51.</p>
+    <p>All four scores count toward the average and running record. Live-43 and Live-44 appear for
+    historical context and are excluded from controller evaluation. The empty Live-54 startup is omitted.</p>
+  </details>
+  <noscript>Enable JavaScript to explore this chart.</noscript>
+</main>
+<script>
+'use strict';
+// One row per session, in attempt order. To refresh the README image,
+// open this file at the default settings and save the SVG beside it.
+const sessions = {
+    23: [277155, 163045, 369625, 487210, 424600],
+    24: [576695],
+    25: [569915, 358610, 148360, 289300, 201025],
+    26: [312510, 339255, 340905, 184830, 315785],
+    27: [454940, 245875, 439235, 435670, 299845],
+    28: [483215, 145615, 589045],
+    29: [567365, 288240, 166440, 266080, 190175],
+    30: [377630, 285995, 671975, 584620, 407095],
+    31: [272305, 545295, 595445, 483510, 484275],
+    32: [375290, 265130, 513955, 263530, 528160],
+    33: [352860, 409370, 463580],
+    34: [396755, 302295, 513360],
+    35: [488775, 536805, 434810],
+    36: [529620, 503175, 538950],
+    37: [290990],
+    38: [486330, 589825, 575290, 491525, 489755, 110550],
+    39: [617545, 219175],
+    40: [157940],
+    41: [617830, 602110],
+    42: [619930, 529400, 524495, 467130, 716960, 753240, 549055, 435405, 424440, 440905],
+    43: [175340],
+    44: [105405],
+    45: [128880, 681570, 656995],
+    46: [435780, 561720, 620985],
+    47: [703120, 350260, 281870],
+    48: [617285, 568790, 518230],
+    49: [476790, 694705, 684435],
+    50: [673385],
+    51: [537415],
+    52: [540095, 661560],
+    53: [608710, 615640, 474360],
+    54: [449130, 530700, 671955, 443505, 689830],
+    55: [518610, 299320, 575895],
+    56: [486530, 593635, 559515, 598430, 442380, 472620, 532050, 686350, 587795, 318810],
+};
+const recovered = new Map([
+  ['28 / 03', 'Result card'], ['38 / 06', 'Result card'],
+  ['43 / 01', 'Later result card'], ['50 / 01', 'Counters and later card']
+]);
+const runs = Object.entries(sessions).flatMap(([session, scores]) =>
+  scores.map((score, i) => {
+    const id = session + ' / ' + String(i + 1).padStart(2, '0');
+    return {id, score, source: recovered.get(id)};
+  })
+);
+const ranked = [...runs].sort((a,b) => b.score - a.score);
+ranked.forEach((r,i) => r.rank = i + 1);
+const sums = [0];
+runs.forEach((r,i) => {
+  r.order = i + 1;
+  r.best = Math.max(r.score, runs[i-1]?.best ?? 0);
+  sums.push(sums[i] + r.score);
+});
+const $ = id => document.getElementById(id);
+const fmt = v => v == null ? '—' : v.toLocaleString('en-US', {maximumFractionDigits:1});
+const slider = $('windowSize'), chart = $('chart'), tip = $('tip');
+const goal = 700000, n = runs.length;
+let view = runs, selected = ranked[0], geometry;
+slider.max = n;
+$('summary').textContent = n + ' runs across ' + Object.keys(sessions).length + ' sessions · ' +
+  runs.filter(r => r.score >= goal).length + ' reached ' + fmt(goal) + ' points';
+
+function layout(width) {
+  const small = width < 820;
+  const height = small ? 370 : 406;
+  const left = small ? 44 : 66, right = width - (small ? 16 : 28);
+  const top = small ? 106 : 81, bottom = height - 53;
+  const ceiling = Math.ceil(Math.max(goal, ranked[0].score) / 100000) * 100000;
+  const x = i => left + (right - left) * i / (n-1);
+  const y = value => bottom - (bottom - top) * value / ceiling;
+  return {width,height,small,left,right,top,bottom,ceiling,x,y};
+}
+
+// The interactive page and the script-free README image share the same marks.
+function svg(g) {
+  const {width,height,small,left,right,bottom,ceiling,x,y} = g;
+  const chronological = view === runs, windowSize = slider.valueAsNumber;
+  const point = (i,v) => x(i).toFixed(2)+','+y(v).toFixed(2);
+  const average = windowSize+'-run average';
+  const title = chronological ? 'Live scores in run order' : 'Live scores by rank';
+  const best = ranked[0];
+  const desc = n+' runs. Best score '+fmt(best.score)+' in Live-'+best.id+'. '+
+    (chronological ? 'The '+average+' starts at run '+windowSize+'. The stepped line tracks the record.' : '');
+  const out = [`<svg class="scores" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="title desc">
+<title id="title">${title}</title><desc id="desc">${desc}</desc>
+<style>
+.scores{--paper:#ffffff;--edge:#dce5e6;--text:#435c65;--dot:#117c78;--trace:#c1dcdb;--peak:#b76109;--mean:#5547c6;--gold:#dd820c}
+@media(prefers-color-scheme:dark){.scores{--paper:#162429;--edge:#354951;--text:#c1d0d5;--dot:#54d1c2;--trace:#35585a;--peak:#ffb950;--mean:#b5a8ff;--gold:#ffbd58}}
+.scores text{font:${small?11:14}px system-ui,sans-serif;fill:var(--text)}
+.scores .record{fill:var(--peak);font-weight:650}
+.scores .line{fill:none;stroke-linejoin:round;stroke-linecap:round}
+</style>
+<rect x=".5" y=".5" width="${width-1}" height="${height-1}" rx="12" fill="var(--paper)" stroke="var(--edge)"/>`];
+  const text = (a,b,t,anchor='middle',cls='') =>
+    `<text x="${a}" y="${b}" text-anchor="${anchor}" class="${cls}">${t}</text>`;
+  const line = (d, color, weight, extra='') =>
+    `<path class="line" d="${d}" stroke="var(--${color})" stroke-width="${weight}"${extra}/>`;
+  const dot = (cx,cy,type) => {
+    if (type==='top') return `<path d="M${cx},${cy}m0,-5 5,5 -5,5 -5,-5Z" fill="var(--gold)"/>`;
+    const hollow = type==='recovered';
+    return `<circle cx="${cx}" cy="${cy}" r="${(small?2.1:3.2)+(hollow?0.8:0)}" fill="var(--${hollow?'paper':'dot'})"${hollow?' stroke="var(--dot)" stroke-width="1.8"':''}/>`;
+  };
+  const legend = [['logged','Run score'],['recovered','Recovered'],['top','Top five'],['goal','700k goal']];
+  if (chronological) legend.push(['mean',average],['peak','Best so far']);
+  const columns = small ? (width < 480 ? 2 : 3) : legend.length;
+  legend.forEach(([key,name],i)=>{
+    const a = 18 + i%columns*(width-28)/columns, b = 26 + 21*Math.floor(i/columns);
+    let mark;
+    if (key==='goal') mark=line(`M${a},${b}h17`,'peak',1.5,' stroke-dasharray="4 4"');
+    else if (key==='peak') mark=line(`M${a},${b+3}h8v-6h9`,'peak',2.4);
+    else if (key==='mean') mark=line(`M${a},${b}h17`,'mean',3);
+    else mark=dot(a+8,b,key);
+    out.push(mark+text(a+24,b+4,name,'start'));
+  });
+  for (let v=0; v<=ceiling; v+=100000) {
+    if (small && v%200000 && v!==goal) continue;
+    const yy=y(v).toFixed(2);
+    out.push(line(`M${left},${yy}H${right}`,v===goal?'peak':'edge',1,v===goal?' stroke-dasharray="5 5"':''));
+    out.push(text(left-8,+yy+4,v?v/1000+'k':'0','end'));
+  }
+  const step=width<480?30:width<800?20:10;
+  out.push(text(left,bottom+21,'1'));
+  for(let i=step;i<=n;i+=step) out.push(text(x(i-1),bottom+21,i));
+  out.push(text((left+right)/2,height-11,chronological?'Run number':'Rank by score'));
+  out.push(line('M'+view.map((r,i)=>point(i,r.score)).join(' L'),'trace',1.4));
+  if (chronological) {
+    let stair='M'+point(0,runs[0].best);
+    runs.forEach((r,i)=>{
+      if (i && r.best>runs[i-1].best) stair+=' H'+x(i).toFixed(2)+' V'+y(r.best).toFixed(2);
+    });
+    out.push(line(stair+' H'+right,'peak',2.2,' id="bestLine"'));
+    const means=runs.slice(windowSize-1).map(r=>point(r.order-1,r.mean));
+    out.push(line('M'+means.join(' L'),'mean',2.8,' id="averageLine"'));
+    out.push(`<circle cx="${right}" cy="${y(runs[n-1].mean)}" r="3" fill="var(--mean)"/>`);
+  }
+  view.forEach((r,i)=>out.push(dot(x(i).toFixed(2),y(r.score).toFixed(2),r.rank<=5?'top':r.source?'recovered':'logged')));
+  const bx=x(view.indexOf(best)).toFixed(2), by=y(best.score), level=small?88:57;
+  const anchor=bx>width-190 && !small?'end':'start', dx=anchor==='end'?-1:1;
+  out.push(line(`M${bx},${by-8}V${level}h${12*dx}`,'peak',1.2));
+  out.push(text(Number(bx)+18*dx,level+4,fmt(best.score)+(small?'':' · Live-'+best.id),anchor,'record'));
+  out.push('</svg>');
+  return out.join('\n');
+}
+
+function select(run) {
+  selected=run;
+  const i=view.indexOf(run);
+  $('choose').value=run.order;
+  $('prev').disabled=i===0;
+  $('next').disabled=i===n-1;
+  $('score').textContent=fmt(run.score);
+  $('place').textContent='#'+run.rank;
+  $('average').textContent=fmt(run.mean);
+  $('record').textContent=fmt(run.best);
+  $('rows').querySelector('.current')?.classList.remove('current');
+  $('rows').rows[i].classList.add('current');
+  const {x,y}=geometry;
+  $('selection').setAttribute('transform','translate('+x(i)+' '+y(run.score)+')');
+  tip.hidden=true;
+}
+
+function draw() {
+  geometry=layout(chart.clientWidth);
+  chart.querySelector('svg')?.remove();
+  chart.insertAdjacentHTML('afterbegin',svg(geometry));
+  chart.querySelector('svg').insertAdjacentHTML('beforeend',
+    '<circle id="selection" r="8" fill="none" stroke="var(--ink)" stroke-width="1.7"/>');
+  select(selected);
+}
+
+function updateAverage() {
+  const w=slider.valueAsNumber, label=w+(w===1?' run':' runs');
+  $('windowValue').value=label;
+  slider.setAttribute('aria-valuetext',label);
+  $('meanColumn').textContent=w+'-run average';
+  $('meanTitle').textContent=w+'-run avg.';
+  $('hint').textContent=w===1?'The average matches each score.':
+    'Each point averages the latest '+label+', starting at run '+w+'.';
+  runs.forEach(r=>r.mean=r.order<w?null:(sums[r.order]-sums[r.order-w])/w);
+  view.forEach((r,i)=>$('rows').rows[i].cells[4].textContent=fmt(r.mean));
+  draw();
+}
+
+function order(byScore) {
+  view=byScore?ranked:runs;
+  document.body.classList.toggle('ranked',byScore);
+  $('chron').setAttribute('aria-pressed',!byScore);
+  $('rank').setAttribute('aria-pressed',byScore);
+  $('choose').innerHTML=view.map(r=>`<option value="${r.order}">Live-${r.id}</option>`).join('');
+  $('rows').innerHTML=view.map(r=>`<tr><td>${r.order}</td><td><button value="${r.order}">Live-${r.id}</button></td>
+    <td>${fmt(r.score)}</td><td>${r.rank}</td><td class="trend"></td><td class="trend">${fmt(r.best)}</td>
+    <td>${r.source||'Session log'}</td></tr>`).join('');
+  updateAverage();
+}
+
+function nearest(e) {
+  const {x,y}=geometry, bounds=chart.getBoundingClientRect();
+  const dx=e.clientX-bounds.left, dy=e.clientY-bounds.top;
+  const distance=(r,i)=>{
+    let vertical=Math.abs(y(r.score)-dy);
+    if(view===runs) vertical=Math.min(vertical,Math.abs(y(r.best)-dy),r.mean==null?Infinity:Math.abs(y(r.mean)-dy));
+    return (dx-x(i))**2+Math.min(24,vertical)**2*.42;
+  };
+  let index=0;
+  for(let i=1;i<n;i++) if(distance(view[i],i)<distance(view[index],index)) index=i;
+  return view[index];
+}
+
+chart.onpointermove=e=>{
+  if(e.pointerType==='touch')return;
+  const r=nearest(e), {x,y,width,height}=geometry, a=x(view.indexOf(r));
+  tip.textContent=`Live-${r.id}   ·   #${r.rank}\nScore   ${fmt(r.score)}`+
+    (view===runs?`\n${slider.value}-run average   ${fmt(r.mean)}\nBest so far   ${fmt(r.best)}`:'')+
+    (r.source?'\n'+r.source:'');
+  tip.hidden=false;
+  tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,a>width/2?a-tip.offsetWidth-12:a+12))+'px';
+  tip.style.top=Math.max(0,Math.min(height-tip.offsetHeight,y(r.score)-tip.offsetHeight/2))+'px';
+};
+chart.onpointerleave=()=>tip.hidden=true;
+chart.onclick=e=>select(nearest(e));
+$('choose').onchange=e=>select(runs[e.target.value-1]);
+$('prev').onclick=()=>select(view[view.indexOf(selected)-1]);
+$('next').onclick=()=>select(view[view.indexOf(selected)+1]);
+$('rows').onclick=e=>{
+  if(e.target.tagName!=='BUTTON')return;
+  select(runs[e.target.value-1]);
+  chart.scrollIntoView({block:'center'});
+};
+$('chron').onclick=()=>order(false);
+$('rank').onclick=()=>order(true);
+slider.oninput=updateAverage;
+$('save').onclick=()=>{
+  const link=document.createElement('a');
+  const data=new Blob([svg(layout(960))+'\n'],{type:'image/svg+xml'});
+  link.href=URL.createObjectURL(data);
+  link.download='live-runs.svg';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+order(false);
+new ResizeObserver(draw).observe(chart);
+</script>
+</body>
+</html>
